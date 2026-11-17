@@ -18,21 +18,13 @@ Future<void> _pumpApp(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _enterMobile(WidgetTester tester, String mobileNumber) async {
-  await tester.enterText(find.byType(TextFormField).first, mobileNumber);
-  await tester.tap(find.text('Continue'));
-  await tester.pumpAndSettle();
-}
-
 Future<void> _enterPin(WidgetTester tester, String pin) async {
   await tester.enterText(find.byType(TextField), pin);
   await tester.pumpAndSettle();
 }
 
-Future<void> _login(WidgetTester tester, String mobileNumber) async {
-  await _enterMobile(tester, mobileNumber);
-  await _enterPin(tester, DummyAuthRepository.demoPin);
-}
+Future<void> _login(WidgetTester tester) =>
+    _enterPin(tester, DummyAuthRepository.demoPin);
 
 Future<void> _selectCountry(
   WidgetTester tester,
@@ -46,31 +38,13 @@ Future<void> _selectCountry(
 }
 
 void main() {
-  testWidgets('mobile login validation and unknown number', (tester) async {
+  testWidgets('login asks only for a 4-digit PIN', (tester) async {
     await _pumpApp(tester);
     expect(find.text('Welcome back 👋'), findsOneWidget);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
     expect(find.byType(AppLogo), findsOneWidget);
-
-    await tester.tap(find.text('Continue'));
-    await tester.pumpAndSettle();
-    expect(find.text('Please enter your mobile number'), findsOneWidget);
-
-    await _enterMobile(tester, '701234567');
-    expect(
-      find.text('No account found for this mobile number.'),
-      findsOneWidget,
-    );
-    expect(find.text('Enter your PIN'), findsNothing);
-    expect(find.text('Messages'), findsNothing);
-  });
-
-  testWidgets('registered mobile number asks for a 4-digit PIN', (
-    tester,
-  ) async {
-    await _pumpApp(tester);
-    await _enterMobile(tester, '771234567');
-    expect(find.text('Enter your PIN'), findsOneWidget);
-    expect(find.text('Enter the 4-digit PIN for +94771234567'), findsOneWidget);
+    expect(find.text('Mobile number'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
 
     await _enterPin(tester, '0000');
     expect(find.text('Incorrect PIN. Please try again.'), findsOneWidget);
@@ -81,7 +55,7 @@ void main() {
     expect(find.text('Messages'), findsNothing);
 
     await _enterPin(tester, DummyAuthRepository.demoPin);
-    expect(find.text('Enter your PIN'), findsNothing);
+    expect(find.text('Welcome back 👋'), findsNothing);
     expect(find.text('Messages'), findsOneWidget);
   });
 
@@ -112,47 +86,81 @@ void main() {
     expect(find.text('Please enter your name'), findsOneWidget);
     expect(find.text('Please enter your membership number'), findsOneWidget);
     expect(find.text('Please enter your mobile number'), findsOneWidget);
+    expect(find.text('Please choose a PIN'), findsOneWidget);
 
-    final nameField = find.byType(TextFormField).at(0);
-    await tester.ensureVisible(nameField);
-    await tester.enterText(nameField, 'Member Test');
-    final membershipField = find.byType(TextFormField).at(1);
-    await tester.ensureVisible(membershipField);
-    await tester.enterText(membershipField, 'MEM-1234');
+    Future<void> enterField(int index, String text) async {
+      final field = find.byType(TextFormField).at(index);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, text);
+    }
+
+    Future<void> tapCreateAccount() async {
+      await tester.ensureVisible(find.text('Create account'));
+      await tester.tap(find.text('Create account'));
+      await tester.pumpAndSettle();
+    }
+
+    await enterField(0, 'Member Test');
+    await enterField(1, 'MEM-1234');
     await _selectCountry(tester, '🇱🇰', 'United States');
-    final mobileField = find.byType(TextFormField).at(2);
-    await tester.ensureVisible(mobileField);
-    await tester.enterText(mobileField, '2025550134');
-    await tester.ensureVisible(find.text('Create account'));
-    await tester.tap(find.text('Create account'));
-    await tester.pumpAndSettle();
+    await enterField(2, '2025550134');
+    await enterField(3, '4321');
+    await enterField(4, '4320');
+    await tapCreateAccount();
+    expect(find.text('PINs do not match'), findsOneWidget);
 
+    await enterField(4, '4321');
+    await tapCreateAccount();
+    expect(find.text('PINs do not match'), findsNothing);
     expect(find.text('Please take a selfie to continue.'), findsOneWidget);
   });
 
-  test('new accounts can sign in with their mobile number and PIN', () async {
+  test('new accounts sign in with the PIN they chose', () async {
     final repository = DummyAuthRepository();
     await repository.signUp(
       const SignUpRequest(
         name: 'Member Test',
         membershipNumber: 'MEM-1234',
         mobileNumber: '+12025550134',
+        pin: '4321',
       ),
     );
+    await repository.signOut();
 
-    await repository.checkMobileNumber('+12025550134');
-    final user = await repository.signInWithMobile(
-      '+12025550134',
-      DummyAuthRepository.demoPin,
-    );
-
+    final user = await repository.signInWithPin('4321');
     expect(user.name, 'Member Test');
     expect(user.mobileNumber, '+12025550134');
+
+    final demoUser = await repository.signInWithPin(
+      DummyAuthRepository.demoPin,
+    );
+    expect(demoUser.name, 'Demo User');
+
+    await expectLater(
+      repository.signInWithPin('0000'),
+      throwsA(isA<AuthException>()),
+    );
+  });
+
+  test('sign-up rejects a PIN that is already taken', () async {
+    final repository = DummyAuthRepository();
+
+    await expectLater(
+      repository.signUp(
+        const SignUpRequest(
+          name: 'Member Test',
+          membershipNumber: 'MEM-1234',
+          mobileNumber: '+12025550134',
+          pin: DummyAuthRepository.demoPin,
+        ),
+      ),
+      throwsA(isA<AuthException>()),
+    );
   });
 
   testWidgets('login, chat, send, logout', (tester) async {
     await _pumpApp(tester);
-    await _login(tester, '771234567');
+    await _login(tester);
     expect(find.text('Messages'), findsOneWidget);
     expect(find.text('5'), findsOneWidget); // Kasun's unread badge
 
@@ -183,7 +191,7 @@ void main() {
 
   testWidgets('search empty state can clear the query', (tester) async {
     await _pumpApp(tester);
-    await _login(tester, '771234567');
+    await _login(tester);
 
     final searchField = find.byType(TextField).first;
     await tester.enterText(searchField, 'no matching chat');
@@ -201,7 +209,7 @@ void main() {
     tester,
   ) async {
     await _pumpApp(tester);
-    await _login(tester, '771234567');
+    await _login(tester);
 
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();

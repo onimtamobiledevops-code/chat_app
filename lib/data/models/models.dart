@@ -32,6 +32,10 @@ class SignUpRequest {
   final String name;
   final String membershipNumber;
   final String mobileNumber;
+
+  /// The 4-digit PIN the member logs in with. It must be unique,
+  /// because the PIN alone identifies the account at login.
+  final String pin;
   final String? remarks;
   final Uint8List? photoBytes;
 
@@ -39,6 +43,7 @@ class SignUpRequest {
     required this.name,
     required this.membershipNumber,
     required this.mobileNumber,
+    required this.pin,
     this.remarks,
     this.photoBytes,
   });

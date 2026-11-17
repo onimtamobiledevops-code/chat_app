@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
@@ -8,9 +7,13 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../providers/auth_provider.dart';
-import 'pin_screen.dart';
+import '../widgets/pin_input.dart';
 import 'selfie_verification_screen.dart';
 
+const _pinLength = 4;
+
+/// Members log in with their PIN alone; sign-up collects the profile,
+/// mobile number and the PIN they will log in with.
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
@@ -24,6 +27,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _membershipNumber = TextEditingController();
   final _mobileNumber = TextEditingController();
   final _remarks = TextEditingController();
+  final _newPin = TextEditingController();
+  final _confirmPin = TextEditingController();
+  final _loginPin = TextEditingController();
 
   CountryCode _country = CountryCode.sriLanka;
   bool _isSigningUp = false;
@@ -38,13 +44,38 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _membershipNumber.dispose();
     _mobileNumber.dispose();
     _remarks.dispose();
+    _newPin.dispose();
+    _confirmPin.dispose();
+    _loginPin.dispose();
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  void _onLoginPinChanged(String value) {
+    if (_error != null) setState(() => _error = null);
+    if (value.length == _pinLength && !_loading) _logIn(value);
+  }
+
+  Future<void> _logIn(String pin) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      // On success AuthGate replaces this screen with HomeScreen.
+      await ref.read(authProvider.notifier).signInWithPin(pin);
+    } catch (e) {
+      if (!mounted) return;
+      _loginPin.clear();
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _signUp() async {
     FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
-    if (_isSigningUp && _photoBytes == null) {
+    if (_photoBytes == null) {
       setState(() => _error = 'Please take a selfie to continue.');
       return;
     }
@@ -54,35 +85,42 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _error = null;
     });
     try {
-      final mobileNumber = _fullMobileNumber;
-      if (_isSigningUp) {
-        await ref
-            .read(authProvider.notifier)
-            .signUp(
-              SignUpRequest(
-                name: _name.text,
-                membershipNumber: _membershipNumber.text,
-                mobileNumber: mobileNumber,
-                remarks: _remarks.text,
-                photoBytes: _photoBytes,
-              ),
-            );
-      } else {
-        await ref.read(authProvider.notifier).checkMobileNumber(mobileNumber);
-        if (mounted) {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => PinScreen(mobileNumber: mobileNumber),
+      await ref
+          .read(authProvider.notifier)
+          .signUp(
+            SignUpRequest(
+              name: _name.text,
+              membershipNumber: _membershipNumber.text,
+              mobileNumber: _fullMobileNumber,
+              pin: _newPin.text,
+              remarks: _remarks.text,
+              photoBytes: _photoBytes,
             ),
           );
-        }
-      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
+
+  void _toggleMode() {
+    _loginPin.clear();
+    setState(() {
+      _isSigningUp = !_isSigningUp;
+      _error = null;
+    });
+  }
+
+  String? _validateNewPin(String? value) {
+    final pin = value ?? '';
+    if (pin.isEmpty) return 'Please choose a PIN';
+    if (pin.length != _pinLength) return 'PIN must be $_pinLength digits';
+    return null;
+  }
+
+  String? _validateConfirmPin(String? value) =>
+      value == _newPin.text ? null : 'PINs do not match';
 
   String get _fullMobileNumber {
     final digits = _mobileNumber.text.replaceAll(RegExp(r'\D'), '');
@@ -160,7 +198,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     Text(
                       _isSigningUp
                           ? 'Create your member account'
-                          : 'Log in to your account',
+                          : 'Enter your $_pinLength-digit PIN to log in',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: context.subtext, fontSize: 15),
                     ),
@@ -258,16 +296,27 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             : null,
                       ),
                       const SizedBox(height: 18),
-                    ],
-                    const _FieldLabel('Mobile number'),
-                    _MobileNumberField(
-                      controller: _mobileNumber,
-                      country: _country,
-                      onChooseCountry: _chooseCountry,
-                      onSubmitted: (_) => _submit(),
-                      validator: _validateMobileNumber,
-                    ),
-                    if (_isSigningUp) ...[
+                      const _FieldLabel('Mobile number'),
+                      _MobileNumberField(
+                        controller: _mobileNumber,
+                        country: _country,
+                        onChooseCountry: _chooseCountry,
+                        validator: _validateMobileNumber,
+                      ),
+                      const SizedBox(height: 18),
+                      const _FieldLabel('PIN'),
+                      _NewPinField(
+                        controller: _newPin,
+                        hintText: 'Choose a $_pinLength-digit PIN',
+                        validator: _validateNewPin,
+                      ),
+                      const SizedBox(height: 18),
+                      const _FieldLabel('Confirm PIN'),
+                      _NewPinField(
+                        controller: _confirmPin,
+                        hintText: 'Enter the PIN again',
+                        validator: _validateConfirmPin,
+                      ),
                       const SizedBox(height: 18),
                       const _FieldLabel('Remarks (optional)'),
                       TextFormField(
@@ -281,17 +330,48 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           alignLabelWithHint: true,
                         ),
                       ),
+                      if (_error != null) ...[
+                        _ErrorBanner(message: _error!),
+                        const SizedBox(height: 12),
+                      ],
+                      const SizedBox(height: 8),
+                      _PrimaryButton(
+                        label: 'Create account',
+                        loading: _loading,
+                        onPressed: _signUp,
+                      ),
+                    ] else ...[
+                      PinInput(
+                        controller: _loginPin,
+                        length: _pinLength,
+                        hasError: _error != null,
+                        autofocus: true,
+                        onChanged: _onLoginPinChanged,
+                      ),
+                      const SizedBox(height: 20),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 24),
+                        child: _loading
+                            ? const Center(
+                                child: SizedBox.square(
+                                  dimension: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                  ),
+                                ),
+                              )
+                            : _error != null
+                            ? Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              )
+                            : null,
+                      ),
                     ],
-                    if (_error != null) ...[
-                      _ErrorBanner(message: _error!),
-                      const SizedBox(height: 12),
-                    ],
-                    const SizedBox(height: 8),
-                    _PrimaryButton(
-                      label: _isSigningUp ? 'Create account' : 'Continue',
-                      loading: _loading,
-                      onPressed: _submit,
-                    ),
                     const SizedBox(height: 28),
                     Wrap(
                       alignment: WrapAlignment.center,
@@ -303,12 +383,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           style: TextStyle(color: context.subtext),
                         ),
                         GestureDetector(
-                          onTap: _loading
-                              ? null
-                              : () => setState(() {
-                                  _isSigningUp = !_isSigningUp;
-                                  _error = null;
-                                }),
+                          onTap: _loading ? null : _toggleMode,
                           child: Text(
                             _isSigningUp ? 'Login' : 'Sign up',
                             style: TextStyle(
@@ -371,18 +446,47 @@ class CountryCode {
   ];
 }
 
+class _NewPinField extends StatelessWidget {
+  final TextEditingController controller;
+  final String hintText;
+  final FormFieldValidator<String> validator;
+
+  const _NewPinField({
+    required this.controller,
+    required this.hintText,
+    required this.validator,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: controller,
+      obscureText: true,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.next,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(_pinLength),
+      ],
+      validator: validator,
+      decoration: InputDecoration(
+        hintText: hintText,
+        prefixIcon: const Icon(Icons.lock_outline_rounded),
+      ),
+    );
+  }
+}
+
 class _MobileNumberField extends StatelessWidget {
   final TextEditingController controller;
   final CountryCode country;
   final VoidCallback onChooseCountry;
-  final ValueChanged<String> onSubmitted;
   final FormFieldValidator<String> validator;
 
   const _MobileNumberField({
     required this.controller,
     required this.country,
     required this.onChooseCountry,
-    required this.onSubmitted,
     required this.validator,
   });
 
@@ -391,9 +495,8 @@ class _MobileNumberField extends StatelessWidget {
     return TextFormField(
       controller: controller,
       keyboardType: TextInputType.phone,
-      textInputAction: TextInputAction.done,
+      textInputAction: TextInputAction.next,
       autofillHints: const [AutofillHints.telephoneNumber],
-      onFieldSubmitted: onSubmitted,
       validator: validator,
       decoration: InputDecoration(
         hintText: 'Mobile number',

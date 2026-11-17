@@ -16,76 +16,61 @@ class AuthException implements Exception {
 abstract class AuthRepository {
   Future<User?> currentUser();
 
-  /// Throws [AuthException] when no account uses [mobileNumber].
-  Future<void> checkMobileNumber(String mobileNumber);
-  Future<User> signInWithMobile(String mobileNumber, String pin);
+  /// Signs in the account that owns [pin].
+  /// Throws [AuthException] when no account uses it.
+  Future<User> signInWithPin(String pin);
   Future<User> signUp(SignUpRequest request);
   Future<void> signOut();
 }
 
 class DummyAuthRepository implements AuthRepository {
-  static const demoMobileNumber = '+94759888880';
-
-  /// Every dummy account uses this PIN until sign-up lets members pick one.
   static const demoPin = '1234';
 
+  static const _demoUser = User(id: 'me', name: 'Demo User', isOnline: true);
+
   User? _user;
-  final Map<String, User> _accounts = {};
+
+  /// Signed-up accounts, keyed by their PIN.
+  final Map<String, User> _accountsByPin = {};
 
   @override
   Future<User?> currentUser() async => _user;
 
   @override
-  Future<void> checkMobileNumber(String mobileNumber) async {
-    await Future.delayed(const Duration(milliseconds: 500));
-    _accountFor(mobileNumber);
-  }
-
-  @override
-  Future<User> signInWithMobile(String mobileNumber, String pin) async {
+  Future<User> signInWithPin(String pin) async {
     await Future.delayed(const Duration(milliseconds: 800));
-    final account = _accountFor(mobileNumber);
-    if (pin != demoPin) {
+    final account = pin == demoPin ? _demoUser : _accountsByPin[pin];
+    if (account == null) {
       throw const AuthException('Incorrect PIN. Please try again.');
     }
     return _user = account;
   }
 
-  User _accountFor(String mobileNumber) {
-    final normalizedMobile = mobileNumber.trim();
-    if (normalizedMobile == demoMobileNumber) {
-      return const User(
-        id: 'me',
-        name: 'Demo User',
-        isOnline: true,
-        mobileNumber: demoMobileNumber,
-      );
-    }
-
-    final account = _accounts[normalizedMobile];
-    if (account == null) {
-      throw const AuthException('No account found for this mobile number.');
-    }
-    return account;
-  }
-
   @override
   Future<User> signUp(SignUpRequest request) async {
     await Future.delayed(const Duration(milliseconds: 500));
+    final accounts = [_demoUser, ..._accountsByPin.values];
+
     final mobileNumber = request.mobileNumber.trim();
-    if (mobileNumber == demoMobileNumber ||
-        _accounts.containsKey(mobileNumber)) {
+    if (accounts.any((account) => account.mobileNumber == mobileNumber)) {
       throw const AuthException(
         'An account with this mobile number already exists.',
       );
     }
 
     final membershipNumber = request.membershipNumber.trim();
-    if (_accounts.values.any(
+    if (accounts.any(
       (account) => account.membershipNumber == membershipNumber,
     )) {
       throw const AuthException(
         'An account with this membership number already exists.',
+      );
+    }
+
+    final pin = request.pin;
+    if (pin == demoPin || _accountsByPin.containsKey(pin)) {
+      throw const AuthException(
+        'This PIN is not available. Please choose a different PIN.',
       );
     }
 
@@ -98,7 +83,7 @@ class DummyAuthRepository implements AuthRepository {
       remarks: request.remarks?.trim(),
       photoBytes: request.photoBytes,
     );
-    _accounts[mobileNumber] = user;
+    _accountsByPin[pin] = user;
     return _user = user;
   }
 
