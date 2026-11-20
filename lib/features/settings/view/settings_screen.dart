@@ -13,7 +13,7 @@ class SettingsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(authProvider).value;
+    final user = ref.watch(authProvider).value?.user;
     final themeMode = ref.watch(themeModeProvider);
     final followsDarkTheme =
         themeMode == ThemeMode.dark ||
@@ -44,9 +44,9 @@ class SettingsScreen extends ConsumerWidget {
                   user.name,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
-                subtitle: const Padding(
-                  padding: EdgeInsets.only(top: 4),
-                  child: Text('ChatWBee account'),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(user.id),
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {},
@@ -109,7 +109,10 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Log out?'),
-        content: const Text('You can log back in any time.'),
+        content: const Text(
+          'To log back in, verify your mobile number with an SMS code '
+          'and choose a new PIN.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),

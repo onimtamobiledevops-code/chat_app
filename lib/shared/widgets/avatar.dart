@@ -22,6 +22,11 @@ class Avatar extends StatelessWidget {
     final color = AppColors
         .avatarPalette[user.id.hashCode % AppColors.avatarPalette.length];
     final dot = size * 0.28;
+    final ImageProvider? photo = user.photoBytes != null
+        ? MemoryImage(user.photoBytes!)
+        : user.photoUrl != null
+        ? NetworkImage(user.photoUrl!)
+        : null;
 
     Widget circle = Container(
       width: size,
@@ -29,21 +34,21 @@ class Avatar extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: user.photoBytes == null
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [color, Color.lerp(color, Colors.black, 0.25)!],
-              )
-            : null,
-        image: user.photoBytes == null
+        // The gradient also shows while a network photo loads.
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [color, Color.lerp(color, Colors.black, 0.25)!],
+        ),
+        image: photo == null
             ? null
             : DecorationImage(
-                image: MemoryImage(user.photoBytes!),
+                image: photo,
                 fit: BoxFit.cover,
+                onError: (_, _) {},
               ),
       ),
-      child: user.photoBytes == null
+      child: photo == null
           ? Text(
               user.initials,
               style: TextStyle(

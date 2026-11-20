@@ -10,7 +10,9 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
   Future<List<Chat>> build() async {
     // Refetch whenever the signed-in user changes; nothing to show when out.
     final repo = ref.watch(chatRepositoryProvider);
-    final userId = await ref.watch(authProvider.selectAsync((u) => u?.id));
+    final userId = await ref.watch(
+      authProvider.selectAsync((account) => account?.user.id),
+    );
     if (userId == null) return const [];
     return repo.fetchChats();
   }

@@ -1,19 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
+import '../../../data/repositories/auth_repository.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../providers/auth_provider.dart';
-import '../widgets/pin_input.dart';
+import '../widgets/code_input.dart';
 import 'selfie_verification_screen.dart';
 
-const _pinLength = 4;
+const _codeLength = 6;
+const _resendDelay = Duration(seconds: 30);
 
-/// Members log in with their PIN alone; sign-up collects the profile,
-/// mobile number and the PIN they will log in with.
+enum _Step { details, code }
+
+/// Log in with a mobile number and the code texted to it. Sign-up also
+/// takes a selfie and a name, then verifies the number the same way.
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
@@ -24,103 +30,173 @@ class LoginScreen extends ConsumerStatefulWidget {
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _name = TextEditingController();
-  final _membershipNumber = TextEditingController();
   final _mobileNumber = TextEditingController();
-  final _remarks = TextEditingController();
-  final _newPin = TextEditingController();
-  final _confirmPin = TextEditingController();
-  final _loginPin = TextEditingController();
+  final _code = TextEditingController();
 
   CountryCode _country = CountryCode.sriLanka;
   bool _isSigningUp = false;
-  bool _loading = false;
+  _Step _step = _Step.details;
+  bool _sendingCode = false;
+  bool _verifying = false;
   bool _verifyingSelfie = false;
   String? _error;
   Uint8List? _photoBytes;
 
+  /// The number the code went to, and the handles for checking it.
+  String? _phoneNumber;
+  String? _verificationId;
+  int? _resendToken;
+
+  /// Bumped when the user abandons a code request, so its late callbacks
+  /// are ignored.
+  int _request = 0;
+
+  Timer? _resendTimer;
+  int _resendIn = 0;
+
+  bool get _busy => _sendingCode || _verifying;
+
   @override
   void dispose() {
+    _resendTimer?.cancel();
     _name.dispose();
-    _membershipNumber.dispose();
     _mobileNumber.dispose();
-    _remarks.dispose();
-    _newPin.dispose();
-    _confirmPin.dispose();
-    _loginPin.dispose();
+    _code.dispose();
     super.dispose();
   }
 
-  void _onLoginPinChanged(String value) {
-    if (_error != null) setState(() => _error = null);
-    if (value.length == _pinLength && !_loading) _logIn(value);
-  }
+  Future<void> _sendCode({bool resend = false}) async {
+    if (_busy) return;
 
-  Future<void> _logIn(String pin) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      // On success AuthGate replaces this screen with HomeScreen.
-      await ref.read(authProvider.notifier).signInWithPin(pin);
-    } catch (e) {
-      if (!mounted) return;
-      _loginPin.clear();
-      setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _signUp() async {
-    FocusScope.of(context).unfocus();
-    if (!_formKey.currentState!.validate()) return;
-    if (_photoBytes == null) {
-      setState(() => _error = 'Please take a selfie to continue.');
-      return;
+    final String phoneNumber;
+    if (resend) {
+      phoneNumber = _phoneNumber!;
+    } else {
+      FocusScope.of(context).unfocus();
+      if (!_formKey.currentState!.validate()) return;
+      if (_isSigningUp && _photoBytes == null) {
+        setState(() => _error = 'Please take a selfie to continue.');
+        return;
+      }
+      phoneNumber = _fullMobileNumber;
     }
 
+    final request = ++_request;
+    bool isCurrent() => mounted && request == _request;
+
     setState(() {
-      _loading = true;
+      _sendingCode = true;
       _error = null;
     });
     try {
       await ref
           .read(authProvider.notifier)
-          .signUp(
-            SignUpRequest(
-              name: _name.text,
-              membershipNumber: _membershipNumber.text,
-              mobileNumber: _fullMobileNumber,
-              pin: _newPin.text,
-              remarks: _remarks.text,
-              photoBytes: _photoBytes,
-            ),
+          .sendCode(
+            phoneNumber,
+            resendToken: resend ? _resendToken : null,
+            onCodeSent: (verificationId, resendToken) {
+              if (!isCurrent()) return;
+              _code.clear();
+              setState(() {
+                _phoneNumber = phoneNumber;
+                _verificationId = verificationId;
+                _resendToken = resendToken;
+                _sendingCode = false;
+                _step = _Step.code;
+              });
+              _startResendTimer();
+            },
+            // Android can read the SMS (or verify the number) by itself.
+            onVerified: (credential) {
+              if (!isCurrent()) return;
+              _phoneNumber = phoneNumber;
+              _signIn(credential);
+            },
+            onFailed: (error) {
+              if (!isCurrent()) return;
+              setState(() {
+                _sendingCode = false;
+                _error = error.message;
+              });
+            },
           );
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      if (!isCurrent()) return;
+      setState(() {
+        _sendingCode = false;
+        _error = e.toString();
+      });
     }
   }
 
+  void _onCodeChanged(String code) {
+    if (_error != null) setState(() => _error = null);
+    final verificationId = _verificationId;
+    if (code.length == _codeLength && verificationId != null) {
+      _signIn(
+        ref
+            .read(authProvider.notifier)
+            .credentialFromCode(verificationId, code),
+      );
+    }
+  }
+
+  Future<void> _signIn(PhoneCredential credential) async {
+    if (_verifying) return;
+    final request = _request;
+
+    setState(() {
+      _verifying = true;
+      _sendingCode = false;
+      _error = null;
+    });
+    try {
+      // On success AuthGate replaces this screen.
+      await ref
+          .read(authProvider.notifier)
+          .signIn(
+            credential,
+            signUp: _isSigningUp
+                ? SignUpDetails(name: _name.text, photoBytes: _photoBytes)
+                : null,
+          );
+    } catch (e) {
+      if (!mounted || request != _request) return;
+      _code.clear();
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  void _startResendTimer() {
+    _resendTimer?.cancel();
+    setState(() => _resendIn = _resendDelay.inSeconds);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) return timer.cancel();
+      setState(() => _resendIn--);
+      if (_resendIn <= 0) timer.cancel();
+    });
+  }
+
+  void _changeNumber() {
+    _request++;
+    _resendTimer?.cancel();
+    _code.clear();
+    setState(() {
+      _step = _Step.details;
+      _verificationId = null;
+      _sendingCode = false;
+      _error = null;
+    });
+  }
+
   void _toggleMode() {
-    _loginPin.clear();
     setState(() {
       _isSigningUp = !_isSigningUp;
       _error = null;
     });
   }
-
-  String? _validateNewPin(String? value) {
-    final pin = value ?? '';
-    if (pin.isEmpty) return 'Please choose a PIN';
-    if (pin.length != _pinLength) return 'PIN must be $_pinLength digits';
-    return null;
-  }
-
-  String? _validateConfirmPin(String? value) =>
-      value == _newPin.text ? null : 'PINs do not match';
 
   String get _fullMobileNumber {
     final digits = _mobileNumber.text.replaceAll(RegExp(r'\D'), '');
@@ -171,236 +247,268 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (!_isSigningUp) ...[
-                      const Center(child: _Logo()),
-                      const SizedBox(height: 28),
-                    ],
-                    Text(
-                      _isSigningUp ? 'Join ChatWBee' : 'Welcome back 👋',
-                      textAlign: TextAlign.center,
-                      style: textTheme.headlineMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _isSigningUp
-                          ? 'Create your member account'
-                          : 'Enter your $_pinLength-digit PIN to log in',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: context.subtext, fontSize: 15),
-                    ),
-                    const SizedBox(height: 36),
-                    if (_isSigningUp) ...[
-                      Center(
-                        child: Column(
-                          children: [
-                            if (_photoBytes == null)
-                              Container(
-                                width: 88,
-                                height: 88,
-                                decoration: BoxDecoration(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.primary.withValues(alpha: 0.1),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  Icons.person_outline_rounded,
-                                  size: 42,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
-                              )
-                            else
-                              Avatar(
-                                user: User(
-                                  id: 'signup-photo',
-                                  name: _name.text.isEmpty
-                                      ? 'New Member'
-                                      : _name.text,
-                                  photoBytes: _photoBytes,
-                                ),
-                                size: 88,
-                                showOnline: false,
-                              ),
-                            TextButton.icon(
-                              onPressed: _verifyingSelfie ? null : _pickPhoto,
-                              icon: _verifyingSelfie
-                                  ? const SizedBox.square(
-                                      dimension: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.face_retouching_natural),
-                              label: Text(
-                                _verifyingSelfie
-                                    ? 'Opening verification...'
-                                    : _photoBytes == null
-                                    ? 'Start face verification'
-                                    : 'Verify again',
-                              ),
-                            ),
-                            Text(
-                              _photoBytes == null
-                                  ? 'Follow the camera prompts: turn left and right, look up and down, and blink.'
-                                  : 'Liveness check passed. This does not guarantee protection from every spoofing attempt.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: context.subtext,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const _FieldLabel('Full name'),
-                      TextFormField(
-                        controller: _name,
-                        textCapitalization: TextCapitalization.words,
-                        textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          hintText: 'Your full name',
-                          prefixIcon: Icon(Icons.person_outline_rounded),
-                        ),
-                        validator: (value) =>
-                            value == null || value.trim().isEmpty
-                            ? 'Please enter your name'
-                            : null,
-                      ),
-                      const SizedBox(height: 18),
-                      const _FieldLabel('Membership number'),
-                      TextFormField(
-                        controller: _membershipNumber,
-                        textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          hintText: 'Enter your membership number',
-                          prefixIcon: Icon(Icons.badge_outlined),
-                        ),
-                        validator: (value) =>
-                            value == null || value.trim().isEmpty
-                            ? 'Please enter your membership number'
-                            : null,
-                      ),
-                      const SizedBox(height: 18),
-                      const _FieldLabel('Mobile number'),
-                      _MobileNumberField(
-                        controller: _mobileNumber,
-                        country: _country,
-                        onChooseCountry: _chooseCountry,
-                        validator: _validateMobileNumber,
-                      ),
-                      const SizedBox(height: 18),
-                      const _FieldLabel('PIN'),
-                      _NewPinField(
-                        controller: _newPin,
-                        hintText: 'Choose a $_pinLength-digit PIN',
-                        validator: _validateNewPin,
-                      ),
-                      const SizedBox(height: 18),
-                      const _FieldLabel('Confirm PIN'),
-                      _NewPinField(
-                        controller: _confirmPin,
-                        hintText: 'Enter the PIN again',
-                        validator: _validateConfirmPin,
-                      ),
-                      const SizedBox(height: 18),
-                      const _FieldLabel('Remarks (optional)'),
-                      TextFormField(
-                        controller: _remarks,
-                        minLines: 2,
-                        maxLines: 4,
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: const InputDecoration(
-                          hintText: 'Anything else you would like us to know?',
-                          prefixIcon: Icon(Icons.notes_rounded),
-                          alignLabelWithHint: true,
-                        ),
-                      ),
-                      if (_error != null) ...[
-                        _ErrorBanner(message: _error!),
-                        const SizedBox(height: 12),
-                      ],
-                      const SizedBox(height: 8),
-                      _PrimaryButton(
-                        label: 'Create account',
-                        loading: _loading,
-                        onPressed: _signUp,
-                      ),
-                    ] else ...[
-                      PinInput(
-                        controller: _loginPin,
-                        length: _pinLength,
-                        hasError: _error != null,
-                        autofocus: true,
-                        onChanged: _onLoginPinChanged,
-                      ),
-                      const SizedBox(height: 20),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 24),
-                        child: _loading
-                            ? const Center(
-                                child: SizedBox.square(
-                                  dimension: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                  ),
-                                ),
-                              )
-                            : _error != null
-                            ? Text(
-                                _error!,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              )
-                            : null,
-                      ),
-                    ],
-                    const SizedBox(height: 28),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      children: [
-                        Text(
-                          _isSigningUp
-                              ? 'Already have an account? '
-                              : "Don't have an account? ",
-                          style: TextStyle(color: context.subtext),
-                        ),
-                        GestureDetector(
-                          onTap: _loading ? null : _toggleMode,
-                          child: Text(
-                            _isSigningUp ? 'Login' : 'Sign up',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+    return PopScope(
+      // Back from the code step returns to the number, not out of the app.
+      canPop: _step == _Step.details,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_verifying) _changeNumber();
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: _step == _Step.code ? _codeStep() : _detailsStep(),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _detailsStep() {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Form(
+      key: _formKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!_isSigningUp) ...[
+            const Center(child: _Logo()),
+            const SizedBox(height: 28),
+          ],
+          Text(
+            _isSigningUp ? 'Join ChatWBee' : 'Welcome back 👋',
+            textAlign: TextAlign.center,
+            style: textTheme.headlineMedium,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _isSigningUp
+                ? "Create your account. We'll text you a code to verify your number."
+                : "Enter your mobile number and we'll text you a code to log in.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.subtext, fontSize: 15),
+          ),
+          const SizedBox(height: 36),
+          if (_isSigningUp) ...[
+            _selfie(),
+            const SizedBox(height: 12),
+            const _FieldLabel('Full name'),
+            TextFormField(
+              controller: _name,
+              textCapitalization: TextCapitalization.words,
+              textInputAction: TextInputAction.next,
+              inputFormatters: [LengthLimitingTextInputFormatter(50)],
+              decoration: const InputDecoration(
+                hintText: 'Your full name',
+                prefixIcon: Icon(Icons.person_outline_rounded),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Please enter your name'
+                  : null,
+            ),
+            const SizedBox(height: 18),
+          ],
+          const _FieldLabel('Mobile number'),
+          _MobileNumberField(
+            controller: _mobileNumber,
+            country: _country,
+            onChooseCountry: _chooseCountry,
+            onSubmitted: () => _sendCode(),
+            validator: _validateMobileNumber,
+          ),
+          const SizedBox(height: 18),
+          if (_error != null) ...[
+            _ErrorBanner(message: _error!),
+            const SizedBox(height: 12),
+          ],
+          const SizedBox(height: 8),
+          _PrimaryButton(
+            label: 'Send code',
+            loading: _busy,
+            onPressed: () => _sendCode(),
+          ),
+          const SizedBox(height: 28),
+          Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              Text(
+                _isSigningUp
+                    ? 'Already have an account? '
+                    : "Don't have an account? ",
+                style: TextStyle(color: context.subtext),
+              ),
+              GestureDetector(
+                onTap: _busy ? null : _toggleMode,
+                child: Text(
+                  _isSigningUp ? 'Login' : 'Sign up',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _selfie() {
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return Center(
+      child: Column(
+        children: [
+          if (_photoBytes == null)
+            Container(
+              width: 88,
+              height: 88,
+              decoration: BoxDecoration(
+                color: primary.withValues(alpha: 0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.person_outline_rounded,
+                size: 42,
+                color: primary,
+              ),
+            )
+          else
+            Avatar(
+              user: User(
+                id: 'signup-photo',
+                name: _name.text.isEmpty ? 'New Member' : _name.text,
+                photoBytes: _photoBytes,
+              ),
+              size: 88,
+              showOnline: false,
+            ),
+          TextButton.icon(
+            onPressed: _verifyingSelfie || _busy ? null : _pickPhoto,
+            icon: _verifyingSelfie
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.face_retouching_natural),
+            label: Text(
+              _verifyingSelfie
+                  ? 'Opening verification...'
+                  : _photoBytes == null
+                  ? 'Start face verification'
+                  : 'Verify again',
+            ),
+          ),
+          Text(
+            _photoBytes == null
+                ? 'Follow the camera prompts: turn left and right, look up and down, and blink.'
+                : 'Liveness check passed. This does not guarantee protection from every spoofing attempt.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.subtext, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _codeStep() {
+    final scheme = Theme.of(context).colorScheme;
+    final seconds = _resendIn.toString().padLeft(2, '0');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: IconButton(
+            tooltip: 'Change number',
+            onPressed: _verifying ? null : _changeNumber,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Center(
+          child: Container(
+            width: 84,
+            height: 84,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.sms_outlined, size: 40, color: scheme.primary),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text(
+          'Enter the code',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'We sent a $_codeLength-digit code to\n$_phoneNumber',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: context.subtext, fontSize: 15),
+        ),
+        const SizedBox(height: 32),
+        CodeInput(
+          controller: _code,
+          length: _codeLength,
+          hasError: _error != null,
+          autofocus: true,
+          onChanged: _onCodeChanged,
+        ),
+        const SizedBox(height: 20),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 24),
+          child: _verifying
+              ? const Center(
+                  child: SizedBox.square(
+                    dimension: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                )
+              : _error != null
+              ? Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: scheme.error,
+                    fontWeight: FontWeight.w500,
+                  ),
+                )
+              : null,
+        ),
+        const SizedBox(height: 20),
+        Center(
+          child: _resendIn > 0
+              ? Text(
+                  'Resend code in 0:$seconds',
+                  style: TextStyle(color: context.subtext),
+                )
+              : TextButton.icon(
+                  onPressed: _busy ? null : () => _sendCode(resend: true),
+                  icon: _sendingCode
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded),
+                  label: const Text('Resend code'),
+                ),
+        ),
+        TextButton(
+          onPressed: _verifying ? null : _changeNumber,
+          child: const Text('Change number'),
+        ),
+      ],
     );
   }
 }
@@ -446,47 +554,18 @@ class CountryCode {
   ];
 }
 
-class _NewPinField extends StatelessWidget {
-  final TextEditingController controller;
-  final String hintText;
-  final FormFieldValidator<String> validator;
-
-  const _NewPinField({
-    required this.controller,
-    required this.hintText,
-    required this.validator,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      obscureText: true,
-      keyboardType: TextInputType.number,
-      textInputAction: TextInputAction.next,
-      inputFormatters: [
-        FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(_pinLength),
-      ],
-      validator: validator,
-      decoration: InputDecoration(
-        hintText: hintText,
-        prefixIcon: const Icon(Icons.lock_outline_rounded),
-      ),
-    );
-  }
-}
-
 class _MobileNumberField extends StatelessWidget {
   final TextEditingController controller;
   final CountryCode country;
   final VoidCallback onChooseCountry;
+  final VoidCallback onSubmitted;
   final FormFieldValidator<String> validator;
 
   const _MobileNumberField({
     required this.controller,
     required this.country,
     required this.onChooseCountry,
+    required this.onSubmitted,
     required this.validator,
   });
 
@@ -495,9 +574,10 @@ class _MobileNumberField extends StatelessWidget {
     return TextFormField(
       controller: controller,
       keyboardType: TextInputType.phone,
-      textInputAction: TextInputAction.next,
+      textInputAction: TextInputAction.done,
       autofillHints: const [AutofillHints.telephoneNumber],
       validator: validator,
+      onFieldSubmitted: (_) => onSubmitted(),
       decoration: InputDecoration(
         hintText: 'Mobile number',
         prefixIconConstraints: const BoxConstraints(

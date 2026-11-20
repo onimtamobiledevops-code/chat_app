@@ -227,7 +227,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _menu() {
-    final me = ref.watch(authProvider).value;
+    final me = ref.watch(authProvider).value?.user;
     return PopupMenuButton<String>(
       icon: const Icon(Icons.more_vert_rounded),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
