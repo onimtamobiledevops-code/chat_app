@@ -75,6 +75,31 @@ class _PinLoginScreenState extends ConsumerState<PinLoginScreen> {
     if (verify == true) await ref.read(authProvider.notifier).signOut();
   }
 
+  /// Signs out, so AuthGate shows the mobile number screen.
+  Future<void> _useDifferentNumber() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Use a different number?'),
+        content: const Text(
+          "You'll log out on this phone. To log in again, enter a mobile "
+          'number and the SMS code, then choose a new PIN.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await ref.read(authProvider.notifier).signOut();
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(authProvider).value?.user;
@@ -148,6 +173,10 @@ class _PinLoginScreenState extends ConsumerState<PinLoginScreen> {
                   TextButton(
                     onPressed: _checking ? null : _forgotPin,
                     child: const Text('Forgot PIN?'),
+                  ),
+                  TextButton(
+                    onPressed: _checking ? null : _useDifferentNumber,
+                    child: const Text('Use a different number'),
                   ),
                 ],
               ),
