@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -101,6 +102,9 @@ class ApiClient {
 
   static const _timeout = Duration(seconds: 30);
 
+  /// Attachments are up to 25 MB.
+  static const _downloadTimeout = Duration(minutes: 3);
+
   /// The session token from `POST /auth/verify`, sent as a Bearer token.
   String? token;
 
@@ -123,7 +127,39 @@ class ApiClient {
   Future<Map<String, dynamic>> put(String path, {Object? body}) =>
       _send('PUT', path, body: body);
 
+  Future<Map<String, dynamic>> patch(String path, {Object? body}) =>
+      _send('PATCH', path, body: body);
+
   Future<Map<String, dynamic>> delete(String path) => _send('DELETE', path);
+
+  /// Downloads a file, e.g. an encrypted attachment. [url] may be relative
+  /// to the server. The session token is only sent to the API's own host.
+  Future<Uint8List> download(String url) async {
+    final uri = Uri.parse(baseUrl).resolve(url);
+    final request = http.Request('GET', uri);
+    final token = this.token;
+    if (token != null && uri.host == Uri.parse(baseUrl).host) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+    try {
+      final response = await http.Response.fromStream(
+        await _http.send(request).timeout(_downloadTimeout),
+      ).timeout(_downloadTimeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return response.bodyBytes;
+      }
+      throw ApiException(
+        "The file couldn't be downloaded (${response.statusCode}).",
+        statusCode: response.statusCode,
+      );
+    } on TimeoutException {
+      throw const ApiException('The download is taking too long.');
+    } on http.ClientException {
+      throw const ApiException(
+        "Can't reach ChatWBee. Check your internet connection.",
+      );
+    }
+  }
 
   /// Uploads [files] as `multipart/form-data`.
   Future<Map<String, dynamic>> postMultipart(
@@ -134,7 +170,7 @@ class ApiClient {
     final request = http.MultipartRequest('POST', _uri(path))
       ..fields.addAll(fields)
       ..files.addAll(files);
-    return _run(request, authenticated: true);
+    return _run(request, authenticated: true, timeout: _downloadTimeout);
   }
 
   Future<Map<String, dynamic>> _send(
@@ -156,6 +192,7 @@ class ApiClient {
   Future<Map<String, dynamic>> _run(
     http.BaseRequest request, {
     required bool authenticated,
+    Duration timeout = _timeout,
   }) async {
     request.headers['Accept'] = 'application/json';
     final token = this.token;
@@ -166,8 +203,8 @@ class ApiClient {
     final http.Response response;
     try {
       response = await http.Response.fromStream(
-        await _http.send(request).timeout(_timeout),
-      ).timeout(_timeout);
+        await _http.send(request).timeout(timeout),
+      ).timeout(timeout);
     } on TimeoutException {
       throw const ApiException(
         'ChatWBee is taking too long to respond. Please try again.',
