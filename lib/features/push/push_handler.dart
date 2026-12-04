@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/notifications/push_notification_service.dart';
+import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/devices_repository.dart';
 import '../../data/repositories/e2ee_repository.dart';
 import '../auth/providers/auth_provider.dart';
@@ -11,6 +12,7 @@ import '../chats/providers/chats_provider.dart';
 import '../conversation/providers/conversation_provider.dart';
 import '../devices/providers/devices_provider.dart';
 import '../encryption/providers/e2ee_provider.dart';
+import '../groups/providers/groups_provider.dart';
 
 /// While someone is signed in (pending devices and accounts waiting for
 /// approval too): sends this device's FCM token to ChatWBee, again
@@ -61,24 +63,25 @@ final pushHandlerProvider = Provider<void>((ref) {
 void _handle(Ref ref, PushEvent event) {
   if (!event.isChatEvent) return; // Calls aren't supported yet.
   final chatId = event.chatId;
-
-  void refreshChat() {
-    ref.read(chatsProvider.notifier).refresh();
-    if (chatId != null && ref.exists(conversationProvider(chatId))) {
-      ref.read(conversationProvider(chatId).notifier).catchUp();
-    }
-  }
+  bool isOpen(String? chatId) =>
+      chatId != null && ref.exists(conversationProvider(chatId));
 
   switch (event.action) {
-    case 'new_message' || 'mention' || 'message_edited' || 'message_restored':
-      refreshChat();
-    case 'message_deleted' ||
-        'message_hidden' ||
-        'message_reaction' ||
-        'messages_read':
+    case 'new_message' || 'mention':
       ref.read(chatsProvider.notifier).refresh();
-      if (chatId != null && ref.exists(conversationProvider(chatId))) {
-        ref.read(conversationProvider(chatId).notifier).reloadLatest();
+      if (isOpen(chatId)) {
+        ref.read(conversationProvider(chatId!).notifier).catchUp();
+      }
+    case 'message_edited' ||
+        'message_restored' ||
+        'message_deleted' ||
+        'message_hidden' ||
+        'message_reaction':
+      _refreshMessage(ref, chatId, event.messageId);
+    case 'messages_read':
+      ref.read(chatsProvider.notifier).refresh();
+      if (isOpen(chatId)) {
+        ref.read(conversationProvider(chatId!).notifier).reloadLatest();
       }
     case 'device_linked' || 'device_removed' || 'device_identity_changed':
       ref.read(e2eeRepositoryProvider).forgetChatDevices();
@@ -94,8 +97,41 @@ void _handle(Ref ref, PushEvent event) {
       ref.read(e2eeProvider.notifier).check();
     case 'account_deleted':
       ref.read(authProvider.notifier).signOut();
-    case final String action when action.startsWith('group_'):
-      ref.read(e2eeRepositoryProvider).forgetChatDevices();
+    case 'group_removed' || 'group_left' || 'group_deleted':
+      // No longer in the group: it leaves the chat list.
+      if (chatId != null) {
+        ref.read(chatsProvider.notifier).remove(chatId);
+        ref.invalidate(groupProvider(chatId));
+      }
       ref.read(chatsProvider.notifier).refresh();
+    case final String action when action.startsWith('group_'):
+      // Members, admins, name, photo or settings changed. New or removed
+      // members change the devices messages are encrypted for.
+      ref.read(e2eeRepositoryProvider).forgetChatDevices();
+      if (chatId != null) ref.invalidate(groupProvider(chatId));
+      ref.read(chatsProvider.notifier).refresh();
+      if (isOpen(chatId)) {
+        ref.read(conversationProvider(chatId!).notifier).catchUp();
+      }
   }
+}
+
+/// Reads a changed message again (MOBILE_INTEGRATION §12): an edit brings
+/// new envelopes, a delete a placeholder, a hide removes it here too. Read
+/// before the chat list, so its preview shows the change.
+Future<void> _refreshMessage(Ref ref, String? chatId, String? messageId) async {
+  if (chatId != null && messageId != null) {
+    if (ref.exists(conversationProvider(chatId))) {
+      await ref
+          .read(conversationProvider(chatId).notifier)
+          .refreshMessage(messageId);
+    } else {
+      try {
+        await ref.read(chatRepositoryProvider).fetchMessage(chatId, messageId);
+      } on Object catch (e) {
+        debugPrint('Reading message $messageId failed: $e');
+      }
+    }
+  }
+  ref.read(chatsProvider.notifier).refresh();
 }

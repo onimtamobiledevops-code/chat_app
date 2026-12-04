@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/utils/ids.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../models/models.dart';
 import '../sources/dummy_chat_source.dart';
+import 'attachment_repository.dart';
 import 'e2ee_repository.dart';
 
 /// One page of a chat's messages, oldest first.
@@ -17,8 +19,7 @@ class MessagePage {
   const MessagePage(this.messages, {this.hasMore = false, this.nextCursor});
 }
 
-/// The contract the UI depends on (MOBILE_INTEGRATION §7 and the message
-/// basics of §8).
+/// The contract the UI depends on (MOBILE_INTEGRATION §7–§9).
 abstract class ChatRepository {
   /// Pinned first, then by latest activity, with decrypted previews.
   Future<List<Chat>> fetchChats();
@@ -29,13 +30,41 @@ abstract class ChatRepository {
   /// Everything newer than [after], to catch up.
   Future<List<Message>> fetchNewer(String chatId, int after);
 
-  /// Encrypts and sends [text]. Retrying with the same [messageId] never
-  /// sends it twice.
-  Future<Message> sendText(
+  /// One message, e.g. after a push says it changed. `null` if it was
+  /// deleted for good or hidden.
+  Future<Message?> fetchMessage(String chatId, String messageId);
+
+  /// Encrypts the file of [attachment] and uploads it to [chatId].
+  Future<MessageAttachment> upload(String chatId, MessageAttachment attachment);
+
+  /// Encrypts and sends [message]: its text, the reply it quotes and its
+  /// uploaded attachment. Retrying with the same id never sends it twice.
+  Future<Message> send(String chatId, Message message);
+
+  /// The sender changes the text of [message].
+  Future<void> edit(String chatId, Message message, String text);
+
+  /// The sender deletes [messageId] for everyone. [restore] undoes it.
+  Future<void> deleteForEveryone(String chatId, String messageId);
+
+  Future<void> restore(String chatId, String messageId);
+
+  /// Hides [messageId] on all of the user's own devices.
+  Future<void> deleteForMe(String chatId, String messageId);
+
+  /// The same emoji again removes it. Returns whether it's now set.
+  Future<bool> react(String chatId, String messageId, String emoji);
+
+  /// Sends [message] to each of [toChatIds]. Returns the chats it couldn't
+  /// be sent to.
+  Future<List<String>> forward(
     String chatId,
-    String text, {
-    required String messageId,
-  });
+    Message message,
+    List<String> toChatIds,
+  );
+
+  /// Who has read [messageId], and when.
+  Future<List<ReadReceipt>> seenBy(String chatId, String messageId);
 
   Future<void> markRead(String chatId, List<String> messageIds);
 
@@ -59,13 +88,16 @@ class ChatWBeeChatRepository implements ChatRepository {
   ChatWBeeChatRepository({
     required ApiClient api,
     required E2eeRepository e2ee,
+    required AttachmentRepository attachments,
     required Account? Function() account,
   }) : _api = api,
        _e2ee = e2ee,
+       _attachments = attachments,
        _accountOf = account;
 
   final ApiClient _api;
   final E2eeRepository _e2ee;
+  final AttachmentRepository _attachments;
   final Account? Function() _accountOf;
 
   /// The last chat list, for the "Active now" row.
@@ -108,10 +140,17 @@ class ChatWBeeChatRepository implements ChatRepository {
               chatId,
               account,
               fallback: last['preview'] as String?,
+              isPreview: true,
             ),
       lastActivity: _time(json['lastMessageTime']),
       unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
       isPinned: json['isPinned'] == true,
+      members: [
+        for (final member in json['participants'] as List? ?? const [])
+          ChatMember.fromJson((member as Map).cast()),
+      ],
+      role: GroupRole.parse(json['role']),
+      adminOnlyMessaging: json['adminOnlyMessaging'] == true,
     );
   }
 
@@ -139,13 +178,14 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   /// Turns a message from the API into what the app shows, decrypting it
-  /// with this device's envelope or the history copy.
+  /// with this device's envelope or the history copy. A chat list
+  /// [isPreview] has no `editedAt`, so any remembered text will do.
   Future<Message> _message(
-       
     Map<String, dynamic> json,
     String chatId,
     Account account, {
     String? fallback,
+    bool isPreview = false,
   }) async {
     print('message json: $json');
     final id = (json['messageId'] ?? json['id']) as String;
@@ -156,8 +196,20 @@ class ChatWBeeChatRepository implements ChatRepository {
     final status = json['read'] == true || seen
         ? MessageStatus.read
         : MessageStatus.sent;
+    final type = json['type'] as String?;
+    final isEdited = json['isEdited'] == true;
+    final replyToId = json['replyToMessageId'] as String?;
+    final servedFiles = [
+      for (final file in json['attachments'] as List? ?? const [])
+        (file as Map).cast<String, dynamic>(),
+    ];
 
-    Message build(String text, MessageKind kind) => Message(
+    Message build(
+      String text,
+      MessageKind kind, {
+      MessageAttachment? attachment,
+      Map<String, dynamic>? payload,
+    }) => Message(
       id: id,
       text: text,
       time: time,
@@ -167,6 +219,23 @@ class ChatWBeeChatRepository implements ChatRepository {
       cursor: (json['cursor'] as num?)?.toInt(),
       senderId: senderId,
       senderName: json['senderName'] as String?,
+      attachment: attachment,
+      replyTo: replyToId == null || kind != MessageKind.text
+          ? null
+          : ReplyTo(
+              messageId: replyToId,
+              senderId: payload?['replySenderId'] as String?,
+              preview: payload?['replyPreview'] as String? ?? '',
+            ),
+      isEdited: isEdited,
+      isForwarded: json['isForwarded'] == true,
+      reactions: [
+        for (final reaction in json['reactions'] as List? ?? const [])
+          if (reaction is Map &&
+              reaction['userId'] is String &&
+              reaction['emoji'] is String)
+            Reaction(reaction['userId'] as String, reaction['emoji'] as String),
+      ],
     );
 
     if (json['isSystem'] == true) {
@@ -174,7 +243,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     }
     if (json['isDeleted'] == true) {
       return build(
-        json['text'] as String? ?? '⊘ This message was deleted',
+        json['text'] as String? ?? Message.deletedText,
         MessageKind.deleted,
       );
     }
@@ -189,15 +258,51 @@ class ChatWBeeChatRepository implements ChatRepository {
                 ?.toInt(),
             envelope: (json['envelope'] as Map?)?.cast(),
             history: (json['history'] as Map?)?.cast(),
+            editedAt: isPreview || !isEdited
+                ? null
+                : json['editedAt'] as String? ?? 'edited',
+            anyVersion: isPreview,
           );
     if (payload == null) {
       return fallback != null && fallback.isNotEmpty
           ? build(fallback, MessageKind.text)
           : build(Message.lockedText, MessageKind.locked);
     }
-    final text = payload['text'];
-    if (text is String && text.isNotEmpty) return build(text, MessageKind.text);
-    return build(_typeLabel(json['type'] as String?), MessageKind.text);
+
+    final text = payload['text'] is String ? payload['text'] as String : '';
+    final file =
+        payload['attachment'] ?? (payload['attachments'] as List?)?.firstOrNull;
+    MessageAttachment? attachment;
+    if (file is Map) {
+      final described = file.cast<String, dynamic>();
+      attachment = MessageAttachment.fromPayload({
+        'kind': ?type,
+        ...described,
+      }, server: _served(servedFiles, described['id']));
+    } else if (servedFiles.isNotEmpty) {
+      attachment = MessageAttachment.fromServer(servedFiles.first);
+    }
+    if (text.isEmpty && attachment == null) {
+      return build(_typeLabel(type), MessageKind.text, payload: payload);
+    }
+    return build(
+      text,
+      MessageKind.text,
+      attachment: attachment,
+      payload: payload,
+    );
+  }
+
+  /// The server's entry for the attachment the payload calls [id]; a
+  /// forwarded message's attachment can have a new id.
+  static Map<String, dynamic>? _served(
+    List<Map<String, dynamic>> served,
+    Object? id,
+  ) {
+    for (final file in served) {
+      if (id != null && (file['attachmentId'] ?? file['id']) == id) return file;
+    }
+    return served.length == 1 ? served.first : null;
   }
 
   static String _typeLabel(String? type) => switch (type) {
@@ -250,28 +355,141 @@ class ChatWBeeChatRepository implements ChatRepository {
   ];
 
   @override
-  Future<Message> sendText(
-    String chatId,
-    String text, {
-    required String messageId,
-  }) async {
-    print('sendText: chatId=$chatId, text=$text, messageId=$messageId');
+  Future<Message?> fetchMessage(String chatId, String messageId) async {
     final account = _account;
+    try {
+      final body = await _api.get(
+        '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}',
+      );
+      final json = (body['message'] as Map?)?.cast<String, dynamic>();
+      return json == null ? null : await _message(json, chatId, account);
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      await _forgetLocally(messageId);
+      return null;
+    }
+  }
+
+  @override
+  Future<MessageAttachment> upload(
+    String chatId,
+    MessageAttachment attachment,
+  ) => _attachments.upload(chatId, attachment);
+
+  /// What goes inside the envelopes (MOBILE_INTEGRATION §5.4): the text,
+  /// the quoted reply and the attachment's key.
+  static Map<String, dynamic> _payload(Message message) {
+    final reply = message.replyTo;
+    return {
+      'text': message.text,
+      if (reply != null) ...{
+        'replyPreview': reply.preview,
+        'replySenderId': ?reply.senderId,
+      },
+      if (message.attachment != null)
+        'attachment': message.attachment!.toPayload(),
+    };
+  }
+
+  @override
+  Future<Message> send(String chatId, Message message) async {
+    print(
+      'send: chatId=$chatId, messageId=${message.id}, type=${message.type}',
+    );
+    final account = _account;
+    final attachment = message.attachment;
+    if (attachment != null && attachment.id == null) {
+      throw const ApiException('The file has not been uploaded yet.');
+    }
     final sent = await _e2ee.send(
       account,
       chatId: chatId,
-      messageId: messageId,
-      payload: {'text': text},
+      messageId: message.id,
+      payload: _payload(message),
+      type: message.type,
+      replyToMessageId: message.replyTo?.messageId,
+      attachmentIds: [?attachment?.id],
     );
-    return Message(
-      id: sent.messageId,
-      text: text,
-      time: sent.time,
-      isMe: true,
+    return message.copyWith(
       status: MessageStatus.sent,
       cursor: sent.cursor,
-      senderId: account.user.id,
+      time: sent.time,
     );
+  }
+
+  @override
+  Future<void> edit(String chatId, Message message, String text) async {
+    final account = _account;
+    final payload = await _e2ee.payloadOf(message.id) ?? _payload(message);
+    await _e2ee.edit(
+      account,
+      chatId: chatId,
+      messageId: message.id,
+      payload: {...payload, 'text': text},
+    );
+  }
+
+  String _messagePath(String chatId, String messageId) =>
+      '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}';
+
+  @override
+  Future<void> deleteForEveryone(String chatId, String messageId) =>
+      _api.patch('${_messagePath(chatId, messageId)}/soft-delete');
+
+  @override
+  Future<void> restore(String chatId, String messageId) =>
+      _api.patch('${_messagePath(chatId, messageId)}/restore');
+
+  @override
+  Future<void> deleteForMe(String chatId, String messageId) async {
+    await _api.post('${_messagePath(chatId, messageId)}/delete-for-me');
+    await _forgetLocally(messageId);
+  }
+
+  /// Its text and file shouldn't stay on this device.
+  Future<void> _forgetLocally(String messageId) async {
+    await _e2ee.forgetMessage(messageId);
+    await _attachments.forget(messageId);
+  }
+
+  @override
+  Future<bool> react(String chatId, String messageId, String emoji) async {
+    final body = await _api.post(
+      '${_messagePath(chatId, messageId)}/react',
+      body: {'emoji': emoji},
+    );
+    return body['reacted'] != false;
+  }
+
+  @override
+  Future<List<String>> forward(
+    String chatId,
+    Message message,
+    List<String> toChatIds,
+  ) async {
+    final account = _account;
+    final original = await _e2ee.payloadOf(message.id) ?? _payload(message);
+    // A new message in each chat, not a reply there.
+    final payload = {...original}
+      ..remove('replyPreview')
+      ..remove('replySenderId');
+    final failed = await _e2ee.forward(
+      account,
+      chatId: chatId,
+      messageId: message.id,
+      payload: payload,
+      targets: {for (final target in toChatIds) target: newUuid()},
+    );
+    return failed.keys.toList();
+  }
+
+  @override
+  Future<List<ReadReceipt>> seenBy(String chatId, String messageId) async {
+    final body = await _api.get('${_messagePath(chatId, messageId)}/seen');
+    return [
+      for (final receipt in body['seenBy'] as List? ?? const [])
+        ReadReceipt.fromJson((receipt as Map).cast()),
+    ];
   }
 
   @override
@@ -312,14 +530,19 @@ class ChatWBeeChatRepository implements ChatRepository {
 
 /// Sample chats kept in memory, for tests and demos without the server.
 class DummyChatRepository implements ChatRepository {
-  DummyChatRepository(DummyChatSource source)
+  DummyChatRepository(DummyChatSource source, {this.myId = 'me'})
     : _chats = {for (final chat in source.chats()) chat.id: chat.toChat()},
       _messages = {
         for (final chat in source.chats()) chat.id: [...chat.messages],
       };
 
+  /// The signed-in user, for reactions.
+  final String myId;
   final Map<String, Chat> _chats;
   final Map<String, List<Message>> _messages;
+
+  /// What [forward] sent where, for tests.
+  final forwarded = <String, List<Message>>{};
 
   static const _latency = Duration(milliseconds: 300);
 
@@ -337,24 +560,96 @@ class DummyChatRepository implements ChatRepository {
   Future<List<Message>> fetchNewer(String chatId, int after) async => const [];
 
   @override
-  Future<Message> sendText(
-    String chatId,
-    String text, {
-    required String messageId,
-  }) async {
-    await Future.delayed(_latency);
-    final message = Message(
-      id: messageId,
-      text: text,
-      time: DateTime.now(),
-      isMe: true,
-      status: MessageStatus.sent,
-    );
-    _messages.putIfAbsent(chatId, () => []).add(message);
-    final chat = _chats[chatId];
-    if (chat != null) _chats[chatId] = chat.copyWith(lastMessage: message);
-    return message;
+  Future<Message?> fetchMessage(String chatId, String messageId) async =>
+      _find(chatId, messageId);
+
+  Message? _find(String chatId, String messageId) {
+    for (final message in _messages[chatId] ?? const <Message>[]) {
+      if (message.id == messageId) return message;
+    }
+    return null;
   }
+
+  void _replace(String chatId, String messageId, Message Function(Message) f) {
+    final messages = _messages[chatId];
+    if (messages == null) return;
+    final index = messages.indexWhere((m) => m.id == messageId);
+    if (index != -1) messages[index] = f(messages[index]);
+  }
+
+  @override
+  Future<MessageAttachment> upload(
+    String chatId,
+    MessageAttachment attachment,
+  ) async => attachment.copyWith(id: newUuid(), key: '', digest: '');
+
+  @override
+  Future<Message> send(String chatId, Message message) async {
+    await Future.delayed(_latency);
+    final sent = message.copyWith(
+      status: MessageStatus.sent,
+      time: DateTime.now(),
+    );
+    _messages.putIfAbsent(chatId, () => []).add(sent);
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.copyWith(lastMessage: sent);
+    return sent;
+  }
+
+  @override
+  Future<void> edit(String chatId, Message message, String text) async =>
+      _replace(
+        chatId,
+        message.id,
+        (m) => m.copyWith(text: text, isEdited: true),
+      );
+
+  @override
+  Future<void> deleteForEveryone(String chatId, String messageId) async =>
+      _replace(
+        chatId,
+        messageId,
+        (m) => m.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+      );
+
+  @override
+  Future<void> restore(String chatId, String messageId) async {}
+
+  @override
+  Future<void> deleteForMe(String chatId, String messageId) async =>
+      _messages[chatId]?.removeWhere((m) => m.id == messageId);
+
+  @override
+  Future<bool> react(String chatId, String messageId, String emoji) async {
+    var reacted = true;
+    _replace(chatId, messageId, (m) {
+      reacted = !m.reactions.any((r) => r.userId == myId && r.emoji == emoji);
+      return m.copyWith(
+        reactions: [
+          for (final r in m.reactions)
+            if (r.userId != myId) r,
+          if (reacted) Reaction(myId, emoji),
+        ],
+      );
+    });
+    return reacted;
+  }
+
+  @override
+  Future<List<String>> forward(
+    String chatId,
+    Message message,
+    List<String> toChatIds,
+  ) async {
+    for (final target in toChatIds) {
+      forwarded.putIfAbsent(target, () => []).add(message);
+    }
+    return const [];
+  }
+
+  @override
+  Future<List<ReadReceipt>> seenBy(String chatId, String messageId) async =>
+      const [];
 
   @override
   Future<void> markRead(String chatId, List<String> messageIds) async {
@@ -398,6 +693,7 @@ final chatRepositoryProvider = Provider<ChatRepository>(
   (ref) => ChatWBeeChatRepository(
     api: ref.watch(apiClientProvider),
     e2ee: ref.watch(e2eeRepositoryProvider),
+    attachments: ref.watch(attachmentRepositoryProvider),
     account: () => ref.read(authProvider).value,
   ),
 );

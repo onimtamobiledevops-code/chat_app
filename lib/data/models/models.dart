@@ -293,7 +293,8 @@ enum MessageStatus { sending, sent, delivered, read, failed }
 
 /// What a message bubble shows.
 enum MessageKind {
-  /// Decrypted text (or a label for a type this app can't show yet).
+  /// Decrypted text and/or an attachment (or a label for a type this app
+  /// can't show yet).
   text,
 
   /// A server event, e.g. "Kasun added Nimal". Not encrypted.
@@ -307,9 +308,166 @@ enum MessageKind {
   locked,
 }
 
+/// Someone's emoji on a message. Reactions are not end-to-end encrypted.
+class Reaction {
+  final String userId;
+  final String emoji;
+
+  const Reaction(this.userId, this.emoji);
+}
+
+/// The message a reply quotes. The server only stores its id; the quoted
+/// text travels inside the encrypted payload (MOBILE_INTEGRATION §8).
+class ReplyTo {
+  final String messageId;
+  final String? senderId;
+  final String preview;
+
+  const ReplyTo({required this.messageId, this.senderId, this.preview = ''});
+}
+
+/// The kinds the upload endpoints and message `type` know.
+enum AttachmentKind {
+  image('📷', 'Photo'),
+  video('🎥', 'Video'),
+  audio('🎵', 'Audio'),
+  voice('🎤', 'Voice message'),
+  file('📄', 'File');
+
+  const AttachmentKind(this.emoji, this.label);
+
+  final String emoji;
+  final String label;
+
+  static AttachmentKind parse(Object? value) =>
+      values.firstWhere((kind) => kind.name == value, orElse: () => file);
+}
+
+/// A file in a message (MOBILE_INTEGRATION §9). The server knows its id,
+/// URL, size and kind; the [key], [digest], name and type only travel
+/// inside the encrypted message.
+class MessageAttachment {
+  final AttachmentKind kind;
+
+  /// `attachmentId`; `null` until uploaded.
+  final String? id;
+
+  /// Where the encrypted file can be downloaded.
+  final String? url;
+  final int? size;
+  final int? durationSeconds;
+
+  /// Base64: 64 bytes, the AES key then the HMAC key.
+  final String? key;
+
+  /// Base64 SHA-256 of the encrypted file.
+  final String? digest;
+  final String? fileName;
+  final String? mime;
+  final int? width;
+  final int? height;
+
+  /// The file on this device: being sent, or already downloaded.
+  final String? localPath;
+
+  const MessageAttachment({
+    required this.kind,
+    this.id,
+    this.url,
+    this.size,
+    this.durationSeconds,
+    this.key,
+    this.digest,
+    this.fileName,
+    this.mime,
+    this.width,
+    this.height,
+    this.localPath,
+  });
+
+  /// Reads the `attachment` of a decrypted payload, with the server's
+  /// [server] entry for the same file.
+  factory MessageAttachment.fromPayload(
+    Map<String, dynamic> json, {
+    Map<String, dynamic>? server,
+  }) => MessageAttachment(
+    kind: AttachmentKind.parse(json['kind'] ?? server?['kind']),
+    id: (server?['attachmentId'] ?? server?['id'] ?? json['id']) as String?,
+    url: server?['url'] as String?,
+    size: _int(json['size']) ?? _int(server?['size']),
+    durationSeconds:
+        _int(server?['durationSeconds']) ?? _int(json['durationSeconds']),
+    key: json['key'] as String?,
+    digest: json['digest'] as String?,
+    fileName: json['fileName'] as String?,
+    mime: json['mime'] as String?,
+    width: _int(json['width']),
+    height: _int(json['height']),
+  );
+
+  /// An attachment only the server describes: it can't be opened here.
+  factory MessageAttachment.fromServer(Map<String, dynamic> json) =>
+      MessageAttachment(
+        kind: AttachmentKind.parse(json['kind']),
+        id: (json['attachmentId'] ?? json['id']) as String?,
+        url: json['url'] as String?,
+        size: _int(json['size']),
+        durationSeconds: _int(json['durationSeconds']),
+      );
+
+  /// What goes inside the encrypted payload.
+  Map<String, dynamic> toPayload() => {
+    'id': ?id,
+    'kind': kind.name,
+    'key': ?key,
+    'digest': ?digest,
+    'fileName': ?fileName,
+    'mime': ?mime,
+    'size': ?size,
+    'width': ?width,
+    'height': ?height,
+    'durationSeconds': ?durationSeconds,
+  };
+
+  /// Has what's needed to download and decrypt it, or is on this device.
+  bool get canOpen =>
+      localPath != null || (url != null && key != null && digest != null);
+
+  /// For bubbles: 1.0 when the size isn't known.
+  double get aspectRatio {
+    final w = width, h = height;
+    if (w == null || h == null || w <= 0 || h <= 0) return 1;
+    return (w / h).clamp(0.5, 2.0);
+  }
+
+  MessageAttachment copyWith({
+    String? id,
+    String? url,
+    int? size,
+    String? key,
+    String? digest,
+    String? localPath,
+  }) => MessageAttachment(
+    kind: kind,
+    id: id ?? this.id,
+    url: url ?? this.url,
+    size: size ?? this.size,
+    durationSeconds: durationSeconds,
+    key: key ?? this.key,
+    digest: digest ?? this.digest,
+    fileName: fileName,
+    mime: mime,
+    width: width,
+    height: height,
+    localPath: localPath ?? this.localPath,
+  );
+}
+
 class Message {
   /// The message's UUID (`messageId`).
   final String id;
+
+  /// The text, or an attachment's caption (may be empty).
   final String text;
   final DateTime time;
   final bool isMe;
@@ -320,6 +478,11 @@ class Message {
   final int? cursor;
   final String? senderId;
   final String? senderName;
+  final MessageAttachment? attachment;
+  final ReplyTo? replyTo;
+  final bool isEdited;
+  final bool isForwarded;
+  final List<Reaction> reactions;
 
   const Message({
     required this.id,
@@ -331,22 +494,95 @@ class Message {
     this.cursor,
     this.senderId,
     this.senderName,
+    this.attachment,
+    this.replyTo,
+    this.isEdited = false,
+    this.isForwarded = false,
+    this.reactions = const [],
   });
 
   static const lockedText = "🔒 This message can't be shown on this device";
+  static const deletedText = '⊘ This message was deleted';
 
-  Message copyWith({MessageStatus? status, int? cursor, DateTime? time}) =>
-      Message(
-        id: id,
-        text: text,
-        time: time ?? this.time,
-        isMe: isMe,
-        status: status ?? this.status,
-        kind: kind,
-        cursor: cursor ?? this.cursor,
-        senderId: senderId,
-        senderName: senderName,
-      );
+  /// The API's message `type`.
+  String get type => attachment?.kind.name ?? 'text';
+
+  /// Decrypted, sent and not deleted: can be replied to, forwarded, etc.
+  bool get isReadable => kind == MessageKind.text;
+
+  /// For the chat list and reply quotes, e.g. "📷 Photo" or "📷 Look!".
+  String get preview {
+    final attachment = this.attachment;
+    if (attachment == null || kind != MessageKind.text) return text;
+    return text.isEmpty
+        ? '${attachment.kind.emoji} ${attachment.kind.label}'
+        : '${attachment.kind.emoji} $text';
+  }
+
+  Message copyWith({
+    String? text,
+    MessageStatus? status,
+    MessageKind? kind,
+    int? cursor,
+    DateTime? time,
+    MessageAttachment? attachment,
+    bool? isEdited,
+    List<Reaction>? reactions,
+  }) => Message(
+    id: id,
+    text: text ?? this.text,
+    time: time ?? this.time,
+    isMe: isMe,
+    status: status ?? this.status,
+    kind: kind ?? this.kind,
+    cursor: cursor ?? this.cursor,
+    senderId: senderId,
+    senderName: senderName,
+    attachment: attachment ?? this.attachment,
+    replyTo: replyTo,
+    isEdited: isEdited ?? this.isEdited,
+    isForwarded: isForwarded,
+    reactions: reactions ?? this.reactions,
+  );
+}
+
+/// Someone who has read a message (`GET …/seen`).
+class ReadReceipt {
+  final String userId;
+  final String name;
+  final DateTime? readAt;
+
+  const ReadReceipt({required this.userId, required this.name, this.readAt});
+
+  factory ReadReceipt.fromJson(Map<String, dynamic> json) {
+    final userId = json['userId'] as String;
+    final name = (json['name'] as String?)?.trim() ?? '';
+    return ReadReceipt(
+      userId: userId,
+      name: name.isEmpty ? userId : name,
+      readAt: _time(json['readAt']),
+    );
+  }
+}
+
+enum GroupRole {
+  admin,
+  member;
+
+  static GroupRole parse(Object? value) => value == 'admin' ? admin : member;
+}
+
+/// A person in a chat, with their role in a group.
+class ChatMember {
+  final User user;
+  final GroupRole role;
+
+  const ChatMember(this.user, {this.role = GroupRole.member});
+
+  factory ChatMember.fromJson(Map<String, dynamic> json) =>
+      ChatMember(User.fromJson(json), role: GroupRole.parse(json['role']));
+
+  bool get isAdmin => role == GroupRole.admin;
 }
 
 /// A 1:1 chat or a group, as the chat list shows it. Messages are loaded
@@ -364,6 +600,15 @@ class Chat {
   final bool isPinned;
   final bool isTyping;
 
+  /// Everyone in the chat, the signed-in user too.
+  final List<ChatMember> members;
+
+  /// Groups: the signed-in user's role.
+  final GroupRole role;
+
+  /// Groups: only admins can send messages.
+  final bool adminOnlyMessaging;
+
   const Chat({
     required this.id,
     required this.user,
@@ -373,6 +618,9 @@ class Chat {
     this.unreadCount = 0,
     this.isPinned = false,
     this.isTyping = false,
+    this.members = const [],
+    this.role = GroupRole.member,
+    this.adminOnlyMessaging = false,
   });
 
   /// For sorting: the newest message, else when the chat changed.
@@ -380,6 +628,11 @@ class Chat {
       lastMessage?.time ??
       lastActivity ??
       DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get isAdmin => role == GroupRole.admin;
+
+  /// Groups with admin-only messaging stop members from sending.
+  bool get canSend => !isGroup || !adminOnlyMessaging || isAdmin;
 
   Chat copyWith({
     Message? lastMessage,
@@ -395,7 +648,59 @@ class Chat {
     unreadCount: unreadCount ?? this.unreadCount,
     isPinned: isPinned ?? this.isPinned,
     isTyping: isTyping ?? this.isTyping,
+    members: members,
+    role: role,
+    adminOnlyMessaging: adminOnlyMessaging,
   );
+}
+
+/// A group's details and members (`GET /groups/{groupId}`).
+class GroupInfo {
+  final String id;
+  final String name;
+  final String? avatarUrl;
+  final bool adminOnlyMessaging;
+
+  /// Only the creator can delete the group.
+  final String? createdBy;
+  final List<ChatMember> members;
+
+  const GroupInfo({
+    required this.id,
+    required this.name,
+    this.avatarUrl,
+    this.adminOnlyMessaging = false,
+    this.createdBy,
+    this.members = const [],
+  });
+
+  factory GroupInfo.fromJson(Map<String, dynamic> json) {
+    final id = (json['groupId'] ?? json['id']) as String;
+    final name = (json['groupName'] as String?)?.trim() ?? '';
+    return GroupInfo(
+      id: id,
+      name: name.isEmpty ? 'Group' : name,
+      avatarUrl: json['groupAvatarUrl'] as String?,
+      adminOnlyMessaging: json['adminOnlyMessaging'] == true,
+      createdBy: json['createdBy'] as String?,
+      members: [
+        for (final member in json['members'] as List? ?? const [])
+          ChatMember.fromJson((member as Map).cast()),
+      ],
+    );
+  }
+
+  /// The group as a [User], for avatars and headers.
+  User get asUser => User(id: id, name: name, photoUrl: avatarUrl);
+
+  ChatMember? member(String userId) {
+    for (final member in members) {
+      if (member.user.id == userId) return member;
+    }
+    return null;
+  }
+
+  int get adminCount => members.where((m) => m.isAdmin).length;
 }
 
 /// One of the signed-in user's devices (`GET /devices`).
@@ -489,3 +794,5 @@ class ContactMatch {
 
 DateTime? _time(Object? value) =>
     DateTime.tryParse(value as String? ?? '')?.toLocal();
+
+int? _int(Object? value) => (value as num?)?.toInt();

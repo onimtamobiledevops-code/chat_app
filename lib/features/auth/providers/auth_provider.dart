@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
 
 /// The App PIN is 4 digits, for the one-time PIN and the device's own PIN.
@@ -117,6 +118,7 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     try {
       await ref.read(sessionStorageProvider).forgetLinkKey();
       await ref.read(e2eeRepositoryProvider).wipe();
+      await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {
       debugPrint('Could not clear encryption state: $e');
     }

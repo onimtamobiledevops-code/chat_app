@@ -35,6 +35,8 @@ class PushEvent {
 
   String? get chatId => data['chatId'];
 
+  String? get messageId => data['messageId'];
+
   /// Chat events (`msg_type` 11), not calls.
   bool get isChatEvent => data['msg_type'] == null || data['msg_type'] == '11';
 }

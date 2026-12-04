@@ -336,6 +336,11 @@ class MessageCache {
     _scheduleSave();
   }
 
+  /// Forgets a message deleted for good, or hidden.
+  void remove(String messageId) {
+    if (_payloads.remove(messageId) != null) _scheduleSave();
+  }
+
   Future<void> wipe() async {
     _payloads.clear();
     await _writes.run(_vault.delete);

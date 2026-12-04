@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
 
 /// One chat from the chat list, for the chat screen's header.
@@ -46,7 +47,8 @@ class ConversationState {
 
 /// An open chat: loads the newest page, catches up every few seconds while
 /// open (there's no Firestore listener yet), marks incoming messages read,
-/// and sends with a "sending" bubble until the server confirms.
+/// sends with a "sending" bubble until the server confirms, and edits,
+/// deletes, reacts to and forwards messages (MOBILE_INTEGRATION §8–§9).
 class ConversationNotifier extends AsyncNotifier<ConversationState> {
   ConversationNotifier(this.chatId);
 
@@ -93,13 +95,39 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
   }
 
-  /// Re-reads the newest page, e.g. after a read receipt.
+  /// Re-reads the newest page, e.g. after a read receipt. Messages of that
+  /// page the server no longer has (deleted for good, or hidden on another
+  /// device) go away.
   Future<void> reloadLatest() async {
     if (state.value == null) return;
     try {
-      _merge((await _repository.fetchMessages(chatId)).messages);
+      final fresh = (await _repository.fetchMessages(chatId)).messages;
+      final cursors = fresh.map((m) => m.cursor).whereType<int>();
+      if (cursors.isNotEmpty) {
+        final oldest = cursors.reduce((a, b) => a < b ? a : b);
+        final ids = {for (final m in fresh) m.id};
+        _removeWhere(
+          (m) => m.cursor != null && m.cursor! >= oldest && !ids.contains(m.id),
+        );
+      }
+      _merge(fresh);
     } on Object catch (e) {
       debugPrint('Reloading $chatId failed: $e');
+    }
+  }
+
+  /// Reads one message again after a push says it changed: edited,
+  /// deleted, restored or reacted to.
+  Future<void> refreshMessage(String messageId) async {
+    try {
+      final fresh = await _repository.fetchMessage(chatId, messageId);
+      if (fresh == null) {
+        _removeWhere((m) => m.id == messageId);
+      } else if (_byId(messageId) != null) {
+        _put(fresh);
+      }
+    } on Object catch (e) {
+      debugPrint('Refreshing message $messageId failed: $e');
     }
   }
 
@@ -145,40 +173,176 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
   }
 
+  String? get _myId => ref.read(authProvider).value?.user.id;
+
+  static ReplyTo? _quote(Message? message) => message == null
+      ? null
+      : ReplyTo(
+          messageId: message.id,
+          senderId: message.senderId,
+          preview: message.preview,
+        );
+
   /// Shows [text] as sending, then sends it end-to-end encrypted.
-  Future<void> send(String text) async {
+  Future<void> send(String text, {Message? replyTo}) async {
     final pending = Message(
       id: newUuid(),
       text: text,
       time: DateTime.now(),
       isMe: true,
       status: MessageStatus.sending,
+      senderId: _myId,
+      replyTo: _quote(replyTo),
+    );
+    _put(pending);
+    await _send(pending);
+  }
+
+  /// Sends a file already kept on this device for [messageId]: encrypts
+  /// and uploads it, then sends the message with its key.
+  Future<void> sendAttachment({
+    required String messageId,
+    required MessageAttachment attachment,
+    String caption = '',
+    Message? replyTo,
+  }) async {
+    final pending = Message(
+      id: messageId,
+      text: caption,
+      time: DateTime.now(),
+      isMe: true,
+      status: MessageStatus.sending,
+      senderId: _myId,
+      attachment: attachment,
+      replyTo: _quote(replyTo),
     );
     _put(pending);
     await _send(pending);
   }
 
   /// Tries a failed message again, with the same id so it's never sent
-  /// twice.
+  /// twice (and its file, if already uploaded, isn't uploaded again).
   Future<void> retry(Message message) async {
     final sending = message.copyWith(status: MessageStatus.sending);
     _put(sending);
     await _send(sending);
   }
 
+  /// Removes a message that wasn't sent.
+  void discard(Message message) => _removeWhere((m) => m.id == message.id);
+
   Future<void> _send(Message message) async {
+    var current = message;
     try {
-      final sent = await _repository.sendText(
-        chatId,
-        message.text,
-        messageId: message.id,
-      );
+      final attachment = current.attachment;
+      if (attachment != null && attachment.id == null) {
+        current = current.copyWith(
+          attachment: await _repository.upload(chatId, attachment),
+        );
+        _put(current);
+      }
+      final sent = await _repository.send(chatId, current);
       _put(sent);
       ref.read(chatsProvider.notifier).showLastMessage(chatId, sent);
     } catch (e) {
-      _put(message.copyWith(status: MessageStatus.failed));
+      _put(current.copyWith(status: MessageStatus.failed));
       rethrow;
     }
+  }
+
+  /// Changes the text of the user's own message.
+  Future<void> edit(Message message, String text) async {
+    final before = _byId(message.id) ?? message;
+    _put(before.copyWith(text: text, isEdited: true));
+    try {
+      await _repository.edit(chatId, before, text);
+    } catch (_) {
+      _put(before);
+      rethrow;
+    }
+  }
+
+  /// Deletes the user's own message for everyone; [restore] undoes it.
+  Future<void> deleteForEveryone(Message message) async {
+    _put(
+      message.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+    );
+    try {
+      await _repository.deleteForEveryone(chatId, message.id);
+    } catch (_) {
+      _put(message);
+      rethrow;
+    }
+  }
+
+  /// Brings back [message] as it was before [deleteForEveryone].
+  Future<void> restore(Message message) async {
+    _put(message);
+    try {
+      await _repository.restore(chatId, message.id);
+    } catch (_) {
+      _put(
+        message.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+      );
+      rethrow;
+    }
+  }
+
+  /// Hides the message on all of the user's devices.
+  Future<void> deleteForMe(Message message) async {
+    _removeWhere((m) => m.id == message.id);
+    try {
+      await _repository.deleteForMe(chatId, message.id);
+    } catch (_) {
+      _put(message);
+      rethrow;
+    }
+  }
+
+  /// Adds the user's [emoji], replacing their other one; the same emoji
+  /// again removes it.
+  Future<void> react(Message message, String emoji) async {
+    final me = _myId;
+    if (me == null) return;
+    final before = _byId(message.id) ?? message;
+    final had = before.reactions.any((r) => r.userId == me && r.emoji == emoji);
+    _put(
+      before.copyWith(
+        reactions: [
+          for (final r in before.reactions)
+            if (r.userId != me) r,
+          if (!had) Reaction(me, emoji),
+        ],
+      ),
+    );
+    try {
+      await _repository.react(chatId, message.id, emoji);
+    } catch (_) {
+      _put(before);
+      rethrow;
+    }
+  }
+
+  /// Sends [message] to [toChatIds]. Returns those it couldn't reach.
+  Future<List<String>> forward(Message message, List<String> toChatIds) async {
+    final failed = await _repository.forward(chatId, message, toChatIds);
+    ref.read(chatsProvider.notifier).refresh();
+    return failed;
+  }
+
+  Message? _byId(String id) {
+    for (final m in _messages) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  void _removeWhere(bool Function(Message) test) {
+    final current = state.value;
+    if (current == null) return;
+    state = AsyncData(
+      current.copyWith(messages: [...current.messages.where((m) => !test(m))]),
+    );
   }
 
   void _put(Message message) {

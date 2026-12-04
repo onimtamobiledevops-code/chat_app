@@ -8,6 +8,7 @@ import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
+import '../../groups/view/new_group_screen.dart';
 import '../../settings/view/settings_screen.dart';
 import '../providers/chats_provider.dart';
 import '../widgets/chat_tile.dart';
@@ -293,6 +294,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       icon: const Icon(Icons.more_vert_rounded),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       onSelected: (v) {
+        if (v == 'group') startNewGroup(context);
         if (v == 'logout') ref.read(authProvider.notifier).signOut();
       },
       itemBuilder: (_) => [
@@ -308,6 +310,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: 'group',
+          child: Row(
+            children: [
+              Icon(Icons.group_add_outlined),
+              SizedBox(width: 12),
+              Text('New group'),
+            ],
+          ),
+        ),
         const PopupMenuItem(
           value: 'logout',
           child: Row(

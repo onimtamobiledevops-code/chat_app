@@ -22,3 +22,17 @@ String formatDayHeader(DateTime t) {
   final label = formatChatTime(t);
   return label.contains(':') ? 'Today' : label;
 }
+
+/// E.g. "820 KB" or "3.4 MB".
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
+/// E.g. "0:07" or "12:30".
+String formatDuration(Duration duration) {
+  final minutes = duration.inMinutes;
+  final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
+}

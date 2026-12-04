@@ -6,6 +6,7 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../conversation/view/chat_screen.dart';
+import '../../groups/view/new_group_screen.dart';
 import '../providers/contacts_provider.dart';
 
 /// Opens the 1:1 chat with [user], creating it if needed.
@@ -83,7 +84,24 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     if (widget.asPage) {
       return Scaffold(
         appBar: AppBar(title: const Text('New chat')),
-        body: body,
+        body: Column(
+          children: [
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 4,
+              ),
+              leading: CircleAvatar(
+                radius: 24,
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                child: const Icon(Icons.group_add_rounded, color: Colors.white),
+              ),
+              title: const Text('New group'),
+              onTap: () => startNewGroup(context),
+            ),
+            Expanded(child: body),
+          ],
+        ),
       );
     }
     return SafeArea(

@@ -10,6 +10,7 @@ import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
+import 'package:chat_app/data/repositories/groups_repository.dart';
 import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
@@ -292,12 +293,79 @@ ApiClient _okApi() => ApiClient(
   ),
 );
 
+/// One group, kept in memory, whose admin is the signed-in user.
+class _FakeGroups extends GroupsRepository {
+  _FakeGroups(this.chats) : super(ApiClient());
+
+  final DummyChatRepository chats;
+  final calls = <String>[];
+  var group = GroupInfo(
+    id: 'c6',
+    name: 'Team Ballys',
+    createdBy: '+94771234567',
+    members: [
+      const ChatMember(
+        User(id: '+94771234567', name: 'Demo User'),
+        role: GroupRole.admin,
+      ),
+      for (final user in DummyChatSource.users.take(2)) ChatMember(user),
+    ],
+  );
+
+  GroupInfo _with(List<ChatMember> members, {bool? adminOnly}) => GroupInfo(
+    id: group.id,
+    name: group.name,
+    createdBy: group.createdBy,
+    adminOnlyMessaging: adminOnly ?? group.adminOnlyMessaging,
+    members: members,
+  );
+
+  @override
+  Future<GroupInfo> details(String groupId) async => group;
+
+  @override
+  Future<void> makeAdmin(String groupId, String userId) async {
+    calls.add('makeAdmin $userId');
+    group = _with([
+      for (final m in group.members)
+        m.user.id == userId ? ChatMember(m.user, role: GroupRole.admin) : m,
+    ]);
+  }
+
+  @override
+  Future<void> removeMember(String groupId, String userId) async {
+    calls.add('remove $userId');
+    group = _with([
+      for (final m in group.members)
+        if (m.user.id != userId) m,
+    ]);
+  }
+
+  @override
+  Future<void> updateSettings(
+    String groupId, {
+    String? name,
+    bool? adminOnlyMessaging,
+  }) async {
+    calls.add('adminOnly $adminOnlyMessaging');
+    group = _with(group.members, adminOnly: adminOnlyMessaging);
+  }
+
+  @override
+  Future<void> leave(String groupId) async {
+    calls.add('leave');
+    await chats.hide(groupId);
+  }
+}
+
 Future<FakeAuthRepository> _pumpApp(
   WidgetTester tester, {
   FakeAuthRepository? auth,
   FakeE2eeRepository? e2ee,
   ApiClient? api,
   AddressBook? addressBook,
+  DummyChatRepository? chats,
+  GroupsRepository? groups,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -312,8 +380,9 @@ Future<FakeAuthRepository> _pumpApp(
         if (addressBook != null)
           addressBookProvider.overrideWithValue(addressBook),
         chatRepositoryProvider.overrideWithValue(
-          DummyChatRepository(DummyChatSource()),
+          chats ?? DummyChatRepository(DummyChatSource()),
         ),
+        if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
         pushHandlerProvider.overrideWith((ref) {}),
       ],
@@ -1013,6 +1082,135 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
     expect(e2ee.wiped, isTrue); // keys and messages leave with the session
+  });
+
+  testWidgets('long-press a message to react, edit, delete and reply', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Hello');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+
+    Future<void> choose(String text, String action) async {
+      await tester.longPress(find.text(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('Hello', '👍');
+    expect(find.text('👍'), findsOneWidget); // under the bubble
+
+    await choose('Hello', 'Edit');
+    expect(find.text('Edit message'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Hello there');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello there'), findsOneWidget);
+    expect(find.text('edited · '), findsOneWidget);
+
+    await choose('Hello there', 'Delete for everyone');
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text(Message.deletedText), findsOneWidget);
+    expect(find.text('Hello there'), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello there'), findsOneWidget);
+
+    await choose('Hello there', 'Reply');
+    expect(find.text('Replying to You'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Again');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Replying to You'), findsNothing);
+    expect(find.text('Again'), findsOneWidget);
+    expect(find.text('Hello there'), findsNWidgets(2)); // and its quote
+    expect(find.text('You'), findsOneWidget); // who's quoted
+
+    // Someone else's message can't be edited or deleted for everyone.
+    await tester.longPress(find.text('Machan, match eka balanna enawada?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reply'), findsOneWidget);
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Delete for everyone'), findsNothing);
+    expect(find.text('Delete for me'), findsOneWidget);
+  });
+
+  testWidgets('a message forwards to the chats picked', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Machan, match eka balanna enawada?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Forward'));
+    await tester.pumpAndSettle();
+    expect(find.text('Forward to…'), findsOneWidget);
+    await tester.tap(find.text('Nimali Perera'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Forwarded'), findsOneWidget);
+    expect(
+      chats.forwarded['c1']!.single.text,
+      'Machan, match eka balanna enawada?',
+    );
+  });
+
+  testWidgets('a group admin manages members from group info', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    final groups = _FakeGroups(chats);
+    await _pumpApp(tester, chats: chats, groups: groups);
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Team Ballys').last); // the header
+    await tester.pumpAndSettle();
+    expect(find.text('Group info'), findsOneWidget);
+    expect(find.text('Group · 3 members'), findsOneWidget);
+    expect(find.text('Admin'), findsOneWidget); // the user
+    expect(find.text('Delete group'), findsOneWidget); // they created it
+
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Make group admin'));
+    await tester.pumpAndSettle();
+    expect(groups.calls, ['makeAdmin 2']);
+    expect(find.text('Admin'), findsNWidgets(2));
+
+    await tester.tap(find.text('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(groups.calls.last, 'remove 1');
+    expect(find.text('Nimali Perera'), findsNothing);
+    expect(find.text('Group · 2 members'), findsOneWidget);
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(groups.calls.last, 'adminOnly true');
+
+    await tester.tap(find.text('Exit group'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Exit'));
+    await tester.pumpAndSettle();
+    expect(groups.calls.last, 'leave');
+    expect(find.text('Messages'), findsOneWidget); // back home
+    expect(find.text('Team Ballys'), findsNothing);
   });
 
   testWidgets('search empty state can clear the query', (tester) async {

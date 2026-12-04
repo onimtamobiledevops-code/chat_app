@@ -9,6 +9,9 @@ class DummyChat {
   final bool isPinned;
   final bool isTyping;
 
+  /// Groups: everyone in it; the signed-in user is its admin.
+  final List<User>? members;
+
   const DummyChat({
     required this.id,
     required this.user,
@@ -16,15 +19,21 @@ class DummyChat {
     this.unreadCount = 0,
     this.isPinned = false,
     this.isTyping = false,
+    this.members,
   });
 
   Chat toChat() => Chat(
     id: id,
     user: user,
+    isGroup: members != null,
     lastMessage: messages.isEmpty ? null : messages.last,
     unreadCount: unreadCount,
     isPinned: isPinned,
     isTyping: isTyping,
+    members: [
+      for (final member in members ?? const <User>[]) ChatMember(member),
+    ],
+    role: GroupRole.admin,
   );
 }
 
@@ -95,6 +104,7 @@ class DummyChatSource {
       user: users[5],
       isPinned: true,
       isTyping: true,
+      members: [users[0], users[1], users[3]],
       messages: [
         Message(
           id: 'm7',

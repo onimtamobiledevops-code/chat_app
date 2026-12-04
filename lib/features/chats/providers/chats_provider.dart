@@ -52,6 +52,16 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     });
   }
 
+  /// A group the user left, or that was deleted.
+  void remove(String chatId) {
+    final chats = state.value;
+    if (chats == null) return;
+    state = AsyncData([
+      for (final c in chats)
+        if (c.id != chatId) c,
+    ]);
+  }
+
   void clearUnread(String chatId) =>
       _updateChat(chatId, (c) => c.copyWith(unreadCount: 0));
 

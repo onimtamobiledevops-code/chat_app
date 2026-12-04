@@ -25,8 +25,8 @@ class ChatTile extends StatelessWidget {
     final preview = last == null
         ? ''
         : chat.isGroup && !last.isMe && last.kind == MessageKind.text
-        ? '${last.senderName ?? last.senderId}: ${last.text}'
-        : last.text;
+        ? '${last.senderName ?? last.senderId}: ${last.preview}'
+        : last.preview;
 
     return InkWell(
       onTap: onTap,

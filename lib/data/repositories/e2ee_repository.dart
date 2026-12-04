@@ -639,40 +639,166 @@ class E2eeRepository {
     required String messageId,
     required Map<String, dynamic> payload,
     String type = 'text',
+    String? replyToMessageId,
+    List<String> attachmentIds = const [],
   }) => _queue.run(() async {
-    print('send: chatId=$chatId, messageId=$messageId, payload=$payload, type=$type');
+    print(
+      'send: chatId=$chatId, messageId=$messageId, payload=$payload, type=$type',
+    );
+    final body = await _sealAndPost(
+      account,
+      chatId: chatId,
+      messageId: messageId,
+      payload: payload,
+      post: (sealed) => _api.post(
+        '/chats/${pathSegment(chatId)}/messages',
+        body: {
+          'messageId': messageId,
+          'type': type,
+          'replyToMessageId': ?replyToMessageId,
+          if (attachmentIds.isNotEmpty) 'attachmentIds': attachmentIds,
+          ...sealed,
+        },
+      ),
+    );
+    (await _openCache())[messageId] = payload;
+    return SentMessage(
+      body['messageId'] as String? ?? messageId,
+      (body['id'] as num?)?.toInt(),
+      DateTime.tryParse(body['timestamp'] as String? ?? '')?.toLocal() ??
+          DateTime.now(),
+    );
+  });
+
+  /// Replaces the sender's own message with [payload], encrypted again for
+  /// every device and member (MOBILE_INTEGRATION §8).
+  Future<void> edit(
+    Account account, {
+    required String chatId,
+    required String messageId,
+    required Map<String, dynamic> payload,
+  }) => _queue.run(() async {
+    await _sealAndPost(
+      account,
+      chatId: chatId,
+      messageId: messageId,
+      payload: payload,
+      post: (sealed) => _api.patch(
+        '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}/edit',
+        body: sealed,
+      ),
+    );
+    // The server's copy has a new `editedAt`: until it's read back, this
+    // is the newest text.
+    (await _openCache())[messageId] = {...payload, _editedAtKey: _editedHere};
+  });
+
+  /// Sends the message [messageId] of [chatId], whose decrypted [payload]
+  /// this device has, to each chat of [targets] (chat id → new message
+  /// id). The server can't re-encrypt, so each target gets its own
+  /// envelopes and history copy. Returns the targets it couldn't reach,
+  /// with the reason.
+  Future<Map<String, String>> forward(
+    Account account, {
+    required String chatId,
+    required String messageId,
+    required Map<String, dynamic> payload,
+    required Map<String, String> targets,
+  }) => _queue.run(() async {
+    final store = await _storeFor(account.user.id);
+    final cache = await _openCache();
+    final bytes = utf8.encode(jsonEncode(payload));
+    final failed = <String, String>{};
+    var pending = {...targets};
+
+    for (var attempt = 0; pending.isNotEmpty; attempt++) {
+      final order = pending.keys.toList();
+      final entries = <Map<String, dynamic>>[];
+      for (final target in order) {
+        final newId = pending[target]!;
+        final devices = _chatDevices[target] ?? await _fetchChatDevices(target);
+        entries.add({
+          'chatId': target,
+          'messageId': newId,
+          ...await _seal(store, account, target, newId, bytes, devices),
+        });
+      }
+      final body = await _api.post(
+        '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}'
+        '/forward',
+        body: {'targets': entries},
+      );
+      final results = body['results'] as List? ?? const [];
+      final retry = <String, String>{};
+      for (var i = 0; i < order.length; i++) {
+        final target = order[i];
+        final result = _resultFor(results, target, i);
+        if (result == null) {
+          failed[target] = "The server didn't answer for this chat.";
+          continue;
+        }
+        if (result['success'] == true) {
+          cache[pending[target]!] = payload;
+          continue;
+        }
+        final reason = result['error'];
+        final retryable =
+            result['status'] == 409 &&
+            attempt < 3 &&
+            (reason == 'device_mismatch' || reason == 'history_key_mismatch');
+        if (!retryable) {
+          failed[target] =
+              result['message'] as String? ??
+              reason as String? ??
+              "The message couldn't be forwarded.";
+          continue;
+        }
+        await _forgetStaleSessions(store, result);
+        await _fetchChatDevices(target);
+        retry[target] = pending[target]!;
+      }
+      pending = retry;
+    }
+    return failed;
+  });
+
+  static Map<String, dynamic>? _resultFor(
+    List<Object?> results,
+    String chatId,
+    int index,
+  ) {
+    for (final result in results) {
+      if (result is Map && result['chatId'] == chatId) return result.cast();
+    }
+    final byIndex = index < results.length ? results[index] : null;
+    return byIndex is Map ? byIndex.cast() : null;
+  }
+
+  /// Seals [payload] for the chat's devices and posts it with [post],
+  /// again with fresh envelopes after a `409` that names other devices or
+  /// history keys (MOBILE_INTEGRATION §5.5), at most 3 times.
+  Future<Map<String, dynamic>> _sealAndPost(
+    Account account, {
+    required String chatId,
+    required String messageId,
+    required Map<String, dynamic> payload,
+    required Future<Map<String, dynamic>> Function(Map<String, dynamic>) post,
+  }) async {
     final store = await _storeFor(account.user.id);
     final bytes = utf8.encode(jsonEncode(payload));
     var devices = _chatDevices[chatId] ?? await _fetchChatDevices(chatId);
 
     for (var attempt = 0; ; attempt++) {
-      final envelopes = await _encryptFor(store, devices.devices, bytes);
-      final historyKeys = devices.historyKeys.isEmpty
-          ? const <HistoryKey>[]
-          : await _verified(store, account, devices.historyKeys);
+      final sealed = await _seal(
+        store,
+        account,
+        chatId,
+        messageId,
+        bytes,
+        devices,
+      );
       try {
-        final body = await _api.post(
-          '/chats/$chatId/messages',
-          body: {
-            'messageId': messageId,
-            'type': type,
-            'envelopes': envelopes,
-            if (historyKeys.isNotEmpty)
-              'history': await encryptHistoryCopy(
-                chatId: chatId,
-                messageId: messageId,
-                payload: bytes,
-                keys: historyKeys,
-              ),
-          },
-        );
-        (await _openCache())[messageId] = payload;
-        return SentMessage(
-          body['messageId'] as String? ?? messageId,
-          (body['id'] as num?)?.toInt(),
-          DateTime.tryParse(body['timestamp'] as String? ?? '')?.toLocal() ??
-              DateTime.now(),
-        );
+        return await post(sealed);
       } on ApiException catch (e) {
         final reason = e.body['error'];
         if (e.statusCode != 409) rethrow;
@@ -692,18 +818,50 @@ class E2eeRepository {
         }
         // Reset devices start new sessions; then encrypt for the chat's
         // current devices and history keys.
-        for (final stale in e.body['staleDevices'] as List? ?? const []) {
-          await store.deleteSession(
-            DeviceAddress.fromJson((stale as Map).cast()).address,
-          );
-        }
+        await _forgetStaleSessions(store, e.body);
         devices = await _fetchChatDevices(chatId);
       }
     }
-  });
+  }
+
+  /// `envelopes` for every device of the chat, and the `history` copy.
+  Future<Map<String, dynamic>> _seal(
+    E2eeStore store,
+    Account account,
+    String chatId,
+    String messageId,
+    Uint8List bytes,
+    _ChatDevices devices,
+  ) async {
+    final envelopes = await _encryptFor(store, devices.devices, bytes);
+    final historyKeys = devices.historyKeys.isEmpty
+        ? const <HistoryKey>[]
+        : await _verified(store, account, devices.historyKeys);
+    return {
+      'envelopes': envelopes,
+      if (historyKeys.isNotEmpty)
+        'history': await encryptHistoryCopy(
+          chatId: chatId,
+          messageId: messageId,
+          payload: bytes,
+          keys: historyKeys,
+        ),
+    };
+  }
+
+  Future<void> _forgetStaleSessions(
+    E2eeStore store,
+    Map<String, dynamic> conflict,
+  ) async {
+    for (final stale in conflict['staleDevices'] as List? ?? const []) {
+      await store.deleteSession(
+        DeviceAddress.fromJson((stale as Map).cast()).address,
+      );
+    }
+  }
 
   Future<_ChatDevices> _fetchChatDevices(String chatId) async {
-    final body = await _api.get('/chats/$chatId/devices');
+    final body = await _api.get('/chats/${pathSegment(chatId)}/devices');
     return _chatDevices[chatId] = _ChatDevices(
       [
         for (final device in body['devices'] as List? ?? const [])
@@ -831,7 +989,9 @@ class E2eeRepository {
               key.keyVersion,
               key.publicKey,
             ),
-            key.signature,
+            // A copy: libsignal clears a bit of the signature it checks,
+            // so checking the same (cached) key again would fail.
+            Uint8List.fromList(key.signature),
           );
       if (!valid) {
         throw E2eeException(
@@ -847,6 +1007,12 @@ class E2eeRepository {
   /// The payload of a message from the server, or `null` if it can't be
   /// read on this device. Uses this device's envelope, else the history
   /// copy, and remembers the result (an envelope opens only once).
+  ///
+  /// [editedAt] is the server's `editedAt` of an edited message: an edit
+  /// brings new envelopes, so a payload remembered from before it is read
+  /// again. If the new one can't be opened, the remembered one is kept.
+  /// With [anyVersion] (chat list previews, which have no `editedAt`), any
+  /// remembered payload will do.
   Future<Map<String, dynamic>?> decrypt(
     Account account, {
     required String chatId,
@@ -855,10 +1021,14 @@ class E2eeRepository {
     int? senderSignalDeviceId,
     Map<String, dynamic>? envelope,
     Map<String, dynamic>? history,
+    String? editedAt,
+    bool anyVersion = false,
   }) => _queue.run(() async {
     final cache = await _openCache();
     final cached = cache[messageId];
-    if (cached != null) return cached;
+    if (cached != null && (anyVersion || cached[_editedAtKey] == editedAt)) {
+      return _withoutVersion(cached);
+    }
     final store = await _storeFor(account.user.id);
 
     Uint8List? plain;
@@ -892,16 +1062,38 @@ class E2eeRepository {
         debugPrint('History copy $messageId could not be opened: $e');
       }
     }
-    if (plain == null) return null;
+    final fallback = cached == null ? null : _withoutVersion(cached);
+    if (plain == null) return fallback;
     try {
       final payload = jsonDecode(utf8.decode(plain));
-      if (payload is! Map<String, dynamic>) return null;
-      cache[messageId] = payload;
+      if (payload is! Map<String, dynamic>) return fallback;
+      cache[messageId] = {...payload, _editedAtKey: ?editedAt};
       return payload;
     } on FormatException {
-      return null;
+      return fallback;
     }
   });
+
+  /// The decrypted payload this device has for [messageId], e.g. to
+  /// forward it.
+  Future<Map<String, dynamic>?> payloadOf(String messageId) =>
+      _queue.run(() async {
+        final cached = (await _openCache())[messageId];
+        return cached == null ? null : _withoutVersion(cached);
+      });
+
+  /// Forgets a message deleted for good, or deleted "for me".
+  Future<void> forgetMessage(String messageId) =>
+      _queue.run(() async => (await _openCache()).remove(messageId));
+
+  /// Which edit a remembered payload is from.
+  static const _editedAtKey = r'$editedAt';
+
+  /// An edit made on this device, before the server's `editedAt` is known.
+  static const _editedHere = 'here';
+
+  static Map<String, dynamic> _withoutVersion(Map<String, dynamic> cached) =>
+      {...cached}..remove(_editedAtKey);
 
   static Future<Uint8List?> _openEnvelope(
     E2eeStore store,

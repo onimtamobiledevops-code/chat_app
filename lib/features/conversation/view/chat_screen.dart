@@ -1,18 +1,31 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
+import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../groups/view/group_info_screen.dart';
 import '../providers/conversation_provider.dart';
 import '../widgets/chat_doodle_pattern.dart';
+import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/message_input.dart';
+import 'attachment_preview_screen.dart';
+import 'forward_screen.dart';
 
 /// One chat. [peer] is shown in the header for a chat that isn't in the
 /// chat list yet (a new chat opened from Contacts).
@@ -26,6 +39,16 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
+enum _AttachFrom { gallery, camera, video, document }
+
+typedef _Picked = ({
+  Uint8List bytes,
+  String name,
+  AttachmentKind kind,
+  int? width,
+  int? height,
+});
+
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// The typing indicator expires on other devices after ~5 s, so say
   /// it again while the user keeps typing.
@@ -34,6 +57,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   late final ChatRepository _repository = ref.read(chatRepositoryProvider);
   Timer? _typing;
   bool _isTyping = false;
+
+  /// The message being replied to, or edited.
+  Message? _replyTo;
+  Message? _editing;
+
+  /// Seen as a group: if it leaves the chat list, the user was removed.
+  bool _wasGroup = false;
+
+  ConversationNotifier get _conversation =>
+      ref.read(conversationProvider(widget.chatId).notifier);
 
   @override
   void dispose() {
@@ -53,31 +86,312 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (typing) _typing = Timer.periodic(_typingEvery, (_) => tell());
   }
 
+  Message? _takeReply() {
+    final reply = _replyTo;
+    if (reply != null) setState(() => _replyTo = null);
+    return reply;
+  }
+
   Future<void> _send(String text) async {
     _setTyping(false);
+    final editing = _editing;
+    if (editing != null) {
+      setState(() => _editing = null);
+      if (text == editing.text) return;
+      return _run(() => _conversation.edit(editing, text));
+    }
+    await _run(() => _conversation.send(text, replyTo: _takeReply()));
+  }
+
+  Future<void> _retry(Message message) =>
+      _run(() => _conversation.retry(message));
+
+  /// Runs [action], showing what went wrong.
+  Future<void> _run(Future<void> Function() action) async {
     try {
-      await ref.read(conversationProvider(widget.chatId).notifier).send(text);
+      await action();
     } catch (e) {
       _showError(e);
     }
   }
 
-  Future<void> _retry(Message message) async {
-    try {
-      await ref
-          .read(conversationProvider(widget.chatId).notifier)
-          .retry(message);
-    } catch (e) {
-      _showError(e);
-    }
-  }
+  void _showError(Object error) => _tell(error.toString());
 
-  void _showError(Object error) {
+  void _tell(String text, {SnackBarAction? action}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(error.toString())));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), action: action));
   }
+
+  // ───────────────────────── Message actions ─────────────────────────
+
+  Future<void> _onLongPress(Message message, String? myId) async {
+    final mine = message.reactions
+        .where((r) => r.userId == myId)
+        .map((r) => r.emoji)
+        .firstOrNull;
+    final choice = await showMessageActions(context, message, myReaction: mine);
+    if (choice == null || !mounted) return;
+    final emoji = choice.emoji;
+    if (emoji != null) return _run(() => _conversation.react(message, emoji));
+
+    switch (choice.action!) {
+      case MessageAction.reply:
+        setState(() {
+          _replyTo = message;
+          _editing = null;
+        });
+      case MessageAction.copy:
+        await Clipboard.setData(ClipboardData(text: message.text));
+        _tell('Copied');
+      case MessageAction.forward:
+        final failed = await Navigator.of(context).push<List<String>>(
+          MaterialPageRoute(
+            builder: (_) =>
+                ForwardScreen(fromChatId: widget.chatId, message: message),
+          ),
+        );
+        if (failed == null) return;
+        _tell(
+          failed.isEmpty
+              ? 'Forwarded'
+              : "Couldn't forward to ${failed.join(', ')}",
+        );
+      case MessageAction.edit:
+        setState(() {
+          _editing = message;
+          _replyTo = null;
+        });
+      case MessageAction.info:
+        await _showInfo(message);
+      case MessageAction.deleteForEveryone:
+        if (!await _confirm(
+          'Delete for everyone?',
+          'This message will be deleted for everyone in this chat.',
+        )) {
+          return;
+        }
+        await _run(() async {
+          await _conversation.deleteForEveryone(message);
+          _tell(
+            'Message deleted',
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () => _run(() => _conversation.restore(message)),
+            ),
+          );
+        });
+      case MessageAction.deleteForMe:
+        if (!await _confirm(
+          'Delete for me?',
+          'This message will be removed from all your devices. Others in '
+              'the chat can still see it.',
+        )) {
+          return;
+        }
+        await _run(() => _conversation.deleteForMe(message));
+      case MessageAction.retry:
+        await _retry(message);
+      case MessageAction.discard:
+        _conversation.discard(message);
+    }
+  }
+
+  Future<bool> _confirm(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _showInfo(Message message) => showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (_) => _SeenBySheet(
+      seenBy: _repository.seenBy(widget.chatId, message.id),
+      sentAt: message.time,
+    ),
+  );
+
+  // ─────────────────────────── Attachments ───────────────────────────
+
+  Future<void> _attach() async {
+    final from = await showModalBottomSheet<_AttachFrom>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (from, icon, label) in const [
+              (_AttachFrom.gallery, Icons.photo_outlined, 'Photo'),
+              (_AttachFrom.camera, Icons.photo_camera_outlined, 'Camera'),
+              (_AttachFrom.video, Icons.videocam_outlined, 'Video'),
+              (_AttachFrom.document, Icons.insert_drive_file_outlined, 'File'),
+            ])
+              ListTile(
+                leading: Icon(
+                  icon,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.of(context).pop(from),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (from == null || !mounted) return;
+    try {
+      // Pickers take the app to the background: don't lock meanwhile.
+      final picked = await ref
+          .read(authProvider.notifier)
+          .keepUnlockedWhile(() => _pick(from));
+      if (picked == null || !mounted) return;
+      final caption = await Navigator.of(context).push<String>(
+        MaterialPageRoute(
+          builder: (_) => AttachmentPreviewScreen(
+            bytes: picked.bytes,
+            fileName: picked.name,
+            kind: picked.kind,
+          ),
+        ),
+      );
+      if (caption == null || !mounted) return;
+      final messageId = newUuid();
+      final path = await ref
+          .read(attachmentRepositoryProvider)
+          .keep(messageId, picked.name, picked.bytes);
+      await _conversation.sendAttachment(
+        messageId: messageId,
+        attachment: MessageAttachment(
+          kind: picked.kind,
+          fileName: picked.name,
+          mime: mimeTypeOf(picked.name),
+          size: picked.bytes.length,
+          width: picked.width,
+          height: picked.height,
+          localPath: path,
+        ),
+        caption: caption.trim(),
+        replyTo: _takeReply(),
+      );
+    } catch (e) {
+      _showError(e);
+    }
+  }
+
+  static const _tooBig = ApiException('Files can be up to 25 MB.');
+
+  Future<_Picked?> _pick(_AttachFrom from) async {
+    switch (from) {
+      case _AttachFrom.gallery || _AttachFrom.camera:
+        final file = await ImagePicker().pickImage(
+          source: from == _AttachFrom.camera
+              ? ImageSource.camera
+              : ImageSource.gallery,
+          imageQuality: 85,
+          maxWidth: 2560,
+          maxHeight: 2560,
+        );
+        if (file == null) return null;
+        final bytes = await file.readAsBytes();
+        if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
+        final (width, height) = await _imageSize(bytes);
+        return (
+          bytes: bytes,
+          name: file.name,
+          kind: AttachmentKind.image,
+          width: width,
+          height: height,
+        );
+      case _AttachFrom.video:
+        final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+        if (file == null) return null;
+        if (await file.length() > AttachmentRepository.maxBytes) throw _tooBig;
+        return (
+          bytes: await file.readAsBytes(),
+          name: file.name,
+          kind: AttachmentKind.video,
+          width: null,
+          height: null,
+        );
+      case _AttachFrom.document:
+        final file = await FilePicker.pickFile();
+        if (file == null) return null;
+        if ((await file.length() ?? 0) > AttachmentRepository.maxBytes) {
+          throw _tooBig;
+        }
+        final bytes = await file.readAsBytes();
+        if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
+        return (
+          bytes: bytes,
+          name: file.name,
+          kind: AttachmentKind.file,
+          width: null,
+          height: null,
+        );
+    }
+  }
+
+  /// A photo's size without decoding it all, for its bubble's shape.
+  static Future<(int?, int?)> _imageSize(Uint8List bytes) async {
+    try {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final size = (descriptor.width, descriptor.height);
+      descriptor.dispose();
+      buffer.dispose();
+      return size;
+    } on Object {
+      return (null, null);
+    }
+  }
+
+  Future<void> _sendVoice(VoiceNote note) async {
+    try {
+      final recorded = File(note.path);
+      final bytes = await recorded.readAsBytes();
+      final messageId = newUuid();
+      final path = await ref
+          .read(attachmentRepositoryProvider)
+          .keep(messageId, 'voice.m4a', bytes);
+      unawaited(recorded.delete().then((_) {}, onError: (_) {}));
+      await _conversation.sendAttachment(
+        messageId: messageId,
+        attachment: MessageAttachment(
+          kind: AttachmentKind.voice,
+          fileName: 'voice.m4a',
+          mime: 'audio/mp4',
+          size: bytes.length,
+          durationSeconds: note.seconds,
+          localPath: path,
+        ),
+        replyTo: _takeReply(),
+      );
+    } catch (e) {
+      _showError(e);
+    }
+  }
+
+  // ───────────────────────────── Layout ─────────────────────────────
 
   static bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
@@ -89,48 +403,75 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final conversation = ref.watch(conversationProvider(widget.chatId));
     final wallpaper = ref.watch(chatWallpaperProvider);
     final messageFontSize = ref.watch(messageFontSizeProvider);
-    final isGroup = chat?.isGroup ?? false;
+    final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
+    final isGroup = chat?.isGroup ?? _wasGroup;
+    if (chat?.isGroup ?? false) _wasGroup = true;
+    final removed = _wasGroup && chat == null;
     final header = user ?? User(id: widget.chatId, name: 'Chat');
+
+    String nameOf(String? userId) {
+      if (userId == null) return '';
+      if (userId == myId) return 'You';
+      for (final member in chat?.members ?? const <ChatMember>[]) {
+        if (member.user.id == userId) return member.user.name;
+      }
+      if (!isGroup && header.id == userId) return header.name;
+      return userId;
+    }
+
+    final typing = chat?.isTyping ?? false;
+    final subtitle = typing
+        ? 'typing…'
+        : isGroup
+        ? _memberNames(chat, nameOf)
+        : header.isOnline
+        ? 'Online'
+        : 'End-to-end encrypted';
 
     return Scaffold(
       appBar: AppBar(
         backgroundColor: context.surface,
         titleSpacing: 0,
-        title: Row(
-          children: [
-            Hero(
-              tag: 'avatar-${header.id}',
-              child: Avatar(user: header, size: 40),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    header.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+        title: InkWell(
+          onTap: isGroup && !removed
+              ? () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => GroupInfoScreen(groupId: widget.chatId),
                   ),
-                  Text(
-                    chat?.isTyping ?? false
-                        ? 'typing…'
-                        : isGroup
-                        ? 'Group'
-                        : header.isOnline
-                        ? 'Online'
-                        : 'End-to-end encrypted',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: header.isOnline || (chat?.isTyping ?? false)
-                          ? AppColors.accent
-                          : context.subtext,
-                    ),
-                  ),
-                ],
+                )
+              : null,
+          child: Row(
+            children: [
+              Hero(
+                tag: 'avatar-${header.id}',
+                child: Avatar(user: header, size: 40),
               ),
-            ),
-          ],
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      header.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: header.isOnline || typing
+                            ? AppColors.accent
+                            : context.subtext,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       body: Column(
@@ -147,6 +488,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       state,
                       fontSize: messageFontSize,
                       isGroup: isGroup,
+                      myId: myId,
+                      nameOf: nameOf,
                     ),
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
@@ -172,16 +515,53 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
             ),
           ),
-          MessageInput(onSend: _send, onTypingChanged: _setTyping),
+          if (removed)
+            const _Notice("You're no longer in this group.")
+          else if (chat != null && !chat.canSend)
+            const _Notice('Only admins can send messages.')
+          else
+            MessageInput(
+              onSend: _send,
+              onTypingChanged: _setTyping,
+              onAttach: _attach,
+              onVoice: _sendVoice,
+              editingText: _editing?.text,
+              banner: _editing != null
+                  ? InputBanner(
+                      icon: Icons.edit_outlined,
+                      title: 'Edit message',
+                      text: _editing!.text,
+                      onClose: () => setState(() => _editing = null),
+                    )
+                  : _replyTo != null
+                  ? InputBanner(
+                      icon: Icons.reply_rounded,
+                      title: 'Replying to ${nameOf(_replyTo!.senderId)}',
+                      text: _replyTo!.preview,
+                      onClose: () => setState(() => _replyTo = null),
+                    )
+                  : null,
+            ),
         ],
       ),
     );
+  }
+
+  /// E.g. "You, Kasun, Nimal".
+  static String _memberNames(Chat? chat, String Function(String?) nameOf) {
+    final members = chat?.members ?? const <ChatMember>[];
+    if (members.isEmpty) return 'Group';
+    final names = [for (final m in members) nameOf(m.user.id)]
+      ..sort((a, b) => a == 'You' ? -1 : (b == 'You' ? 1 : a.compareTo(b)));
+    return names.join(', ');
   }
 
   Widget _messages(
     ConversationState state, {
     required double fontSize,
     required bool isGroup,
+    required String? myId,
+    required String Function(String?) nameOf,
   }) {
     // Reversed so the list starts at the bottom (newest message).
     final reversed = state.messages.reversed.toList();
@@ -205,7 +585,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification.metrics.extentAfter < 400) {
-          ref.read(conversationProvider(widget.chatId).notifier).loadOlder();
+          _conversation.loadOlder();
         }
         return false;
       },
@@ -246,6 +626,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 isLastInGroup: last,
                 showSender: isGroup && first,
                 onRetry: () => _retry(m),
+                onLongPress: () => _onLongPress(m, myId),
+                nameOf: nameOf,
+                myId: myId,
+                onReact: (emoji) => _run(() => _conversation.react(m, emoji)),
               ),
             ],
           );
@@ -253,6 +637,91 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
     );
   }
+}
+
+/// Instead of the text box.
+class _Notice extends StatelessWidget {
+  final String text;
+
+  const _Notice(this.text);
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    color: context.surface,
+    padding: const EdgeInsets.all(18),
+    child: SafeArea(
+      top: false,
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(color: context.subtext),
+      ),
+    ),
+  );
+}
+
+/// Who has read a message (`GET …/seen`).
+class _SeenBySheet extends StatelessWidget {
+  final Future<List<ReadReceipt>> seenBy;
+  final DateTime sentAt;
+
+  const _SeenBySheet({required this.seenBy, required this.sentAt});
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: FutureBuilder<List<ReadReceipt>>(
+      future: seenBy,
+      builder: (context, snapshot) {
+        final receipts = snapshot.data;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                'Sent ${formatChatTime(sentAt)}'
+                '${formatChatTime(sentAt).contains(':') ? '' : ', ${formatClock(sentAt)}'}',
+                style: TextStyle(color: context.subtext),
+              ),
+            ),
+            if (snapshot.hasError)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(snapshot.error.toString()),
+              )
+            else if (receipts == null)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (receipts.isEmpty)
+              const ListTile(
+                leading: Icon(Icons.done_rounded),
+                title: Text('Not read yet'),
+              )
+            else
+              for (final receipt in receipts)
+                ListTile(
+                  leading: const Icon(
+                    Icons.done_all_rounded,
+                    color: AppColors.accent,
+                  ),
+                  title: Text(receipt.name),
+                  subtitle: receipt.readAt == null
+                      ? null
+                      : Text(
+                          'Read ${formatChatTime(receipt.readAt!)}'
+                          '${formatChatTime(receipt.readAt!).contains(':') ? '' : ', ${formatClock(receipt.readAt!)}'}',
+                        ),
+                ),
+            const SizedBox(height: 8),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 class _DayChip extends StatelessWidget {

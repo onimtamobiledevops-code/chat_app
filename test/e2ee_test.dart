@@ -23,6 +23,13 @@ class FakeServer {
   int sendAttempts = 0;
 
   static const chatId = '6f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e';
+
+  /// Another chat with the same two people, to forward to.
+  static const otherChatId = '8b2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+
+  /// The next forward answers `409 device_mismatch` for its first target.
+  bool forwardMismatchOnce = false;
+  int forwardAttempts = 0;
   static const alice = '+94770000001';
   static const bob = '+94770000002';
 
@@ -114,7 +121,8 @@ class FakeServer {
             ],
           },
         );
-      case ('GET', '/chats/$chatId/devices'):
+      case ('GET', '/chats/$chatId/devices') ||
+          ('GET', '/chats/$otherChatId/devices'):
         final other = userId == alice ? bob : alice;
         return (
           200,
@@ -171,6 +179,54 @@ class FakeServer {
             'timestamp': DateTime.now().toIso8601String(),
           },
         );
+    }
+    final edit = RegExp(
+      r'^/chats/[^/]+/messages/([^/]+)/edit$',
+    ).firstMatch(path);
+    if (method == 'PATCH' && edit != null) {
+      final message = messages.firstWhere(
+        (m) => m['messageId'] == edit.group(1),
+      );
+      expect(message['senderId'], userId, reason: 'Only the sender edits');
+      message
+        ..['envelopes'] = (json['envelopes'] as List).cast<Map>()
+        ..['history'] = (json['history'] as Map).cast<String, dynamic>()
+        ..['editedAt'] = DateTime.now().toIso8601String();
+      return (200, {'success': true});
+    }
+    final forward = RegExp(
+      r'^/chats/[^/]+/messages/([^/]+)/forward$',
+    ).firstMatch(path);
+    if (method == 'POST' && forward != null) {
+      forwardAttempts++;
+      final results = <Map<String, dynamic>>[];
+      for (final target in (json['targets'] as List).cast<Map>()) {
+        if (forwardMismatchOnce) {
+          forwardMismatchOnce = false;
+          results.add({
+            'chatId': target['chatId'],
+            'success': false,
+            'status': 409,
+            'error': 'device_mismatch',
+            'staleDevices': [],
+          });
+          continue;
+        }
+        messages.add({
+          'messageId': target['messageId'],
+          'chatId': target['chatId'],
+          'senderId': userId,
+          'senderSignalDeviceId': 1,
+          'envelopes': (target['envelopes'] as List).cast<Map>(),
+          'history': (target['history'] as Map).cast<String, dynamic>(),
+        });
+        results.add({
+          'chatId': target['chatId'],
+          'success': true,
+          'messageId': target['messageId'],
+        });
+      }
+      return (200, {'success': true, 'results': results});
     }
     if (method == 'GET' && path.startsWith('/keys/')) {
       final owner = Uri.decodeComponent(path.substring('/keys/'.length));
@@ -273,16 +329,19 @@ Future<Map<String, dynamic>?> _read(
   int index,
   String userId, {
   bool envelope = true,
+  bool anyVersion = false,
 }) {
   final message = server.received(index, userId);
   return phone.decrypt(
     _account(userId),
-    chatId: FakeServer.chatId,
+    chatId: message['chatId'] as String? ?? FakeServer.chatId,
     messageId: message['messageId'] as String,
     senderId: message['senderId'] as String,
     senderSignalDeviceId: 1,
     envelope: envelope ? (message['envelope'] as Map?)?.cast() : null,
     history: (message['history'] as Map).cast(),
+    editedAt: message['editedAt'] as String?,
+    anyVersion: anyVersion,
   );
 }
 
@@ -389,6 +448,75 @@ void main() {
     });
     expect(await _read(bobAgain, server, 0, bob, envelope: false), {
       'text': 'Hi Bob',
+    });
+  });
+
+  test('an edit and a forward are encrypted again for every device', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+
+    const id = 'd2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60';
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: id,
+      payload: {'text': 'See you at 5'},
+    );
+    expect(await _read(bobPhone, server, 0, bob), {'text': 'See you at 5'});
+
+    await alicePhone.edit(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: id,
+      payload: {'text': 'See you at 6'},
+    );
+    expect(await alicePhone.payloadOf(id), {'text': 'See you at 6'});
+    // Bob's remembered text gives way once the message says it was edited.
+    expect(await _read(bobPhone, server, 0, bob), {'text': 'See you at 6'});
+    expect(await _read(bobPhone, server, 0, bob), {'text': 'See you at 6'});
+    expect(await _read(bobPhone, server, 0, bob, anyVersion: true), {
+      'text': 'See you at 6',
+    });
+    // The history copy was replaced too.
+    final aliceAgain = _phone(server, alice);
+    await aliceAgain.bootstrap(_account(alice));
+    await aliceAgain.restore(_account(alice), aliceCode, becomePrimary: false);
+    expect(await _read(aliceAgain, server, 0, alice, envelope: false), {
+      'text': 'See you at 6',
+    });
+
+    // Bob forwards it to another chat; the first try names a new device,
+    // so only that target is sent again.
+    server.forwardMismatchOnce = true;
+    const forwardId = 'e3f4a5b6-c7d8-4e9f-8a1b-2c3d4e5f6071';
+    final failed = await bobPhone.forward(
+      _account(bob),
+      chatId: FakeServer.chatId,
+      messageId: id,
+      payload: (await bobPhone.payloadOf(id))!,
+      targets: {FakeServer.otherChatId: forwardId},
+    );
+    expect(failed, isEmpty);
+    expect(server.forwardAttempts, 2);
+    final last = server.messages.length - 1;
+    expect(server.messages[last]['messageId'], forwardId);
+    // Encrypted for Alice's reinstalled phone, whose new keys Bob picked
+    // up from the device list...
+    expect(await _read(aliceAgain, server, last, alice), {
+      'text': 'See you at 6',
+    });
+    // ...with a history copy sealed for the other chat and the new id.
+    await aliceAgain.forgetMessage(forwardId);
+    expect(await _read(aliceAgain, server, last, alice, envelope: false), {
+      'text': 'See you at 6',
     });
   });
 
