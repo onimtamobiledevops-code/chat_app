@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/theme/app_theme.dart';
+import '../../../data/repositories/auth_repository.dart';
 import '../providers/auth_provider.dart';
-import '../providers/pin_provider.dart';
+import '../widgets/auth_layout.dart';
 import '../widgets/code_input.dart';
 
-/// Shown right after the number is verified by SMS. The PIN chosen here
-/// logs in on this phone from then on.
+/// The user chooses this device's own PIN: after the one-time PIN, or
+/// straight after the primary links this device. It must be done within
+/// 15 minutes. The PIN is checked by the server on every app open.
 class CreatePinScreen extends ConsumerStatefulWidget {
   const CreatePinScreen({super.key});
 
@@ -35,7 +36,14 @@ class _CreatePinScreenState extends ConsumerState<CreatePinScreen> {
 
     if (_firstPin == null) {
       _pin.clear();
-      setState(() => _firstPin = pin);
+      final problem = pinProblem(pin);
+      setState(() {
+        if (problem == null) {
+          _firstPin = pin;
+        } else {
+          _error = problem;
+        }
+      });
     } else if (pin != _firstPin) {
       _pin.clear();
       setState(() {
@@ -48,20 +56,31 @@ class _CreatePinScreenState extends ConsumerState<CreatePinScreen> {
   }
 
   Future<void> _save(String pin) async {
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _saving = true);
     try {
       // AuthGate then moves on to the app.
-      await ref.read(pinProvider.notifier).create(pin);
+      await ref.read(authProvider.notifier).createPin(pin);
+    } on AuthException catch (e) {
+      if (e.code == 'one_time_pin_required' || e.code == 'pin_already_set') {
+        // AuthGate is moving to another PIN screen: say why there.
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+      _failed(e.message);
     } catch (e) {
-      if (!mounted) return;
-      _pin.clear();
-      setState(() {
-        _firstPin = null;
-        _error = e.toString();
-      });
+      _failed(e.toString());
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  void _failed(String message) {
+    if (!mounted) return;
+    _pin.clear();
+    setState(() {
+      _firstPin = null;
+      _error = message;
+    });
   }
 
   void _startOver() {
@@ -75,115 +94,46 @@ class _CreatePinScreenState extends ConsumerState<CreatePinScreen> {
   @override
   Widget build(BuildContext context) {
     final confirming = _firstPin != null;
-    final scheme = Theme.of(context).colorScheme;
 
     return PopScope(
       canPop: !confirming,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _startOver();
       },
-      child: Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 84,
-                        height: 84,
-                        decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.1),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          Icons.lock_outline_rounded,
-                          size: 40,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      confirming ? 'Confirm your PIN' : 'Create a PIN',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      confirming
-                          ? 'Enter the same PIN again.'
-                          : "Choose a $pinLength-digit PIN. You'll use it to "
-                                'log in on this phone.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: context.subtext, fontSize: 15),
-                    ),
-                    const SizedBox(height: 36),
-                    CodeInput(
-                      controller: _pin,
-                      length: pinLength,
-                      obscure: true,
-                      autofocus: true,
-                      hasError: _error != null,
-                      onChanged: _onChanged,
-                    ),
-                    const SizedBox(height: 20),
-                    _StatusLine(loading: _saving, error: _error),
-                    const SizedBox(height: 20),
-                    if (confirming)
-                      TextButton(
-                        onPressed: _saving ? null : _startOver,
-                        child: const Text('Start over'),
-                      ),
-                    TextButton(
-                      onPressed: _saving
-                          ? null
-                          : () => ref.read(authProvider.notifier).signOut(),
-                      child: const Text('Use a different number'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+      child: AuthLayout(
+        children: [
+          const AuthIcon(Icons.lock_outline_rounded),
+          const SizedBox(height: 24),
+          AuthHeading(
+            title: confirming ? 'Confirm your PIN' : 'Create your PIN',
+            message: confirming
+                ? 'Enter the same PIN again.'
+                : "Choose a $pinLength-digit PIN. You'll enter it every time "
+                      'you open ChatWBee on this phone.',
           ),
-        ),
+          const SizedBox(height: 36),
+          CodeInput(
+            controller: _pin,
+            length: pinLength,
+            obscure: true,
+            autofocus: true,
+            hasError: _error != null,
+            onChanged: _onChanged,
+          ),
+          const SizedBox(height: 20),
+          StatusLine(loading: _saving, error: _error),
+          const SizedBox(height: 20),
+          if (confirming)
+            TextButton(
+              onPressed: _saving ? null : _startOver,
+              child: const Text('Start over'),
+            ),
+          TextButton(
+            onPressed: _saving ? null : () => confirmLogOut(context, ref),
+            child: const Text('Log out'),
+          ),
+        ],
       ),
-    );
-  }
-}
-
-/// A spinner while working, otherwise the error (if any).
-class _StatusLine extends StatelessWidget {
-  final bool loading;
-  final String? error;
-
-  const _StatusLine({required this.loading, required this.error});
-
-  @override
-  Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 24),
-      child: loading
-          ? const Center(
-              child: SizedBox.square(
-                dimension: 22,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
-              ),
-            )
-          : error != null
-          ? Text(
-              error!,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.error,
-                fontWeight: FontWeight.w500,
-              ),
-            )
-          : null,
     );
   }
 }

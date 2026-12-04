@@ -14,12 +14,14 @@ import '../widgets/code_input.dart';
 import 'selfie_verification_screen.dart';
 
 const _codeLength = 6;
-const _resendDelay = Duration(seconds: 30);
 
 enum _Step { details, code }
 
 /// Log in with a mobile number and the code texted to it. Sign-up also
 /// takes a selfie and a name, then verifies the number the same way.
+///
+/// The code comes from Firebase or from ChatWBee's own SMS gateway,
+/// whichever the server asks for (admins switch when Firebase is down).
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
@@ -42,10 +44,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String? _error;
   Uint8List? _photoBytes;
 
-  /// The number the code went to, and the handles for checking it.
-  String? _phoneNumber;
-  String? _verificationId;
-  int? _resendToken;
+  /// The code texted to the number, for checking what the user types.
+  SentCode? _sent;
 
   /// Bumped when the user abandons a code request, so its late callbacks
   /// are ignored.
@@ -70,7 +70,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     final String phoneNumber;
     if (resend) {
-      phoneNumber = _phoneNumber!;
+      phoneNumber = _sent!.phoneNumber;
     } else {
       FocusScope.of(context).unfocus();
       if (!_formKey.currentState!.validate()) return;
@@ -93,23 +93,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           .read(authProvider.notifier)
           .sendCode(
             phoneNumber,
-            resendToken: resend ? _resendToken : null,
-            onCodeSent: (verificationId, resendToken) {
+            resend: resend ? _sent : null,
+            onCodeSent: (sent) {
               if (!isCurrent()) return;
               _code.clear();
               setState(() {
-                _phoneNumber = phoneNumber;
-                _verificationId = verificationId;
-                _resendToken = resendToken;
+                _sent = sent;
                 _sendingCode = false;
                 _step = _Step.code;
               });
-              _startResendTimer();
+              _startResendTimer(sent.resendAfter);
             },
-            // Android can read the SMS (or verify the number) by itself.
+            // Android can read a Firebase SMS (or verify the number) by
+            // itself.
             onVerified: (credential) {
               if (!isCurrent()) return;
-              _phoneNumber = phoneNumber;
               _signIn(credential);
             },
             onFailed: (error) {
@@ -131,13 +129,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   void _onCodeChanged(String code) {
     if (_error != null) setState(() => _error = null);
-    final verificationId = _verificationId;
-    if (code.length == _codeLength && verificationId != null) {
-      _signIn(
-        ref
-            .read(authProvider.notifier)
-            .credentialFromCode(verificationId, code),
-      );
+    final sent = _sent;
+    if (code.length == _codeLength && sent != null) {
+      _signIn(ref.read(authProvider.notifier).credentialFromCode(sent, code));
     }
   }
 
@@ -169,9 +163,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
-  void _startResendTimer() {
+  void _startResendTimer(Duration delay) {
     _resendTimer?.cancel();
-    setState(() => _resendIn = _resendDelay.inSeconds);
+    setState(() => _resendIn = delay.inSeconds);
     _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return timer.cancel();
       setState(() => _resendIn--);
@@ -185,7 +179,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _code.clear();
     setState(() {
       _step = _Step.details;
-      _verificationId = null;
+      _sent = null;
       _sendingCode = false;
       _error = null;
     });
@@ -420,7 +414,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   Widget _codeStep() {
     final scheme = Theme.of(context).colorScheme;
-    final seconds = _resendIn.toString().padLeft(2, '0');
+    final resendIn =
+        '${_resendIn ~/ 60}:${(_resendIn % 60).toString().padLeft(2, '0')}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -453,7 +448,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'We sent a $_codeLength-digit code to\n$_phoneNumber',
+          'We sent a $_codeLength-digit code to\n${_sent?.phoneNumber ?? ''}',
           textAlign: TextAlign.center,
           style: TextStyle(color: context.subtext, fontSize: 15),
         ),
@@ -490,7 +485,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         Center(
           child: _resendIn > 0
               ? Text(
-                  'Resend code in 0:$seconds',
+                  'Resend code in $resendIn',
                   style: TextStyle(color: context.subtext),
                 )
               : TextButton.icon(

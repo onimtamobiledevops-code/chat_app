@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -29,8 +28,9 @@ class StoredSession {
       expiresAt != null && expiresAt!.isBefore(DateTime.now());
 }
 
-/// Keeps the session token and the login PIN in the Keychain / Keystore,
-/// and the per-installation `deviceId` the server identifies this device by.
+/// Keeps the session token and the device link key in the Keychain /
+/// Keystore, and the per-installation `deviceId` the server identifies this
+/// device by. The App PIN lives on the server, never on the phone.
 class SessionStorage {
   SessionStorage([FlutterSecureStorage? storage])
     : _storage = storage ?? const FlutterSecureStorage();
@@ -42,9 +42,15 @@ class SessionStorage {
   static const _expiresAtKey = 'chatwbee.expiresAt';
   static const _signalDeviceIdKey = 'chatwbee.signalDeviceId';
   static const _accountKey = 'chatwbee.account';
-  static const _pinHashKey = 'chatwbee.pinHash';
-  static const _pinSaltKey = 'chatwbee.pinSalt';
-  static const _pinFailuresKey = 'chatwbee.pinFailures';
+  static const _linkKeyKey = 'chatwbee.linkKey';
+
+  /// Left by app versions that kept the PIN on the phone. Deleted with the
+  /// session.
+  static const _legacyPinKeys = [
+    'chatwbee.pinHash',
+    'chatwbee.pinSalt',
+    'chatwbee.pinFailures',
+  ];
 
   static const _installMarker = '.chatwbee_installed';
   static const _pendingAvatarFile = 'pending_avatar.jpg';
@@ -97,49 +103,32 @@ class SessionStorage {
   Future<void> saveAccount(Account account) =>
       _storage.write(key: _accountKey, value: jsonEncode(account.toJson()));
 
-  /// Removes the session and its PIN, but keeps [deviceId].
+  /// Removes the session and the link key, but keeps [deviceId]. Logging
+  /// out also unlinks the device on the server.
   Future<void> clearSession() async {
     for (final key in [
       _tokenKey,
       _expiresAtKey,
       _signalDeviceIdKey,
       _accountKey,
-      _pinHashKey,
-      _pinSaltKey,
-      _pinFailuresKey,
+      _linkKeyKey,
+      ..._legacyPinKeys,
     ]) {
       await _storage.delete(key: key);
     }
     await clearPendingAvatar();
   }
 
-  Future<bool> hasPin() async => await _storage.read(key: _pinHashKey) != null;
-
-  /// Saves only a salted hash of [pin].
-  Future<void> savePin(String pin) async {
-    final salt = _randomHex(16);
-    await _storage.write(key: _pinSaltKey, value: salt);
-    await _storage.write(key: _pinHashKey, value: _hashPin(salt, pin));
-    await resetPinFailures();
+  /// The X25519 private key (32 bytes) this device last asked to be linked
+  /// with. The primary seals the history keyring to it, now and whenever
+  /// the history key changes, so it is kept until logout.
+  Future<Uint8List?> readLinkPrivateKey() async {
+    final value = await _storage.read(key: _linkKeyKey);
+    return value == null ? null : base64Decode(value);
   }
 
-  Future<bool> pinMatches(String pin) async {
-    final salt = await _storage.read(key: _pinSaltKey);
-    final hash = await _storage.read(key: _pinHashKey);
-    return salt != null && hash != null && _hashPin(salt, pin) == hash;
-  }
-
-  /// Counts a wrong PIN and returns how many there have been in a row.
-  /// Kept in storage, so restarting the app does not reset it.
-  Future<int> recordPinFailure() async {
-    final failures =
-        (int.tryParse(await _storage.read(key: _pinFailuresKey) ?? '') ?? 0) +
-        1;
-    await _storage.write(key: _pinFailuresKey, value: '$failures');
-    return failures;
-  }
-
-  Future<void> resetPinFailures() => _storage.delete(key: _pinFailuresKey);
+  Future<void> saveLinkPrivateKey(List<int> privateKey) =>
+      _storage.write(key: _linkKeyKey, value: base64Encode(privateKey));
 
   /// A sign-up selfie waiting to be uploaded. The API only accepts profile
   /// photos from approved accounts.
@@ -177,9 +166,6 @@ class SessionStorage {
       File('${(await _supportDir()).path}/$_pendingAvatarFile');
 
   Future<Directory> _supportDir() => getApplicationSupportDirectory();
-
-  static String _hashPin(String salt, String pin) =>
-      sha256.convert(utf8.encode('$salt:$pin')).toString();
 
   static String _randomHex(int bytes) {
     final random = Random.secure();

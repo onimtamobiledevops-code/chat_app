@@ -6,6 +6,7 @@ import '../../../core/theme/theme_mode_provider.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/widgets/auth_layout.dart';
 import 'theme_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -86,7 +87,7 @@ class SettingsScreen extends ConsumerWidget {
                 style: TextStyle(color: Colors.redAccent),
               ),
               subtitle: const Text('Sign out of this device'),
-              onTap: () => _confirmSignOut(context, ref),
+              onTap: () => confirmLogOut(context, ref),
             ),
           ),
           const SizedBox(height: 24),
@@ -102,33 +103,6 @@ class SettingsScreen extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  Future<void> _confirmSignOut(BuildContext context, WidgetRef ref) async {
-    final shouldSignOut = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Log out?'),
-        content: const Text(
-          'To log back in, verify your mobile number with an SMS code '
-          'and choose a new PIN.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Log out'),
-          ),
-        ],
-      ),
-    );
-
-    if (shouldSignOut == true) {
-      await ref.read(authProvider.notifier).signOut();
-    }
   }
 }
 

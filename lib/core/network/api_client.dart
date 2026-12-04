@@ -16,7 +16,19 @@ class ApiException implements Exception {
   /// The server's machine-readable reason, e.g. `account_pending`.
   final String? code;
 
-  const ApiException(this.message, {this.statusCode, this.code});
+  /// The whole error body, for fields such as `attemptsLeft`.
+  final Map<String, dynamic> body;
+
+  /// From the `Retry-After` header, on a `429`.
+  final Duration? retryAfter;
+
+  const ApiException(
+    this.message, {
+    this.statusCode,
+    this.code,
+    this.body = const {},
+    this.retryAfter,
+  });
 
   bool get isNetworkError => statusCode == null;
 
@@ -26,6 +38,44 @@ class ApiException implements Exception {
   /// The account is pending, rejected or suspended.
   bool get isAccountRestricted =>
       statusCode == 403 && (code?.startsWith('account_') ?? false);
+
+  /// This device must enter the one-time PIN, create its PIN or unlock.
+  bool get isPinRequired =>
+      statusCode == 403 &&
+      const {
+        'one_time_pin_required',
+        'pin_setup_required',
+        'pin_required',
+      }.contains(code);
+
+  /// Too many wrong PINs: the device is paused until [blockedUntil].
+  bool get isPinBlocked =>
+      statusCode == 429 && code == 'pin_temporarily_blocked';
+
+  /// This device is pending: link it from the primary first.
+  bool get isDeviceLinkRequired =>
+      statusCode == 403 && code == 'device_link_required';
+
+  /// [isUnauthorized], [isAccountRestricted], [isPinRequired],
+  /// [isPinBlocked] or [isDeviceLinkRequired]: the app must change screen.
+  bool get changesAuthState =>
+      isUnauthorized ||
+      isAccountRestricted ||
+      isPinRequired ||
+      isPinBlocked ||
+      isDeviceLinkRequired;
+
+  /// When a [isPinBlocked] pause ends.
+  DateTime? get blockedUntil {
+    final until = DateTime.tryParse(body['blockedUntil'] as String? ?? '');
+    if (until != null) return until.toLocal();
+    final seconds = (body['retryAfterSeconds'] as num?)?.toInt();
+    final wait = seconds != null ? Duration(seconds: seconds) : retryAfter;
+    return wait == null ? null : DateTime.now().add(wait);
+  }
+
+  /// Tries left, e.g. after a wrong one-time PIN or verification code.
+  int? get attemptsLeft => (body['attemptsLeft'] as num?)?.toInt();
 
   @override
   String toString() => message;
@@ -46,11 +96,13 @@ class ApiClient {
 
   final _authErrors = StreamController<ApiException>.broadcast();
 
-  /// 401s and account-status 403s from authenticated requests, so the app
-  /// can return to sign-in or the approval screen from anywhere.
+  /// Errors from authenticated requests that change the app's screen
+  /// ([ApiException.changesAuthState]): back to sign-in, the approval
+  /// screen, a PIN screen or the link screen, from anywhere.
   Stream<ApiException> get authErrors => _authErrors.stream;
 
-  Future<Map<String, dynamic>> get(String path) => _send('GET', path);
+  Future<Map<String, dynamic>> get(String path, {bool authenticated = true}) =>
+      _send('GET', path, authenticated: authenticated);
 
   Future<Map<String, dynamic>> post(
     String path, {
@@ -123,15 +175,16 @@ class ApiClient {
         json['success'] != false;
     if (ok) return json;
 
+    final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
     final error = ApiException(
       json['error'] as String? ??
           'Something went wrong (${response.statusCode}). Please try again.',
       statusCode: response.statusCode,
       code: json['code'] as String?,
+      body: json,
+      retryAfter: retryAfter == null ? null : Duration(seconds: retryAfter),
     );
-    if (authenticated &&
-        token != null &&
-        (error.isUnauthorized || error.isAccountRestricted)) {
+    if (authenticated && token != null && error.changesAuthState) {
       _authErrors.add(error);
     }
     throw error;

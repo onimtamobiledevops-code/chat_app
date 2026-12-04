@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:chat_app/core/network/api_client.dart';
@@ -5,79 +7,113 @@ import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
+import 'package:chat_app/data/sources/session_storage.dart';
+import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
-/// Stands in for Firebase Phone Auth and the ChatWBee API.
+/// Stands in for Firebase Phone Auth and the ChatWBee API, including the
+/// server-side App PIN and device linking.
 class FakeAuthRepository implements AuthRepository {
   static const validCode = '123456';
+  static const oneTimePin = '5093';
 
-  FakeAuthRepository({this.status = AccountStatus.approved});
+  FakeAuthRepository({
+    this.status = AccountStatus.approved,
+    this.role = DeviceRole.primary,
+  });
 
   /// A phone that already signed in and chose [pin], as on app start.
   FakeAuthRepository.signedIn({required String this.pin})
     : status = AccountStatus.approved,
-      _account = const Account(
-        user: User(id: '+94771234567', name: 'Demo User', isOnline: true),
-        status: AccountStatus.approved,
-      );
+      role = DeviceRole.primary,
+      serverPinStatus = PinStatus.locked,
+      codeSentTo = '+94771234567',
+      _signedIn = true;
 
-  /// The status the server reports on the next sign-in or refresh.
+  /// What the server reports on the next sign-in or refresh.
   AccountStatus status;
-  Account? _account;
+  DeviceRole role;
+  PinStatus serverPinStatus = PinStatus.oneTimePinRequired;
+  LinkStatus linkStatus = LinkStatus.pending;
+  OtpMethod method = OtpMethod.firebase;
+
   String? codeSentTo;
   SignUpDetails? signUp;
+
+  /// This device's PIN on the server.
   String? pin;
-  int pinFailures = 0;
 
-  bool get isSignedIn => _account != null;
+  /// After a wrong PIN the server answers with an empty app.
+  bool emptyMode = false;
 
-  @override
-  Future<bool> hasPin() async => pin != null;
+  /// The next unlock answers `429 pin_temporarily_blocked`.
+  bool blockNextUnlock = false;
+  int locks = 0;
+  bool startedOver = false;
+  bool _signedIn = false;
+  final _authErrors = StreamController<ApiException>.broadcast();
 
-  @override
-  Future<void> setPin(String pin) async {
-    this.pin = pin;
-    pinFailures = 0;
+  bool get isSignedIn => _signedIn;
+
+  /// The primary scans the QR code and approves.
+  void approveLink() {
+    linkStatus = LinkStatus.approved;
+    role = DeviceRole.linked;
+    serverPinStatus = PinStatus.createPin;
   }
 
-  @override
-  Future<PinCheck> checkPin(String pin) async {
-    if (pin == this.pin) {
-      pinFailures = 0;
-      return const PinCheck.correct();
-    }
-    pinFailures++;
-    return PinCheck.wrong(5 - pinFailures);
-  }
+  Account get _account => Account(
+    user: User(
+      id: codeSentTo!,
+      name: signUp?.name ?? 'Demo User',
+      isOnline: true,
+    ),
+    status: status,
+    device: DeviceStatus(
+      signalDeviceId: 1,
+      role: role,
+      pinStatus: serverPinStatus,
+    ),
+  );
 
   @override
-  Stream<ApiException> get authErrors => const Stream.empty();
+  Stream<ApiException> get authErrors => _authErrors.stream;
 
   @override
-  Future<Account?> restoreSession() async => _account;
+  Future<Account?> restoreSession() async => _signedIn ? _account : null;
 
   @override
-  Future<Account> refreshAccount() async =>
-      _account = Account(user: _account!.user, status: status);
+  Future<Account> refreshAccount() async => _account;
 
   @override
   Future<void> sendCode(
     String phoneNumber, {
-    int? resendToken,
-    required void Function(String verificationId, int? resendToken) onCodeSent,
+    SentCode? resend,
+    required void Function(SentCode code) onCodeSent,
     required void Function(PhoneCredential credential) onVerified,
     required void Function(AuthException error) onFailed,
   }) async {
     codeSentTo = phoneNumber;
-    onCodeSent('verification-id', 1);
+    onCodeSent(
+      SentCode(
+        phoneNumber: phoneNumber,
+        method: method,
+        resendAfter: Duration(seconds: method == OtpMethod.sms ? 60 : 30),
+      ),
+    );
   }
 
   @override
-  PhoneCredential credentialFromCode(String verificationId, String smsCode) =>
+  PhoneCredential credentialFromCode(SentCode sent, String smsCode) =>
       PhoneCredential(smsCode);
 
   @override
@@ -89,14 +125,8 @@ class FakeAuthRepository implements AuthRepository {
       throw const AuthException('That code is incorrect. Please try again.');
     }
     this.signUp = signUp;
-    return _account = Account(
-      user: User(
-        id: codeSentTo!,
-        name: signUp?.name ?? 'Demo User',
-        isOnline: true,
-      ),
-      status: status,
-    );
+    _signedIn = true;
+    return _account;
   }
 
   @override
@@ -104,8 +134,73 @@ class FakeAuthRepository implements AuthRepository {
 
   @override
   Future<void> clearLocalSession() async {
-    _account = null;
+    _signedIn = false;
     pin = null;
+    serverPinStatus = PinStatus.oneTimePinRequired;
+  }
+
+  @override
+  Future<PinStatus> enterOneTimePin(String pin) async {
+    if (pin != oneTimePin) {
+      throw const AuthException(
+        'That PIN is incorrect. 4 tries left.',
+        code: 'one_time_pin_incorrect',
+      );
+    }
+    return serverPinStatus = PinStatus.createPin;
+  }
+
+  @override
+  Future<Account> createPin(String pin) async {
+    this.pin = pin;
+    serverPinStatus = PinStatus.unlocked;
+    return _account;
+  }
+
+  @override
+  Future<Account> unlock(String pin) async {
+    if (blockNextUnlock) {
+      final error = ApiException(
+        'Too many wrong PINs. Try again in 15 minutes.',
+        statusCode: 429,
+        code: 'pin_temporarily_blocked',
+        body: {
+          'blockedUntil': DateTime.now()
+              .add(const Duration(minutes: 15))
+              .toUtc()
+              .toIso8601String(),
+        },
+      );
+      _authErrors.add(error);
+      throw error;
+    }
+    emptyMode = pin != this.pin;
+    serverPinStatus = PinStatus.unlocked;
+    return _account;
+  }
+
+  @override
+  Future<void> lock() async {
+    locks++;
+    serverPinStatus = PinStatus.locked;
+  }
+
+  @override
+  Future<DeviceLink> requestLink() async => DeviceLink(
+    linkId: 'link-1',
+    qrCode: 'chatwbee://link?v=1&id=link-1&key=AAAA',
+    expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+  );
+
+  @override
+  Future<DeviceLink> checkLink(String linkId) async =>
+      DeviceLink(linkId: linkId, status: linkStatus);
+
+  @override
+  Future<Account> startOver() async {
+    startedOver = true;
+    role = DeviceRole.primary;
+    return _account;
   }
 }
 
@@ -139,17 +234,46 @@ Future<void> _enterCode(WidgetTester tester, String code) async {
 }
 
 Future<void> _createPin(WidgetTester tester, String pin) async {
-  expect(find.text('Create a PIN'), findsOneWidget);
+  expect(find.text('Create your PIN'), findsOneWidget);
   await _enterCode(tester, pin);
   expect(find.text('Confirm your PIN'), findsOneWidget);
   await _enterCode(tester, pin);
 }
 
-/// Verifies the number by SMS, then chooses a PIN.
-Future<void> _login(WidgetTester tester) async {
+/// Verifies the number by SMS.
+Future<void> _signIn(WidgetTester tester) async {
   await _sendCodeTo(tester, '771234567');
   await _enterCode(tester, FakeAuthRepository.validCode);
-  await _createPin(tester, '1234');
+}
+
+/// Verifies the number by SMS, enters the one-time PIN, then chooses a PIN.
+Future<void> _login(WidgetTester tester) async {
+  await _signIn(tester);
+  expect(find.text('Enter your one-time PIN'), findsOneWidget);
+  await _enterCode(tester, FakeAuthRepository.oneTimePin);
+  await _createPin(tester, '4821');
+}
+
+/// Switches to another app and back. Flutter draws no frames while the app
+/// is hidden, so the screens change on the way back.
+Future<void> _leaveAndComeBack(WidgetTester tester) async {
+  for (final state in [
+    AppLifecycleState.resumed,
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
+  await tester.pumpAndSettle();
+}
+
+/// The parts of Firebase Auth the server's own SMS codes must not touch.
+class _NoFirebase implements fb.FirebaseAuth {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Firebase was used: ${invocation.memberName}');
 }
 
 void main() {
@@ -189,77 +313,133 @@ void main() {
     expect(find.text('Enter the code'), findsNothing);
     expect(auth.signUp, isNull);
 
-    await _createPin(tester, '4321');
-    expect(auth.pin, '4321');
+    // A new phone: the one-time PIN an admin texted, then its own PIN.
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+    await _enterCode(tester, '1111');
+    expect(find.text('That PIN is incorrect. 4 tries left.'), findsOneWidget);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+
+    await _createPin(tester, '4821');
+    expect(auth.pin, '4821');
     expect(find.text('Messages'), findsOneWidget);
   });
 
-  testWidgets('creating a PIN asks for it twice', (tester) async {
+  testWidgets("the server's own SMS codes wait a minute before a resend", (
+    tester,
+  ) async {
     final auth = await _pumpApp(tester);
+    auth.method = OtpMethod.sms;
     await _sendCodeTo(tester, '771234567');
+    expect(find.text('Resend code in 1:00'), findsOneWidget);
     await _enterCode(tester, FakeAuthRepository.validCode);
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+  });
 
-    await _enterCode(tester, '1111');
-    await _enterCode(tester, '2222');
+  testWidgets('creating a PIN asks for it twice and refuses easy PINs', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(tester);
+    await _signIn(tester);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+
+    for (final easy in ['1111', '1234', '4321']) {
+      await _enterCode(tester, easy);
+      expect(
+        find.textContaining('That PIN is too easy to guess.'),
+        findsOneWidget,
+      );
+      expect(find.text('Create your PIN'), findsOneWidget);
+    }
+
+    await _enterCode(tester, '4821');
+    await _enterCode(tester, '4822');
     expect(find.text('PINs do not match. Please try again.'), findsOneWidget);
-    expect(find.text('Create a PIN'), findsOneWidget);
+    expect(find.text('Create your PIN'), findsOneWidget);
     expect(auth.pin, isNull);
 
-    await _createPin(tester, '1111');
-    expect(auth.pin, '1111');
+    await _createPin(tester, '4821');
+    expect(auth.pin, '4821');
     expect(find.text('Messages'), findsOneWidget);
   });
 
-  testWidgets('opening the app again logs in with the PIN', (tester) async {
+  testWidgets('opening the app again unlocks with the PIN', (tester) async {
     final auth = await _pumpApp(
       tester,
-      auth: FakeAuthRepository.signedIn(pin: '1234'),
+      auth: FakeAuthRepository.signedIn(pin: '4821'),
     );
     expect(find.text('Welcome back 👋'), findsOneWidget);
     expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
     expect(find.text('Demo User · +94771234567'), findsOneWidget);
     expect(find.text('Mobile number'), findsNothing);
 
-    await _enterCode(tester, '0000');
-    expect(find.text('Incorrect PIN. 4 tries left.'), findsOneWidget);
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller?.text,
-      isEmpty,
-    );
-    expect(find.text('Messages'), findsNothing);
-
-    await _enterCode(tester, '1234');
+    await _enterCode(tester, '4821');
     expect(find.text('Messages'), findsOneWidget);
-    expect(auth.pinFailures, 0);
+    expect(auth.emptyMode, isFalse);
   });
 
-  testWidgets('too many wrong PINs need the SMS code again', (tester) async {
+  testWidgets('a wrong PIN is never called wrong', (tester) async {
     final auth = await _pumpApp(
       tester,
-      auth: FakeAuthRepository.signedIn(pin: '1234'),
+      auth: FakeAuthRepository.signedIn(pin: '4821'),
     );
-    for (var i = 0; i < 5; i++) {
-      await _enterCode(tester, '0000');
-    }
-    expect(auth.isSignedIn, isFalse);
-    expect(
-      find.text('Too many wrong PINs. Log in with your mobile number again.'),
-      findsOneWidget,
-    );
-    expect(find.text('Mobile number'), findsNWidgets(2));
+    await _enterCode(tester, '0000');
+    // The server opens an empty app instead of saying the PIN was wrong.
+    expect(find.textContaining('ncorrect'), findsNothing);
+    expect(find.textContaining('wrong'), findsNothing);
+    expect(find.text('Messages'), findsOneWidget);
+    expect(auth.emptyMode, isTrue);
   });
 
-  testWidgets('forgot PIN goes back to the SMS login', (tester) async {
+  testWidgets('too many wrong PINs show the blocked screen', (tester) async {
     final auth = await _pumpApp(
       tester,
-      auth: FakeAuthRepository.signedIn(pin: '1234'),
+      auth: FakeAuthRepository.signedIn(pin: '4821'),
+    );
+    auth.blockNextUnlock = true;
+    await _enterCode(tester, '0000');
+    expect(find.text('Temporarily blocked'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining(RegExp(r'^1[45]:\d\d$')), findsOneWidget);
+    expect(auth.isSignedIn, isTrue);
+  });
+
+  testWidgets('forgot PIN moves on once an admin has reset it', (tester) async {
+    final auth = await _pumpApp(
+      tester,
+      auth: FakeAuthRepository.signedIn(pin: '4821'),
     );
     await tester.tap(find.text('Forgot PIN?'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Continue'));
+    await tester.tap(find.text('I have a one-time PIN'));
     await tester.pumpAndSettle();
-    expect(auth.isSignedIn, isFalse);
-    expect(find.text('Mobile number'), findsNWidgets(2));
+    expect(find.textContaining("hasn't been reset yet"), findsOneWidget);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+
+    auth.serverPinStatus = PinStatus.oneTimePinRequired;
+    await tester.tap(find.text('Forgot PIN?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I have a one-time PIN'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+    expect(auth.isSignedIn, isTrue);
+  });
+
+  testWidgets('going to the background locks the app and closes screens', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Theme'), findsOneWidget);
+
+    await _leaveAndComeBack(tester);
+    expect(auth.locks, 1);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+    expect(find.text('Theme'), findsNothing);
+
+    await _enterCode(tester, '4821');
+    expect(find.text('Messages'), findsOneWidget);
   });
 
   testWidgets('change number goes back to the number step', (tester) async {
@@ -303,12 +483,14 @@ void main() {
     expect(auth.codeSentTo, isNull);
   });
 
-  testWidgets('a pending account waits for approval', (tester) async {
+  testWidgets('a pending account waits for approval, then the PIN', (
+    tester,
+  ) async {
     final auth = await _pumpApp(
       tester,
       auth: FakeAuthRepository(status: AccountStatus.pending),
     );
-    await _login(tester);
+    await _signIn(tester);
     expect(find.text('Waiting for approval'), findsOneWidget);
     expect(find.text('+94771234567'), findsOneWidget);
     expect(find.text('Messages'), findsNothing);
@@ -320,6 +502,9 @@ void main() {
     auth.status = AccountStatus.approved;
     await tester.tap(find.text('Check again'));
     await tester.pumpAndSettle();
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+    await _createPin(tester, '4821');
     expect(find.text('Messages'), findsOneWidget);
   });
 
@@ -328,10 +513,82 @@ void main() {
       tester,
       auth: FakeAuthRepository(status: AccountStatus.pending),
     );
-    await _login(tester);
+    await _signIn(tester);
     await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
+  });
+
+  testWidgets('a second phone shows a QR code until the primary links it', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(
+      tester,
+      auth: FakeAuthRepository(role: DeviceRole.pending),
+    );
+    await _signIn(tester);
+    expect(find.text('Link this phone'), findsOneWidget);
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('Code expires in 9:59'), findsOneWidget);
+
+    auth.approveLink();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    // Linking replaces the one-time PIN.
+    await _createPin(tester, '4821');
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets('a declined link offers a new QR code', (tester) async {
+    final auth = await _pumpApp(
+      tester,
+      auth: FakeAuthRepository(role: DeviceRole.pending),
+    );
+    await _signIn(tester);
+    auth.linkStatus = LinkStatus.rejected;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Linking was declined.'), findsOneWidget);
+
+    auth.linkStatus = LinkStatus.pending;
+    await tester.tap(find.text('Show a new code'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+  });
+
+  testWidgets('a second phone can start over without the primary', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(
+      tester,
+      auth: FakeAuthRepository(role: DeviceRole.pending),
+    );
+    await _signIn(tester);
+    await tester.tap(find.text("Can't use your primary phone? Start over"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+    await _createPin(tester, '4821');
+
+    expect(find.text('Start over on this phone'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Start over'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Start over').last);
+    await tester.pumpAndSettle();
+    expect(auth.startedOver, isTrue);
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  test('easy PINs are refused before they reach the server', () {
+    expect(pinProblem('4821'), isNull);
+    expect(pinProblem('1357'), isNull);
+    for (final easy in ['0000', '1111', '1234', '6789', '4321', '3210']) {
+      expect(pinProblem(easy), isNotNull, reason: easy);
+    }
+    expect(pinProblem('123'), isNotNull);
   });
 
   test('reads the API account, falling back to the number for a name', () {
@@ -362,6 +619,127 @@ void main() {
       isTrue,
     );
     expect(AccountStatus.parse('something-new'), AccountStatus.pending);
+
+    final device = DeviceStatus.fromJson({
+      'signalDeviceId': 3,
+      'role': 'pending',
+      'pinStatus': 'one_time_pin_required',
+      'hasKeys': false,
+    });
+    expect(device.signalDeviceId, 3);
+    expect(device.role, DeviceRole.pending);
+    expect(device.pinStatus, PinStatus.oneTimePinRequired);
+    final pending = account.copyWith(device: device);
+    expect(Account.fromJson(pending.toJson()).device.role, DeviceRole.pending);
+    expect(PinStatus.parse('pin_required'), PinStatus.locked);
+    expect(PinStatus.parse('pin_setup_required'), PinStatus.createPin);
+  });
+
+  group('ChatWBeeAuthRepository', () {
+    setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+    test("signs in with the server's own SMS code, not Firebase", () async {
+      final requests = <String, Map<String, dynamic>>{};
+      final api = ApiClient(
+        httpClient: MockClient((request) async {
+          final path = request.url.path.replaceFirst('/api', '');
+          if (request.body.isNotEmpty) {
+            requests[path] = jsonDecode(request.body) as Map<String, dynamic>;
+          }
+          Map<String, dynamic> answer = switch (path) {
+            '/auth/otp-method' => {'success': true, 'method': 'sms'},
+            '/auth/request-code' => {
+              'success': true,
+              'expiresInSeconds': 300,
+              'resendAfterSeconds': 60,
+            },
+            '/auth/verify-code' => {
+              'success': true,
+              'firebaseIdToken': 'sms-proof',
+            },
+            '/auth/verify' => {
+              'success': true,
+              'token': 'session-token',
+              'expiresAt': '2027-01-03T10:00:00Z',
+              'isNewUser': false,
+              'accountStatus': 'approved',
+              'user': {'userId': '+94771234567', 'name': 'Kasun'},
+              'device': {
+                'signalDeviceId': 2,
+                'role': 'pending',
+                'pinStatus': 'one_time_pin_required',
+                'hasKeys': false,
+              },
+            },
+            '/auth/unlock' => {
+              'success': false,
+              'error': 'Too many wrong PINs. Try again in 15 minutes.',
+              'code': 'pin_temporarily_blocked',
+              'retryAfterSeconds': 900,
+            },
+            _ => {'success': false, 'error': 'Not found'},
+          };
+          final status = switch (path) {
+            '/auth/unlock' => 429,
+            '/auth/otp-method' ||
+            '/auth/request-code' ||
+            '/auth/verify-code' ||
+            '/auth/verify' => 200,
+            _ => 404,
+          };
+          return http.Response(
+            jsonEncode(answer),
+            status,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      final repository = ChatWBeeAuthRepository(
+        api: api,
+        storage: SessionStorage(),
+        firebaseAuth: _NoFirebase(),
+      );
+
+      final sent = Completer<SentCode>();
+      await repository.sendCode(
+        '+94771234567',
+        onCodeSent: sent.complete,
+        onVerified: (_) => fail('Only Firebase verifies by itself'),
+        onFailed: (e) => fail(e.message),
+      );
+      final code = await sent.future;
+      expect(code.method, OtpMethod.sms);
+      expect(code.resendAfter, const Duration(seconds: 60));
+      expect(requests['/auth/request-code'], {'phoneNumber': '+94771234567'});
+
+      final account = await repository.signIn(
+        repository.credentialFromCode(code, '482913'),
+      );
+      expect(requests['/auth/verify-code'], {
+        'phoneNumber': '+94771234567',
+        'code': '482913',
+      });
+      expect(requests['/auth/verify']!['firebaseIdToken'], 'sms-proof');
+      expect(requests['/auth/verify']!['deviceId'], isNotEmpty);
+      expect(account.isApproved, isTrue);
+      expect(account.device.role, DeviceRole.pending);
+      expect(account.device.pinStatus, PinStatus.oneTimePinRequired);
+      expect(account.device.signalDeviceId, 2);
+
+      // Too many wrong PINs: reported to the whole app, with the pause.
+      final blocked = repository.authErrors.first;
+      await expectLater(
+        repository.unlock('0000'),
+        throwsA(
+          isA<ApiException>().having((e) => e.isPinBlocked, 'blocked', true),
+        ),
+      );
+      final error = await blocked;
+      expect(
+        error.blockedUntil!.difference(DateTime.now()).inMinutes,
+        inInclusiveRange(14, 15),
+      );
+    });
   });
 
   testWidgets('login, chat, send, logout', (tester) async {

@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
+import '../../auth/providers/auth_provider.dart';
 
 class ThemeScreen extends ConsumerWidget {
   const ThemeScreen({super.key});
@@ -237,12 +238,18 @@ class ThemeScreen extends ConsumerWidget {
     WidgetRef ref,
   ) async {
     try {
-      final image = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 2400,
-        maxHeight: 2400,
-        imageQuality: 88,
-      );
+      // The gallery takes the app to the background on Android; don't lock
+      // the app (and lose the picked photo) for that.
+      final image = await ref
+          .read(authProvider.notifier)
+          .keepUnlockedWhile(
+            () => ImagePicker().pickImage(
+              source: ImageSource.gallery,
+              maxWidth: 2400,
+              maxHeight: 2400,
+              imageQuality: 88,
+            ),
+          );
       if (image == null || !context.mounted) return;
 
       final bytes = await image.readAsBytes();

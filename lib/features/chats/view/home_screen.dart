@@ -28,7 +28,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void initState() {
     super.initState();
     // Home only shows once signed in, so this is when to ask for permission.
-    ref.read(fcmRegistrationIdProvider);
+    // After the first frame: Home is built again after every unlock, and
+    // starting a provider mid-build can fail.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(fcmRegistrationIdProvider);
+    });
   }
 
   @override

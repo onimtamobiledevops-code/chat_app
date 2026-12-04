@@ -1,29 +1,55 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
 
-/// The signed-in account, or `null` when signed out.
+/// The App PIN is 4 digits, for the one-time PIN and the device's own PIN.
+const pinLength = 4;
+
+/// Why the server would refuse [pin] as a new device PIN, or `null` if it
+/// is fine: all one digit (1111), or a run (1234, 4321).
+String? pinProblem(String pin) {
+  if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
+    return 'Your PIN must be exactly $pinLength digits.';
+  }
+  final digits = pin.codeUnits;
+  bool stepsBy(int step) {
+    for (var i = 1; i < digits.length; i++) {
+      if (digits[i] - digits[i - 1] != step) return false;
+    }
+    return true;
+  }
+
+  if (stepsBy(0) || stepsBy(1) || stepsBy(-1)) {
+    return "That PIN is too easy to guess. Don't use one digit four times "
+        'or a run like 1234.';
+  }
+  return null;
+}
+
+/// The signed-in account and this device's role and PIN status, or `null`
+/// when signed out. AuthGate picks the screen from it.
 ///
-/// Methods throw [AuthException] (or `ApiException`) for the caller to show,
-/// so a failed attempt never kicks the app out of its current state.
+/// Methods throw [AuthException] (or [ApiException]) for the caller to
+/// show, so a failed attempt never kicks the app out of its current state.
 class AuthNotifier extends AsyncNotifier<Account?> {
   AuthRepository get _repository => ref.read(authRepositoryProvider);
+
+  /// While above 0, going to the background doesn't lock the app, e.g.
+  /// while the system photo picker is open.
+  int _keepUnlocked = 0;
 
   @override
   Future<Account?> build() async {
     final repository = ref.watch(authRepositoryProvider);
-    // Any request can find the session revoked (back to sign-in) or the
-    // account suspended (back to the approval screen).
+    // Any request can find the session revoked (back to sign-in), the
+    // account suspended (back to the approval screen), the PIN needed, too
+    // many wrong PINs, or this device not linked.
     final subscription = repository.authErrors.listen((error) async {
       try {
-        if (error.isUnauthorized) {
-          await repository.clearLocalSession();
-          state = const AsyncData(null);
-        } else if (error.isAccountRestricted) {
-          await refresh();
-        }
+        await _onAuthError(error);
       } on Object catch (e) {
         debugPrint('Could not handle $error: $e');
       }
@@ -32,22 +58,40 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     return repository.restoreSession();
   }
 
+  Future<void> _onAuthError(ApiException error) async {
+    if (error.isUnauthorized) {
+      await _repository.clearLocalSession();
+      state = const AsyncData(null);
+    } else if (error.isAccountRestricted || error.isDeviceLinkRequired) {
+      await refresh();
+    } else if (error.isPinBlocked) {
+      final until =
+          error.blockedUntil ?? DateTime.now().add(const Duration(minutes: 15));
+      _updateDevice((device) => device.copyWith(blockedUntil: until));
+    } else if (error.isPinRequired) {
+      final pinStatus = PinStatus.parse(error.body['pinStatus'] ?? error.code);
+      if (pinStatus != null) {
+        _updateDevice((device) => device.copyWith(pinStatus: pinStatus));
+      }
+    }
+  }
+
   Future<void> sendCode(
     String phoneNumber, {
-    int? resendToken,
-    required void Function(String verificationId, int? resendToken) onCodeSent,
+    SentCode? resend,
+    required void Function(SentCode code) onCodeSent,
     required void Function(PhoneCredential credential) onVerified,
     required void Function(AuthException error) onFailed,
   }) => _repository.sendCode(
     phoneNumber,
-    resendToken: resendToken,
+    resend: resend,
     onCodeSent: onCodeSent,
     onVerified: onVerified,
     onFailed: onFailed,
   );
 
-  PhoneCredential credentialFromCode(String verificationId, String smsCode) =>
-      _repository.credentialFromCode(verificationId, smsCode);
+  PhoneCredential credentialFromCode(SentCode sent, String smsCode) =>
+      _repository.credentialFromCode(sent, smsCode);
 
   Future<void> signIn(
     PhoneCredential credential, {
@@ -57,18 +101,131 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     state = AsyncData(account);
   }
 
-  /// Re-reads the account, e.g. to see whether it has been approved.
+  /// Re-reads the account, e.g. to see whether it has been approved or
+  /// linked.
   Future<void> refresh() async {
     if (state.value == null) return;
-    state = AsyncData(await _repository.refreshAccount());
+    _set(await _repository.refreshAccount());
   }
 
   Future<void> signOut() async {
     await _repository.signOut();
     state = const AsyncData(null);
   }
+
+  /// Step 1 after approval: the PIN an admin texted.
+  Future<void> enterOneTimePin(String pin) async {
+    try {
+      final next = await _repository.enterOneTimePin(pin);
+      _updateDevice((device) => device.copyWith(pinStatus: next));
+    } on AuthException catch (e) {
+      if (e.code == 'pin_already_set') {
+        _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
+      }
+      rethrow;
+    }
+  }
+
+  /// Step 2: this device's own PIN. Unlocks the app.
+  Future<void> createPin(String pin) async {
+    try {
+      _set(await _repository.createPin(pin));
+    } on AuthException catch (e) {
+      if (e.code == 'pin_already_set') {
+        _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
+      }
+      rethrow;
+    }
+  }
+
+  /// Every app open. A wrong PIN still "unlocks": the server then shows an
+  /// empty app, and the app must never say the PIN was wrong.
+  Future<void> unlock(String pin) async {
+    state = AsyncData(await _repository.unlock(pin));
+  }
+
+  /// When the app goes to the background.
+  Future<void> lock() async {
+    final account = state.value;
+    if (account == null ||
+        account.device.pinStatus != PinStatus.unlocked ||
+        _keepUnlocked > 0) {
+      return;
+    }
+    // Locally first, so the app switcher shows the PIN screen.
+    _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
+    await _repository.lock();
+  }
+
+  /// The pause after too many wrong PINs is over: ask for the PIN again.
+  void endPinBlock() => _updateDevice(
+    (device) => device.copyWith(pinStatus: PinStatus.locked, clearBlock: true),
+  );
+
+  /// Runs [action] without locking if it takes the app to the background,
+  /// e.g. the system photo picker.
+  Future<T> keepUnlockedWhile<T>(Future<T> Function() action) async {
+    _keepUnlocked++;
+    try {
+      return await action();
+    } finally {
+      _keepUnlocked--;
+    }
+  }
+
+  /// A pending device asks the primary to link it: returns the QR code.
+  Future<DeviceLink> requestLink() => _repository.requestLink();
+
+  Future<DeviceLink> checkLink(String linkId) => _repository.checkLink(linkId);
+
+  /// A pending device without its primary: become the primary, signing
+  /// out every other device.
+  Future<void> startOver() async => _set(await _repository.startOver());
+
+  /// Takes an account read from the server, keeping what only this app
+  /// knows: a running PIN pause, and that it locked itself (a lock request
+  /// can fail offline, so the server may still say unlocked).
+  void _set(Account next) {
+    final current = state.value?.device;
+    var device = next.device;
+    if (current != null) {
+      if (current.isBlocked && !device.isBlocked) {
+        device = device.copyWith(blockedUntil: current.blockedUntil);
+      }
+      if (current.pinStatus == PinStatus.locked &&
+          device.pinStatus == PinStatus.unlocked) {
+        device = device.copyWith(pinStatus: PinStatus.locked);
+      }
+    }
+    state = AsyncData(next.copyWith(device: device));
+  }
+
+  void _updateDevice(DeviceStatus Function(DeviceStatus device) update) {
+    final account = state.value;
+    if (account == null) return;
+    state = AsyncData(account.copyWith(device: update(account.device)));
+  }
 }
 
 final authProvider = AsyncNotifierProvider<AuthNotifier, Account?>(
   AuthNotifier.new,
+);
+
+/// A pending device chose "Start over" instead of linking: AuthGate then
+/// walks it through the one-time PIN and the new PIN. Resets whenever the
+/// device's role changes or the user signs out.
+class StartOverNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(authProvider.select((auth) => auth.value?.device.role));
+    return false;
+  }
+
+  void choose() => state = true;
+
+  void cancel() => state = false;
+}
+
+final startOverProvider = NotifierProvider<StartOverNotifier, bool>(
+  StartOverNotifier.new,
 );

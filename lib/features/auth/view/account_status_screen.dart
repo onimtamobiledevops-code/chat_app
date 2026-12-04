@@ -35,7 +35,7 @@ class _AccountStatusScreenState extends ConsumerState<AccountStatusScreen> {
     if (_checking) return;
     setState(() => _checking = true);
     try {
-      // Once approved, AuthGate replaces this screen with HomeScreen.
+      // Once approved, AuthGate moves on to the one-time PIN screen.
       await ref.read(authProvider.notifier).refresh();
     } catch (e) {
       if (showErrors && mounted) {
