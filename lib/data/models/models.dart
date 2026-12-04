@@ -40,11 +40,16 @@ class User {
     'profileImageUrl': photoUrl,
   };
 
-  User copyWith({String? photoUrl}) => User(
+  User copyWith({
+    String? name,
+    String? about,
+    String? photoUrl,
+    bool? isOnline,
+  }) => User(
     id: id,
-    name: name,
-    isOnline: isOnline,
-    about: about,
+    name: name ?? this.name,
+    isOnline: isOnline ?? this.isOnline,
+    about: about ?? this.about,
     photoUrl: photoUrl ?? this.photoUrl,
     photoBytes: photoBytes,
   );
@@ -284,14 +289,37 @@ class SignUpDetails {
   const SignUpDetails({required this.name, this.photoBytes});
 }
 
-enum MessageStatus { sending, sent, delivered, read }
+enum MessageStatus { sending, sent, delivered, read, failed }
+
+/// What a message bubble shows.
+enum MessageKind {
+  /// Decrypted text (or a label for a type this app can't show yet).
+  text,
+
+  /// A server event, e.g. "Kasun added Nimal". Not encrypted.
+  system,
+
+  /// "This message was deleted".
+  deleted,
+
+  /// Can't be decrypted on this device, e.g. sent before it was linked
+  /// and without a history copy.
+  locked,
+}
 
 class Message {
+  /// The message's UUID (`messageId`).
   final String id;
   final String text;
   final DateTime time;
   final bool isMe;
   final MessageStatus status;
+  final MessageKind kind;
+
+  /// The numeric position in the chat, for paging. `null` until sent.
+  final int? cursor;
+  final String? senderId;
+  final String? senderName;
 
   const Message({
     required this.id,
@@ -299,21 +327,39 @@ class Message {
     required this.time,
     required this.isMe,
     this.status = MessageStatus.read,
+    this.kind = MessageKind.text,
+    this.cursor,
+    this.senderId,
+    this.senderName,
   });
 
-  Message copyWith({MessageStatus? status}) => Message(
-    id: id,
-    text: text,
-    time: time,
-    isMe: isMe,
-    status: status ?? this.status,
-  );
+  static const lockedText = "🔒 This message can't be shown on this device";
+
+  Message copyWith({MessageStatus? status, int? cursor, DateTime? time}) =>
+      Message(
+        id: id,
+        text: text,
+        time: time ?? this.time,
+        isMe: isMe,
+        status: status ?? this.status,
+        kind: kind,
+        cursor: cursor ?? this.cursor,
+        senderId: senderId,
+        senderName: senderName,
+      );
 }
 
+/// A 1:1 chat or a group, as the chat list shows it. Messages are loaded
+/// separately, a page at a time.
 class Chat {
   final String id;
+
+  /// The other person in a 1:1 chat; for a group, the group's name and
+  /// photo.
   final User user;
-  final List<Message> messages;
+  final bool isGroup;
+  final Message? lastMessage;
+  final DateTime? lastActivity;
   final int unreadCount;
   final bool isPinned;
   final bool isTyping;
@@ -321,25 +367,125 @@ class Chat {
   const Chat({
     required this.id,
     required this.user,
-    required this.messages,
+    this.isGroup = false,
+    this.lastMessage,
+    this.lastActivity,
     this.unreadCount = 0,
     this.isPinned = false,
     this.isTyping = false,
   });
 
-  Message get lastMessage => messages.last;
+  /// For sorting: the newest message, else when the chat changed.
+  DateTime get time =>
+      lastMessage?.time ??
+      lastActivity ??
+      DateTime.fromMillisecondsSinceEpoch(0);
 
   Chat copyWith({
-    List<Message>? messages,
+    Message? lastMessage,
     int? unreadCount,
     bool? isPinned,
     bool? isTyping,
   }) => Chat(
     id: id,
     user: user,
-    messages: messages ?? this.messages,
+    isGroup: isGroup,
+    lastMessage: lastMessage ?? this.lastMessage,
+    lastActivity: lastActivity,
     unreadCount: unreadCount ?? this.unreadCount,
     isPinned: isPinned ?? this.isPinned,
     isTyping: isTyping ?? this.isTyping,
   );
 }
+
+/// One of the signed-in user's devices (`GET /devices`).
+class DeviceInfo {
+  final String deviceId;
+  final int? signalDeviceId;
+  final String platform;
+  final String? name;
+  final DeviceRole role;
+  final bool isCurrent;
+  final DateTime? lastActiveAt;
+  final DateTime? linkedAt;
+
+  const DeviceInfo({
+    required this.deviceId,
+    this.signalDeviceId,
+    this.platform = 'other',
+    this.name,
+    this.role = DeviceRole.linked,
+    this.isCurrent = false,
+    this.lastActiveAt,
+    this.linkedAt,
+  });
+
+  factory DeviceInfo.fromJson(Map<String, dynamic> json) => DeviceInfo(
+    deviceId: json['deviceId'] as String,
+    signalDeviceId: (json['signalDeviceId'] as num?)?.toInt(),
+    platform: json['platform'] as String? ?? 'other',
+    name: json['deviceName'] as String?,
+    role: DeviceRole.parse(json['role']),
+    isCurrent: json['isCurrent'] == true,
+    lastActiveAt: _time(json['lastActiveAt']),
+    linkedAt: _time(json['linkedAt']),
+  );
+
+  /// The device's name, or its platform.
+  String get label {
+    final named = name?.trim() ?? '';
+    if (named.isNotEmpty) return named;
+    return switch (platform) {
+      'android' => 'Android phone',
+      'ios' => 'iPhone',
+      'web' => 'Web browser',
+      _ => 'Device',
+    };
+  }
+}
+
+/// A link request as the primary sees it after scanning the QR code.
+class LinkRequest {
+  final String linkId;
+  final LinkStatus status;
+
+  /// The device's link key as the server has it (base64). Must equal the
+  /// QR code's key.
+  final String publicKey;
+  final DeviceInfo device;
+  final DateTime? expiresAt;
+
+  const LinkRequest({
+    required this.linkId,
+    required this.status,
+    required this.publicKey,
+    required this.device,
+    this.expiresAt,
+  });
+
+  factory LinkRequest.fromJson(Map<String, dynamic> json) => LinkRequest(
+    linkId: json['linkId'] as String,
+    status: LinkStatus.parse(json['status']),
+    publicKey: json['publicKey'] as String? ?? '',
+    device: DeviceInfo.fromJson({
+      'deviceId': '',
+      ...?(json['device'] as Map?)?.cast<String, dynamic>(),
+    }),
+    expiresAt: _time(json['expiresAt']),
+  );
+}
+
+/// A ChatWBee user found in the address book.
+class ContactMatch {
+  final User user;
+
+  /// The contact's name in the address book.
+  final String? localName;
+
+  const ContactMatch(this.user, {this.localName});
+
+  String get displayName => localName ?? user.name;
+}
+
+DateTime? _time(Object? value) =>
+    DateTime.tryParse(value as String? ?? '')?.toLocal();

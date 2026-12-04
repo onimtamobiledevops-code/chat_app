@@ -1,11 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 
-/// Single source of truth for every chat and its messages.
+/// The chat list, with each chat's last message decrypted.
 class ChatsNotifier extends AsyncNotifier<List<Chat>> {
+  ChatRepository get _repository => ref.read(chatRepositoryProvider);
+
   @override
   Future<List<Chat>> build() async {
     // Refetch whenever the signed-in user changes; nothing to show when out.
@@ -17,38 +20,66 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     return repo.fetchChats();
   }
 
+  /// Fetches the list again, keeping the current one on screen meanwhile.
+  Future<void> refresh() async {
+    if (state.value == null) return ref.invalidateSelf();
+    try {
+      state = AsyncData(await _repository.fetchChats());
+    } on Object catch (e) {
+      debugPrint('Refreshing chats failed: $e');
+    }
+  }
+
   void _updateChat(String chatId, Chat Function(Chat) update) {
     final chats = state.value;
     if (chats == null) return;
     state = AsyncData([for (final c in chats) c.id == chatId ? update(c) : c]);
   }
 
-  /// Optimistically shows the message as "sending", then swaps in the
-  /// server copy once the repository confirms it.
-  Future<void> sendMessage(String chatId, String text) async {
-    final pending = Message(
-      id: 'local-${DateTime.now().microsecondsSinceEpoch}',
-      text: text,
-      time: DateTime.now(),
-      isMe: true,
-      status: MessageStatus.sending,
-    );
-    _updateChat(chatId, (c) => c.copyWith(messages: [...c.messages, pending]));
-
-    final sent = await ref
-        .read(chatRepositoryProvider)
-        .sendMessage(chatId, text);
-    _updateChat(
-      chatId,
-      (c) => c.copyWith(
-        messages: [for (final m in c.messages) m.id == pending.id ? sent : m],
-      ),
-    );
+  /// After sending or receiving in an open chat. A chat that isn't listed
+  /// yet (the first message of a new chat) appears on the next refresh.
+  void showLastMessage(String chatId, Message message) {
+    final known = state.value?.any((c) => c.id == chatId) ?? false;
+    if (!known) {
+      refresh();
+      return;
+    }
+    _updateChat(chatId, (c) {
+      final last = c.lastMessage;
+      return last == null || !message.time.isBefore(last.time)
+          ? c.copyWith(lastMessage: message)
+          : c;
+    });
   }
 
-  Future<void> markAsRead(String chatId) async {
-    _updateChat(chatId, (c) => c.copyWith(unreadCount: 0));
-    await ref.read(chatRepositoryProvider).markAsRead(chatId);
+  void clearUnread(String chatId) =>
+      _updateChat(chatId, (c) => c.copyWith(unreadCount: 0));
+
+  Future<void> setPinned(String chatId, bool pinned) async {
+    _updateChat(chatId, (c) => c.copyWith(isPinned: pinned));
+    try {
+      await _repository.setPinned(chatId, pinned);
+    } catch (_) {
+      _updateChat(chatId, (c) => c.copyWith(isPinned: !pinned));
+      rethrow;
+    }
+  }
+
+  /// Hides the chat until a new message arrives in it.
+  Future<void> hide(String chatId) async {
+    final before = state.value;
+    if (before != null) {
+      state = AsyncData([
+        for (final c in before)
+          if (c.id != chatId) c,
+      ]);
+    }
+    try {
+      await _repository.hide(chatId);
+    } catch (_) {
+      if (before != null) state = AsyncData(before);
+      rethrow;
+    }
   }
 }
 
@@ -72,11 +103,15 @@ final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   final query = ref.watch(searchQueryProvider).toLowerCase();
   return ref.watch(chatsProvider).whenData((chats) {
     final list = chats
-        .where((c) => c.user.name.toLowerCase().contains(query))
+        .where(
+          (c) =>
+              c.user.name.toLowerCase().contains(query) ||
+              c.user.id.contains(query),
+        )
         .toList();
     list.sort((a, b) {
       if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
-      return b.lastMessage.time.compareTo(a.lastMessage.time);
+      return b.time.compareTo(a.time);
     });
     return list;
   });
@@ -87,6 +122,8 @@ final totalUnreadProvider = Provider<int>((ref) {
   return chats.fold(0, (sum, c) => sum + c.unreadCount);
 });
 
-final onlineUsersProvider = FutureProvider<List<User>>(
-  (ref) => ref.watch(chatRepositoryProvider).fetchOnlineUsers(),
-);
+/// People in 1:1 chats who are online now.
+final onlineUsersProvider = FutureProvider<List<User>>((ref) async {
+  await ref.watch(chatsProvider.future);
+  return ref.read(chatRepositoryProvider).fetchOnlineUsers();
+});

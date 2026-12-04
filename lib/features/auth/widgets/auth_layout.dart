@@ -123,9 +123,10 @@ Future<void> confirmLogOut(BuildContext context, WidgetRef ref) async {
     builder: (context) => AlertDialog(
       title: const Text('Log out?'),
       content: const Text(
-        'To use ChatWBee on this phone again, verify your mobile number by '
-        'SMS. Then link this phone from your primary phone, or enter a new '
-        'one-time PIN from an admin.',
+        'Your messages are removed from this phone. To use ChatWBee here '
+        'again, verify your mobile number by SMS, then link this phone from '
+        'your primary phone, or use your recovery code with a new one-time '
+        'PIN from an admin.',
       ),
       actions: [
         TextButton(

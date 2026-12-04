@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/repositories/e2ee_repository.dart';
 
 /// The App PIN is 4 digits, for the one-time PIN and the device's own PIN.
 const pinLength = 4;
@@ -108,9 +109,24 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     _set(await _repository.refreshAccount());
   }
 
+  /// Logs out on the server, which also unlinks this device, then
+  /// forgets this phone's encryption keys and decrypted messages.
   Future<void> signOut() async {
     await _repository.signOut();
     state = const AsyncData(null);
+    try {
+      await ref.read(sessionStorageProvider).forgetLinkKey();
+      await ref.read(e2eeRepositoryProvider).wipe();
+    } on Object catch (e) {
+      debugPrint('Could not clear encryption state: $e');
+    }
+  }
+
+  /// After a profile change.
+  void updateUser(User user) {
+    final account = state.value;
+    if (account == null) return;
+    state = AsyncData(account.copyWith(user: user));
   }
 
   /// Step 1 after approval: the PIN an admin texted.
@@ -178,9 +194,13 @@ class AuthNotifier extends AsyncNotifier<Account?> {
 
   Future<DeviceLink> checkLink(String linkId) => _repository.checkLink(linkId);
 
-  /// A pending device without its primary: become the primary, signing
-  /// out every other device.
-  Future<void> startOver() async => _set(await _repository.startOver());
+  /// A pending device without its primary or recovery code: become the
+  /// primary, signing out every other device. Old messages can't be read.
+  Future<void> startOver() async {
+    final account = await _repository.startOver();
+    await ref.read(e2eeRepositoryProvider).forgetHistory(account.user.id);
+    _set(account);
+  }
 
   /// Takes an account read from the server, keeping what only this app
   /// knows: a running PIN pause, and that it locked itself (a lock request
@@ -211,21 +231,34 @@ final authProvider = AsyncNotifierProvider<AuthNotifier, Account?>(
   AuthNotifier.new,
 );
 
-/// A pending device chose "Start over" instead of linking: AuthGate then
-/// walks it through the one-time PIN and the new PIN. Resets whenever the
-/// device's role changes or the user signs out.
-class StartOverNotifier extends Notifier<bool> {
-  @override
-  bool build() {
-    ref.watch(authProvider.select((auth) => auth.value?.device.role));
-    return false;
-  }
+/// What a pending device does instead of being linked by its primary.
+enum PendingChoice {
+  /// Show the link QR code.
+  link,
 
-  void choose() => state = true;
+  /// Restore with the recovery code (MOBILE_INTEGRATION §5.9).
+  restore,
 
-  void cancel() => state = false;
+  /// Start over without history.
+  startOver,
 }
 
-final startOverProvider = NotifierProvider<StartOverNotifier, bool>(
-  StartOverNotifier.new,
-);
+/// A pending device chose to restore or start over instead of linking:
+/// AuthGate then walks it through the one-time PIN and the new PIN first.
+/// Resets whenever the device's role changes or the user signs out.
+class PendingChoiceNotifier extends Notifier<PendingChoice> {
+  @override
+  PendingChoice build() {
+    ref.watch(authProvider.select((auth) => auth.value?.device.role));
+    return PendingChoice.link;
+  }
+
+  void choose(PendingChoice choice) => state = choice;
+
+  void cancel() => state = PendingChoice.link;
+}
+
+final pendingChoiceProvider =
+    NotifierProvider<PendingChoiceNotifier, PendingChoice>(
+      PendingChoiceNotifier.new,
+    );

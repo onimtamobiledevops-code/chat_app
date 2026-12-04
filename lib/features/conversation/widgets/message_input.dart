@@ -5,7 +5,10 @@ import '../../../core/theme/app_theme.dart';
 class MessageInput extends StatefulWidget {
   final ValueChanged<String> onSend;
 
-  const MessageInput({super.key, required this.onSend});
+  /// `true` when the user starts typing, `false` when the box is cleared.
+  final ValueChanged<bool>? onTypingChanged;
+
+  const MessageInput({super.key, required this.onSend, this.onTypingChanged});
 
   @override
   State<MessageInput> createState() => _MessageInputState();
@@ -20,7 +23,10 @@ class _MessageInputState extends State<MessageInput> {
     super.initState();
     _controller.addListener(() {
       final has = _controller.text.trim().isNotEmpty;
-      if (has != _hasText) setState(() => _hasText = has);
+      if (has != _hasText) {
+        setState(() => _hasText = has);
+        widget.onTypingChanged?.call(has);
+      }
     });
   }
 

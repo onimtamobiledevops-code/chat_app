@@ -16,10 +16,16 @@ class StatusTicks extends StatelessWidget {
       switch (status) {
         MessageStatus.sending => Icons.schedule_rounded,
         MessageStatus.sent => Icons.done_rounded,
+        MessageStatus.failed => Icons.error_outline_rounded,
         _ => Icons.done_all_rounded,
       },
+      semanticLabel: status == MessageStatus.failed ? 'Not sent' : null,
       size: status == MessageStatus.sending ? 13 : 16,
-      color: status == MessageStatus.read ? const Color(0xFF38BDF8) : base,
+      color: switch (status) {
+        MessageStatus.read => const Color(0xFF38BDF8),
+        MessageStatus.failed => Colors.redAccent,
+        _ => base,
+      },
     );
   }
 }

@@ -60,7 +60,7 @@ class _OneTimePinScreenState extends ConsumerState<OneTimePinScreen> {
               tooltip: 'Back to linking',
               onPressed: _checking
                   ? null
-                  : () => ref.read(startOverProvider.notifier).cancel(),
+                  : () => ref.read(pendingChoiceProvider.notifier).cancel(),
               icon: const Icon(Icons.arrow_back_rounded),
             ),
           ),

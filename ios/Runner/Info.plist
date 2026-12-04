@@ -39,9 +39,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a selfie for your ChatWBee sign-up profile.</string>
+	<string>Take a selfie for your ChatWBee sign-up profile, and scan QR codes to link your other devices.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>ChatWBee checks which of your contacts' phone numbers are on ChatWBee, so you can chat with them.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose a photo from your library to use as your chat wallpaper.</string>
+	<string>Choose a photo for your profile or your chat wallpaper.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIBackgroundModes</key>

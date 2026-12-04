@@ -32,8 +32,15 @@ class ApiException implements Exception {
 
   bool get isNetworkError => statusCode == null;
 
-  /// The session token is missing, expired or revoked.
-  bool get isUnauthorized => statusCode == 401;
+  /// The session token is missing, expired or revoked. A 401 for a wrong
+  /// one-time PIN or recovery code is not: the session is fine.
+  bool get isUnauthorized =>
+      statusCode == 401 && !_wrongSecretCodes.contains(code);
+
+  static const _wrongSecretCodes = {
+    'one_time_pin_incorrect',
+    'recovery_code_incorrect',
+  };
 
   /// The account is pending, rejected or suspended.
   bool get isAccountRestricted =>
@@ -80,6 +87,9 @@ class ApiException implements Exception {
   @override
   String toString() => message;
 }
+
+/// A phone number (or other id) as one URL path segment: `+` becomes `%2B`.
+String pathSegment(String value) => Uri.encodeComponent(value);
 
 /// Sends JSON requests to the ChatWBee API with this device's session token.
 class ApiClient {

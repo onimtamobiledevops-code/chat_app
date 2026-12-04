@@ -90,7 +90,7 @@ class _StartOverScreenState extends ConsumerState<StartOverScreen> {
         TextButton(
           onPressed: _working
               ? null
-              : () => ref.read(startOverProvider.notifier).cancel(),
+              : () => ref.read(pendingChoiceProvider.notifier).cancel(),
           child: const Text('Link this phone instead'),
         ),
         TextButton(

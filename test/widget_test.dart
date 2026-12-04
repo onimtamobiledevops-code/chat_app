@@ -2,13 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
+import 'package:chat_app/data/repositories/chat_repository.dart';
+import 'package:chat_app/data/repositories/e2ee_repository.dart';
+import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
+import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
@@ -204,17 +210,113 @@ class FakeAuthRepository implements AuthRepository {
   }
 }
 
+/// Stands in for the Signal keys and message history: [next] is what the
+/// check after unlocking finds.
+class FakeE2eeRepository extends E2eeRepository {
+  FakeE2eeRepository({this.next = const E2eeReady(), this.auth})
+    : super(
+        api: _okApi(),
+        sessionStorage: SessionStorage(),
+        storeVault: MemoryVault(),
+        cacheVault: MemoryVault(),
+      );
+
+  E2eeState next;
+
+  /// Restoring a pending device makes it the primary on the server.
+  final FakeAuthRepository? auth;
+  String? setUpWith;
+  String? restoredWith;
+  bool wiped = false;
+
+  static const recoveryCode = 'K7QF9-M2XHV-4TPJ8-C3WDR-N6YB0-A5ZE1';
+
+  @override
+  Future<E2eeState> bootstrap(Account account) async => next;
+
+  @override
+  Future<void> setUpHistory(Account account, String code) async {
+    setUpWith = code;
+    next = const E2eeReady();
+  }
+
+  @override
+  Future<void> restore(
+    Account account,
+    String typedCode, {
+    required bool becomePrimary,
+  }) async {
+    if (typedCode != recoveryCode) {
+      throw const E2eeException(
+        "That recovery code isn't right. 4 tries left.",
+        code: 'recovery_code_incorrect',
+      );
+    }
+    restoredWith = typedCode;
+    if (becomePrimary) auth?.role = DeviceRole.primary;
+    next = const E2eeReady();
+  }
+
+  @override
+  Future<void> resetHistory(Account account) async {
+    next = const E2eeNeedsRecoverySetup();
+  }
+
+  @override
+  Future<void> forgetHistory(String userId) async {}
+
+  @override
+  Future<bool> isSetUp(String userId) async => true;
+
+  @override
+  Future<void> wipe() async => wiped = true;
+}
+
+class _FakeAddressBook implements AddressBook {
+  _FakeAddressBook(this.contacts, {this.allowed = true});
+
+  final List<LocalContact> contacts;
+  bool allowed;
+
+  @override
+  Future<bool> requestAccess() async => allowed;
+
+  @override
+  Future<List<LocalContact>> read() async => contacts;
+}
+
+/// Answers every request with success, e.g. presence updates.
+ApiClient _okApi() => ApiClient(
+  httpClient: MockClient(
+    (_) async => http.Response(jsonEncode({'success': true}), 200),
+  ),
+);
+
 Future<FakeAuthRepository> _pumpApp(
   WidgetTester tester, {
   FakeAuthRepository? auth,
+  FakeE2eeRepository? e2ee,
+  ApiClient? api,
+  AddressBook? addressBook,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
   addTearDown(tester.view.reset);
+  FlutterSecureStorage.setMockInitialValues({});
   final repository = auth ?? FakeAuthRepository();
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [authRepositoryProvider.overrideWithValue(repository)],
+      overrides: [
+        authRepositoryProvider.overrideWithValue(repository),
+        apiClientProvider.overrideWithValue(api ?? _okApi()),
+        if (addressBook != null)
+          addressBookProvider.overrideWithValue(addressBook),
+        chatRepositoryProvider.overrideWithValue(
+          DummyChatRepository(DummyChatSource()),
+        ),
+        e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
+        pushHandlerProvider.overrideWith((ref) {}),
+      ],
       child: const ChatApp(),
     ),
   );
@@ -564,9 +666,9 @@ void main() {
       auth: FakeAuthRepository(role: DeviceRole.pending),
     );
     await _signIn(tester);
-    await tester.tap(find.text("Can't use your primary phone? Start over"));
+    await tester.tap(find.text("Can't use your primary phone?"));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Continue'));
+    await tester.tap(find.widgetWithText(TextButton, 'Start over'));
     await tester.pumpAndSettle();
 
     expect(find.text('Enter your one-time PIN'), findsOneWidget);
@@ -580,6 +682,144 @@ void main() {
     await tester.pumpAndSettle();
     expect(auth.startedOver, isTrue);
     expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets('a new primary writes down its recovery code first', (
+    tester,
+  ) async {
+    final e2ee = FakeE2eeRepository(next: const E2eeNeedsRecoverySetup());
+    await _pumpApp(tester, e2ee: e2ee);
+    await _login(tester);
+    expect(find.text('Write down your recovery code'), findsOneWidget);
+
+    final groups = [
+      for (final text in tester.widgetList<Text>(
+        find.byWidgetPredicate(
+          (w) => w is Text && RegExp(r'^[0-9A-Z]{5}$').hasMatch(w.data ?? ''),
+        ),
+      ))
+        text.data!,
+    ];
+    expect(groups, hasLength(6));
+    await tester.tap(find.text("I've written it down"));
+    await tester.pumpAndSettle();
+    expect(e2ee.setUpWith, groups.join());
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets('a primary that lost its history asks for the recovery code', (
+    tester,
+  ) async {
+    final e2ee = FakeE2eeRepository(next: const E2eeNeedsRecoveryCode());
+    await _pumpApp(tester, e2ee: e2ee);
+    await _login(tester);
+    expect(find.text('Enter your recovery code'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'AAAAA-AAAAA');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text("That recovery code isn't right. 4 tries left."),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byType(TextField),
+      FakeE2eeRepository.recoveryCode,
+    );
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(e2ee.restoredWith, FakeE2eeRepository.recoveryCode);
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets('without the code, a primary starts history over', (
+    tester,
+  ) async {
+    final e2ee = FakeE2eeRepository(next: const E2eeNeedsRecoveryCode());
+    await _pumpApp(tester, e2ee: e2ee);
+    await _login(tester);
+
+    await tester.tap(find.text("I don't have my recovery code"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Start over'));
+    await tester.pumpAndSettle();
+    expect(find.text('Write down your recovery code'), findsOneWidget);
+  });
+
+  testWidgets('a second phone can restore with the recovery code', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository(role: DeviceRole.pending);
+    final e2ee = FakeE2eeRepository(auth: auth);
+    await _pumpApp(tester, auth: auth, e2ee: e2ee);
+    await _signIn(tester);
+    await tester.tap(find.text("Can't use your primary phone?"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use recovery code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enter your one-time PIN'), findsOneWidget);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+    await _createPin(tester, '4821');
+
+    expect(find.text('Enter your recovery code'), findsOneWidget);
+    await tester.enterText(
+      find.byType(TextField),
+      FakeE2eeRepository.recoveryCode,
+    );
+    await tester.tap(find.text('Restore'));
+    await tester.pumpAndSettle();
+    expect(e2ee.restoredWith, FakeE2eeRepository.recoveryCode);
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets('contacts on ChatWBee open a new chat', (tester) async {
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        if (request.url.path.endsWith('/users/contacts/match')) {
+          final sent = (jsonDecode(request.body) as Map)['phoneNumbers'];
+          expect(sent, containsAll(['077 123 4568', '+44 7700 900123']));
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'users': [
+                {
+                  'userId': '+94771234568',
+                  'name': 'Nimal P',
+                  'about': 'Busy',
+                  'matchedNumbers': ['077 123 4568'],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    final addressBook = _FakeAddressBook([
+      (name: 'Nimal', numbers: ['077 123 4568']),
+      (name: 'Sam', numbers: ['+44 7700 900123']),
+    ], allowed: false);
+    await _pumpApp(tester, api: api, addressBook: addressBook);
+    await _login(tester);
+
+    await tester.tap(find.byIcon(Icons.people_outline_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Find your friends'), findsOneWidget);
+
+    addressBook.allowed = true;
+    await tester.tap(find.text('Allow access'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nimal'), findsOneWidget); // the address book's name
+    expect(find.text('Busy'), findsOneWidget);
+    expect(find.text('Sam'), findsNothing); // not on ChatWBee
+
+    await tester.tap(find.text('Nimal'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('end-to-end encrypted'), findsWidgets);
+    expect(find.text('Nimal'), findsOneWidget);
   });
 
   test('easy PINs are refused before they reach the server', () {
@@ -743,7 +983,8 @@ void main() {
   });
 
   testWidgets('login, chat, send, logout', (tester) async {
-    await _pumpApp(tester);
+    final e2ee = FakeE2eeRepository();
+    await _pumpApp(tester, e2ee: e2ee);
     await _login(tester);
     expect(find.text('Messages'), findsOneWidget);
     expect(find.text('5'), findsOneWidget); // Kasun's unread badge
@@ -771,6 +1012,7 @@ void main() {
     await tester.tap(find.text('Logout'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
+    expect(e2ee.wiped, isTrue); // keys and messages leave with the session
   });
 
   testWidgets('search empty state can clear the query', (tester) async {

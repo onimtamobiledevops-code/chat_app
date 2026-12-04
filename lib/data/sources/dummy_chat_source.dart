@@ -1,6 +1,34 @@
 import '../models/models.dart';
 
-/// Hardcoded sample data. Swap this for a Firebase / REST source later.
+/// A sample chat with all its messages.
+class DummyChat {
+  final String id;
+  final User user;
+  final List<Message> messages;
+  final int unreadCount;
+  final bool isPinned;
+  final bool isTyping;
+
+  const DummyChat({
+    required this.id,
+    required this.user,
+    required this.messages,
+    this.unreadCount = 0,
+    this.isPinned = false,
+    this.isTyping = false,
+  });
+
+  Chat toChat() => Chat(
+    id: id,
+    user: user,
+    lastMessage: messages.isEmpty ? null : messages.last,
+    unreadCount: unreadCount,
+    isPinned: isPinned,
+    isTyping: isTyping,
+  );
+}
+
+/// Hardcoded sample data, for tests and demos without the server.
 class DummyChatSource {
   final _now = DateTime.now();
 
@@ -17,8 +45,8 @@ class DummyChatSource {
     User(id: '7', name: 'Amila Bandara'),
   ];
 
-  List<Chat> chats() => [
-    Chat(
+  List<DummyChat> chats() => [
+    DummyChat(
       id: 'c1',
       user: users[0],
       unreadCount: 2,
@@ -62,7 +90,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c6',
       user: users[5],
       isPinned: true,
@@ -83,7 +111,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c2',
       user: users[1],
       unreadCount: 5,
@@ -96,7 +124,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c3',
       user: users[2],
       messages: [
@@ -108,7 +136,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c4',
       user: users[3],
       messages: [
@@ -120,7 +148,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c5',
       user: users[4],
       messages: [
@@ -133,7 +161,7 @@ class DummyChatSource {
         ),
       ],
     ),
-    Chat(
+    DummyChat(
       id: 'c7',
       user: users[6],
       messages: [

@@ -14,8 +14,8 @@ import '../widgets/auth_layout.dart';
 /// which must link this one by scanning a QR code (like WhatsApp's linked
 /// devices). Once linked, the user creates this device's PIN.
 ///
-/// Without the primary, "Start over" makes this phone the primary instead,
-/// after the one-time PIN from an admin.
+/// Without the primary, the recovery code (or starting over) makes this
+/// phone the primary instead, after the one-time PIN from an admin.
 class LinkDeviceScreen extends ConsumerStatefulWidget {
   const LinkDeviceScreen({super.key});
 
@@ -130,31 +130,36 @@ class _LinkDeviceScreenState extends ConsumerState<LinkDeviceScreen> {
     if (mounted) setState(() => _ended = status);
   }
 
-  Future<void> _startOver() async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _cantLink() async {
+    final choice = await showDialog<PendingChoice>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Can't use your primary phone?"),
         content: const Text(
           'You can make this phone your primary phone instead. You will need '
-          'a one-time PIN from an admin.\n\n'
-          "Your old messages can't be shown on any device, and your other "
-          'devices will be signed out.',
+          'a one-time PIN from an admin, and your other devices will be '
+          'signed out.\n\n'
+          'With your recovery code, your old messages come back. Without it, '
+          "they can't be shown on any device.",
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
+            onPressed: () => Navigator.of(context).pop(),
             child: const Text('Cancel'),
           ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(PendingChoice.startOver),
+            child: const Text('Start over'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Continue'),
+            onPressed: () => Navigator.of(context).pop(PendingChoice.restore),
+            child: const Text('Use recovery code'),
           ),
         ],
       ),
     );
     // AuthGate then shows the one-time PIN screen.
-    if (confirmed == true) ref.read(startOverProvider.notifier).choose();
+    if (choice != null) ref.read(pendingChoiceProvider.notifier).choose(choice);
   }
 
   @override
@@ -194,8 +199,8 @@ class _LinkDeviceScreenState extends ConsumerState<LinkDeviceScreen> {
           ),
         const SizedBox(height: 28),
         TextButton(
-          onPressed: _requesting ? null : _startOver,
-          child: const Text("Can't use your primary phone? Start over"),
+          onPressed: _requesting ? null : _cantLink,
+          child: const Text("Can't use your primary phone?"),
         ),
         TextButton(
           onPressed: () => confirmLogOut(context, ref),

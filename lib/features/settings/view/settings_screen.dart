@@ -3,10 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
+import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/widgets/auth_layout.dart';
+import '../../devices/view/linked_devices_screen.dart';
+import '../../encryption/view/recovery_code_setup_screen.dart';
+import '../../profile/view/profile_screen.dart';
 import 'theme_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -14,7 +18,12 @@ class SettingsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(authProvider).value?.user;
+    final account = ref.watch(authProvider).value;
+    final user = account?.user;
+    final isPrimary = account?.device.role == DeviceRole.primary;
+    void open(Widget screen) => Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => screen));
     final themeMode = ref.watch(themeModeProvider);
     final followsDarkTheme =
         themeMode == ThemeMode.dark ||
@@ -50,9 +59,42 @@ class SettingsScreen extends ConsumerWidget {
                   child: Text(user.id),
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {},
+                onTap: () => open(const ProfileScreen()),
               ),
             ),
+          const SizedBox(height: 24),
+          const _SectionHeading('PRIVACY'),
+          const SizedBox(height: 10),
+          _SettingsCard(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.devices_rounded,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: const Text('Linked devices'),
+                  subtitle: const Text('Use ChatWBee on other devices'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => open(const LinkedDevicesScreen()),
+                ),
+                if (isPrimary)
+                  ListTile(
+                    leading: Icon(
+                      Icons.key_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Change recovery code'),
+                    subtitle: const Text(
+                      'Needed to read your messages on a new phone',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () =>
+                        open(const RecoveryCodeSetupScreen(changing: true)),
+                  ),
+              ],
+            ),
+          ),
           const SizedBox(height: 24),
           const _SectionHeading('THEME'),
           const SizedBox(height: 10),

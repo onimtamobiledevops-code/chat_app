@@ -9,16 +9,28 @@ import '../../../shared/widgets/status_ticks.dart';
 class ChatTile extends StatelessWidget {
   final Chat chat;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
-  const ChatTile({super.key, required this.chat, required this.onTap});
+  const ChatTile({
+    super.key,
+    required this.chat,
+    required this.onTap,
+    this.onLongPress,
+  });
 
   @override
   Widget build(BuildContext context) {
     final last = chat.lastMessage;
     final hasUnread = chat.unreadCount > 0;
+    final preview = last == null
+        ? ''
+        : chat.isGroup && !last.isMe && last.kind == MessageKind.text
+        ? '${last.senderName ?? last.senderId}: ${last.text}'
+        : last.text;
 
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         child: Row(
@@ -43,7 +55,7 @@ class ChatTile extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        formatChatTime(last.time),
+                        formatChatTime(chat.time),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: hasUnread
@@ -59,13 +71,16 @@ class ChatTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      if (last.isMe && !chat.isTyping) ...[
+                      if (last != null &&
+                          last.isMe &&
+                          last.kind == MessageKind.text &&
+                          !chat.isTyping) ...[
                         StatusTicks(status: last.status),
                         const SizedBox(width: 4),
                       ],
                       Expanded(
                         child: Text(
-                          chat.isTyping ? 'typing…' : last.text,
+                          chat.isTyping ? 'typing…' : preview,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

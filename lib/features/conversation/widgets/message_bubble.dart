@@ -11,17 +11,69 @@ class MessageBubble extends StatelessWidget {
   final bool isFirstInGroup;
   final bool isLastInGroup;
 
+  /// In groups: the sender's name above their first message.
+  final bool showSender;
+
+  /// Tapping a message that failed to send.
+  final VoidCallback? onRetry;
+
   const MessageBubble({
     super.key,
     required this.message,
     this.fontSize = 15,
     this.isFirstInGroup = true,
     this.isLastInGroup = true,
+    this.showSender = false,
+    this.onRetry,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (message.kind == MessageKind.system) return _system(context);
+    final bubble = _bubble(context);
+    if (message.status != MessageStatus.failed) return bubble;
+    return GestureDetector(
+      onTap: onRetry,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          bubble,
+          Padding(
+            padding: const EdgeInsets.only(top: 2, right: 4),
+            child: Text(
+              'Not sent. Tap to try again.',
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _system(BuildContext context) => Center(
+    child: Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: context.surface.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        message.text,
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 12, color: context.subtext),
+      ),
+    ),
+  );
+
+  Widget _bubble(BuildContext context) {
     final isMe = message.isMe;
+    final muted =
+        message.kind == MessageKind.deleted ||
+        message.kind == MessageKind.locked;
     const r = Radius.circular(20);
     const small = Radius.circular(6);
 
@@ -71,34 +123,50 @@ class MessageBubble extends StatelessWidget {
             ),
           ],
         ),
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.end,
-          spacing: 8,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              message.text,
-              style: TextStyle(
-                color: textColor,
-                fontSize: fontSize,
-                height: 1.3,
+            if (showSender && !isMe && message.senderName != null)
+              Text(
+                message.senderName!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    formatClock(message.time),
-                    style: TextStyle(color: metaColor, fontSize: 11),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.end,
+              spacing: 8,
+              children: [
+                Text(
+                  message.text,
+                  style: TextStyle(
+                    color: muted ? metaColor : textColor,
+                    fontSize: fontSize,
+                    fontStyle: muted ? FontStyle.italic : FontStyle.normal,
+                    height: 1.3,
                   ),
-                  if (isMe) ...[
-                    const SizedBox(width: 3),
-                    StatusTicks(status: message.status, color: metaColor),
-                  ],
-                ],
-              ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        formatClock(message.time),
+                        style: TextStyle(color: metaColor, fontSize: 11),
+                      ),
+                      if (isMe) ...[
+                        const SizedBox(width: 3),
+                        StatusTicks(status: message.status, color: metaColor),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),

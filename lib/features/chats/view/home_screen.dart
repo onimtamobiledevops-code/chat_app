@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/notifications/push_notification_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
 import '../../settings/view/settings_screen.dart';
 import '../providers/chats_provider.dart';
@@ -27,11 +27,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    // Home only shows once signed in, so this is when to ask for permission.
-    // After the first frame: Home is built again after every unlock, and
-    // starting a provider mid-build can fail.
+    // Home is built again after every unlock: show what's new since. After
+    // the first frame, as providers can't change while widgets build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(fcmRegistrationIdProvider);
+      if (mounted) ref.read(chatsProvider.notifier).refresh();
     });
   }
 
@@ -46,11 +45,65 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.read(searchQueryProvider.notifier).set('');
   }
 
-  void _open(Chat chat) {
-    ref.read(chatsProvider.notifier).markAsRead(chat.id);
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => ChatScreen(chatId: chat.id)));
+  Future<void> _open(Chat chat) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatScreen(chatId: chat.id, peer: chat.user),
+      ),
+    );
+    if (mounted) ref.read(chatsProvider.notifier).refresh();
+  }
+
+  Future<void> _chatMenu(Chat chat) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                chat.isPinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+              ),
+              title: Text(chat.isPinned ? 'Unpin chat' : 'Pin chat'),
+              onTap: () => Navigator.of(context).pop('pin'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Hide chat'),
+              subtitle: const Text('It comes back when a new message arrives'),
+              onTap: () => Navigator.of(context).pop('hide'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    final chats = ref.read(chatsProvider.notifier);
+    try {
+      if (action == 'pin') {
+        await chats.setPinned(chat.id, !chat.isPinned);
+      } else {
+        await chats.hide(chat.id);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  void _newChat() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ContactsScreen(asPage: true),
+      ),
+    );
   }
 
   @override
@@ -62,6 +115,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return Scaffold(
       body: _tab == 3
           ? const SettingsScreen()
+          : _tab == 2
+          ? const ContactsScreen()
           : SafeArea(
               bottom: false,
               child: CustomScrollView(
@@ -113,6 +168,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 child: ChatTile(
                                   chat: list[i],
                                   onTap: () => _open(list[i]),
+                                  onLongPress: () => _chatMenu(list[i]),
                                 ),
                               ),
                             ),
@@ -159,10 +215,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ],
               ),
             ),
-      floatingActionButton: _tab == 3
+      floatingActionButton: _tab >= 2
           ? null
           : FloatingActionButton(
-              onPressed: () {},
+              tooltip: 'New chat',
+              onPressed: _newChat,
               backgroundColor: Theme.of(context).colorScheme.primary,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(

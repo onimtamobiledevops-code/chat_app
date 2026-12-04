@@ -74,6 +74,7 @@ class SessionStorage {
     final marker = File('${(await _supportDir()).path}/$_installMarker');
     if (await marker.exists()) return;
     await clearSession();
+    await forgetLinkKey();
     await marker.create(recursive: true);
   }
 
@@ -103,15 +104,15 @@ class SessionStorage {
   Future<void> saveAccount(Account account) =>
       _storage.write(key: _accountKey, value: jsonEncode(account.toJson()));
 
-  /// Removes the session and the link key, but keeps [deviceId]. Logging
-  /// out also unlinks the device on the server.
+  /// Removes the session, but keeps [deviceId] and the link key: after an
+  /// expired session the device signs in again as the same device. Logging
+  /// out also calls [forgetLinkKey], as the server unlinks the device.
   Future<void> clearSession() async {
     for (final key in [
       _tokenKey,
       _expiresAtKey,
       _signalDeviceIdKey,
       _accountKey,
-      _linkKeyKey,
       ..._legacyPinKeys,
     ]) {
       await _storage.delete(key: key);
@@ -129,6 +130,8 @@ class SessionStorage {
 
   Future<void> saveLinkPrivateKey(List<int> privateKey) =>
       _storage.write(key: _linkKeyKey, value: base64Encode(privateKey));
+
+  Future<void> forgetLinkKey() => _storage.delete(key: _linkKeyKey);
 
   /// A sign-up selfie waiting to be uploaded. The API only accepts profile
   /// photos from approved accounts.

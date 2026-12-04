@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
-import '../../chats/view/home_screen.dart';
+import '../../../data/repositories/profile_repository.dart';
+import '../../encryption/view/e2ee_gate.dart';
+import '../../encryption/view/recovery_code_entry_screen.dart';
+import '../../push/push_handler.dart';
 import '../providers/auth_provider.dart';
 import 'account_status_screen.dart';
 import 'create_pin_screen.dart';
@@ -18,13 +21,15 @@ import 'start_over_screen.dart';
 /// 1. no session: [LoginScreen] (mobile number + SMS code, or sign-up)
 /// 2. account not approved: [AccountStatusScreen]
 /// 3. another phone is the primary: [LinkDeviceScreen], unless the user
-///    chose to start over
+///    chose to restore with the recovery code or start over
 /// 4. too many wrong PINs: [PinBlockedScreen]
 /// 5. the App PIN steps: [OneTimePinScreen], [CreatePinScreen], then
 ///    [PinLoginScreen] on every app open
-/// 6. unlocked: [HomeScreen] ([StartOverScreen] for a pending device)
+/// 6. unlocked: [E2eeGate] (encryption keys and history, then the chats);
+///    for a pending device, [RecoveryCodeEntryScreen] or [StartOverScreen]
 ///
-/// Also locks the app whenever it goes to the background.
+/// Also locks the app (and shows the user offline) whenever it goes to the
+/// background, and keeps the push token registered while signed in.
 class AuthGate extends ConsumerStatefulWidget {
   const AuthGate({super.key});
 
@@ -43,9 +48,17 @@ class _AuthGateState extends ConsumerState<AuthGate> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(
-      onHide: () => ref.read(authProvider.notifier).lock(),
-    );
+    _lifecycle = AppLifecycleListener(onHide: _onHide);
+  }
+
+  void _onHide() {
+    if (ref.read(authProvider).value?.canUseApp ?? false) {
+      ref
+          .read(profileRepositoryProvider)
+          .setOnline(false)
+          .catchError((Object e) => debugPrint('Presence update failed: $e'));
+    }
+    ref.read(authProvider.notifier).lock();
   }
 
   @override
@@ -67,20 +80,21 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       }
     });
 
+    ref.watch(pushHandlerProvider);
     final auth = ref.watch(authProvider);
-    final startingOver = ref.watch(startOverProvider);
+    final choice = ref.watch(pendingChoiceProvider);
 
     return auth.when(
       data: (account) => AnimatedSwitcher(
         duration: const Duration(milliseconds: 300),
-        child: _screenFor(account, startingOver: startingOver),
+        child: _screenFor(account, choice: choice),
       ),
       loading: () => _loading,
       error: (_, _) => const LoginScreen(),
     );
   }
 
-  static Widget _screenFor(Account? account, {required bool startingOver}) {
+  static Widget _screenFor(Account? account, {required PendingChoice choice}) {
     if (account == null) return const LoginScreen(key: ValueKey('login'));
     if (!account.isApproved) {
       return const AccountStatusScreen(key: ValueKey('status'));
@@ -88,7 +102,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
 
     final device = account.device;
     final pending = device.role == DeviceRole.pending;
-    if (pending && !startingOver) {
+    if (pending && choice == PendingChoice.link) {
       return const LinkDeviceScreen(key: ValueKey('link'));
     }
     if (device.isBlocked) {
@@ -100,10 +114,17 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       ),
       PinStatus.createPin => const CreatePinScreen(key: ValueKey('pin-new')),
       PinStatus.locked => const PinLoginScreen(key: ValueKey('pin')),
-      PinStatus.unlocked || PinStatus.notRequired =>
-        pending
-            ? const StartOverScreen(key: ValueKey('start-over'))
-            : const HomeScreen(key: ValueKey('home')),
+      PinStatus.unlocked || PinStatus.notRequired => switch ((
+        pending,
+        choice,
+      )) {
+        (false, _) => const E2eeGate(key: ValueKey('e2ee')),
+        (true, PendingChoice.restore) => const RecoveryCodeEntryScreen(
+          key: ValueKey('restore'),
+          mode: RecoveryMode.restore,
+        ),
+        (true, _) => const StartOverScreen(key: ValueKey('start-over')),
+      },
     };
   }
 }

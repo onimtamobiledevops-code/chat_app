@@ -370,6 +370,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
         '/auth/pin/one-time',
         body: {'pin': pin, 'deviceId': await _storage.deviceId()},
       );
+
       return PinStatus.parse(body['pinStatus']) ?? PinStatus.createPin;
     } on ApiException catch (e) {
       throw AuthException(switch (e.code) {
@@ -421,11 +422,13 @@ class ChatWBeeAuthRepository implements AuthRepository {
         'platform': _platform,
       },
     );
+    print('Unlock response: $body');
     return _unlocked(body);
   }
 
   @override
   Future<void> lock() async {
+    print('Locking device...');
     try {
       await _api.post('/auth/lock');
     } on ApiException catch (e) {
