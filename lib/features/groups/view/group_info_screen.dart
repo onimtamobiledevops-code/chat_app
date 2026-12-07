@@ -46,30 +46,10 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
   }
 
   Future<void> _rename(GroupInfo group) async {
-    final controller = TextEditingController(text: group.name);
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Group name'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: GroupsRepository.maxNameLength,
-          textCapitalization: TextCapitalization.sentences,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+      builder: (_) => _RenameDialog(name: group.name),
     );
-    controller.dispose();
     if (name == null || name.isEmpty || name == group.name) return;
     await _run(() => _actions.rename(group.id, name));
   }
@@ -430,4 +410,47 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
       ),
     );
   }
+}
+
+/// Pops with the new name, or `null` on Cancel. It owns its text box's
+/// controller: the dialog is still on screen while it animates away, so
+/// the controller must outlive the `showDialog` call.
+class _RenameDialog extends StatefulWidget {
+  final String name;
+
+  const _RenameDialog({required this.name});
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final _controller = TextEditingController(text: widget.name);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _save() => Navigator.of(context).pop(_controller.text.trim());
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Group name'),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      maxLength: GroupsRepository.maxNameLength,
+      textCapitalization: TextCapitalization.sentences,
+      onSubmitted: (_) => _save(),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      TextButton(onPressed: _save, child: const Text('Save')),
+    ],
+  );
 }

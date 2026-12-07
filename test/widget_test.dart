@@ -345,12 +345,18 @@ class _FakeGroups extends GroupsRepository {
     ]);
   }
 
+  String? renamedTo;
+
   @override
   Future<void> updateSettings(
     String groupId, {
     String? name,
     bool? adminOnlyMessaging,
   }) async {
+    if (name != null) {
+      renamedTo = name;
+      return;
+    }
     calls.add('adminOnly $adminOnlyMessaging');
     group = _with(group.members, adminOnly: adminOnlyMessaging);
   }
@@ -1341,6 +1347,39 @@ void main() {
     expect(groups.calls.last, 'leave');
     expect(find.text('Messages'), findsOneWidget); // back home
     expect(find.text('Team Ballys'), findsNothing);
+  });
+
+  testWidgets('renaming a group can be cancelled', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    final groups = _FakeGroups(chats);
+    await _pumpApp(tester, chats: chats, groups: groups);
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Team Ballys').last); // the header
+    await tester.pumpAndSettle();
+
+    // Cancel while the keyboard is up: the dialog closes cleanly.
+    await tester.tap(find.byTooltip('Rename'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Team B');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    await tester.pump();
+    await tester.tap(find.text('Cancel'));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Group name'), findsNothing);
+    expect(groups.renamedTo, isNull);
+
+    // Save renames it.
+    await tester.tap(find.byTooltip('Rename'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Team B');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(groups.renamedTo, 'Team B');
   });
 
   testWidgets('search empty state can clear the query', (tester) async {
