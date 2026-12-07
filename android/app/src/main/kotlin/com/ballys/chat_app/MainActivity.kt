@@ -1,5 +1,97 @@
 package com.ballys.chat_app
 
+import android.os.Build
+import android.telecom.CallAudioState
+import android.util.Log
+import com.hiennv.flutter_callkit_incoming.CallkitConnection
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chatwbee/call_audio")
+            .setMethodCallHandler { call, result ->
+                val callId = call.argument<String>("callId")
+                when {
+                    callId == null -> result.error("callId", "No call id", null)
+                    call.method == "audioRoutes" -> result.success(CallAudioRoute.routes(callId))
+                    call.method == "setAudioRoute" -> result.success(
+                        CallAudioRoute.set(callId, call.argument<String>("route") ?: ""),
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}
+
+/**
+ * flutter_callkit_incoming hosts each call in Telecom as a self-managed
+ * connection. Telecom then owns the audio route and undoes changes made
+ * straight on the AudioManager (which is what LiveKit does), so routes are
+ * read from, and asked of, the call's connection instead.
+ *
+ * Route names match AudioRoute in lib/data/models/call_models.dart.
+ */
+@Suppress("DEPRECATION") // callAudioState/setAudioRoute: still how a Connection routes audio.
+object CallAudioRoute {
+    private const val TAG = "CallAudioRoute"
+
+    /**
+     * Where the call can play and where it does, with the Bluetooth
+     * headset's name. `null` when Telecom isn't hosting [callId].
+     */
+    fun routes(callId: String): Map<String, Any?>? {
+        val state = CallkitConnection.find(callId)?.callAudioState ?: return null
+        val mask = state.supportedRouteMask
+        val available = buildList {
+            if (mask and CallAudioState.ROUTE_BLUETOOTH != 0) add("bluetooth")
+            if (mask and CallAudioState.ROUTE_WIRED_HEADSET != 0) add("wired")
+            if (mask and CallAudioState.ROUTE_EARPIECE != 0) add("earpiece")
+            if (mask and CallAudioState.ROUTE_SPEAKER != 0) add("speaker")
+        }
+        val current = when (state.route) {
+            CallAudioState.ROUTE_BLUETOOTH -> "bluetooth"
+            CallAudioState.ROUTE_WIRED_HEADSET -> "wired"
+            CallAudioState.ROUTE_EARPIECE -> "earpiece"
+            CallAudioState.ROUTE_SPEAKER -> "speaker"
+            else -> null
+        }
+        return mapOf(
+            "available" to available,
+            "current" to current,
+            "bluetoothName" to bluetoothName(state),
+        )
+    }
+
+    /** `false` when Telecom isn't hosting [callId]: LiveKit's routing is enough then. */
+    fun set(callId: String, route: String): Boolean {
+        val connection = CallkitConnection.find(callId) ?: return false
+        val telecomRoute = when (route) {
+            "speaker" -> CallAudioState.ROUTE_SPEAKER
+            "bluetooth" -> CallAudioState.ROUTE_BLUETOOTH
+            else -> CallAudioState.ROUTE_WIRED_OR_EARPIECE
+        }
+        return try {
+            connection.setAudioRoute(telecomRoute)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "setAudioRoute($route) failed: ${e.message}")
+            false
+        }
+    }
+
+    /** Needs "Nearby devices" (BLUETOOTH_CONNECT) on Android 12+; else `null`. */
+    private fun bluetoothName(state: CallAudioState): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val device = state.activeBluetoothDevice
+            ?: state.supportedBluetoothDevices.firstOrNull()
+            ?: return null
+        return try {
+            device.name
+        } catch (e: SecurityException) {
+            null
+        }
+    }
+}

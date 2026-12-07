@@ -66,6 +66,10 @@ class CallState {
   final bool cameraOn;
   final bool speakerOn;
 
+  /// Android: where the call's audio can play and where it does, as
+  /// Telecom sees it. `null` on iOS.
+  final AudioRoutes? audioRoutes;
+
   /// How many other people are on the call.
   final int others;
 
@@ -91,6 +95,7 @@ class CallState {
     this.micOn = true,
     this.cameraOn = false,
     this.speakerOn = false,
+    this.audioRoutes,
     this.others = 0,
     this.waitingForPin = false,
     this.endReason,
@@ -129,6 +134,7 @@ class CallState {
     bool? micOn,
     bool? cameraOn,
     bool? speakerOn,
+    AudioRoutes? audioRoutes,
     int? others,
     bool? waitingForPin,
     String? endReason,
@@ -147,6 +153,7 @@ class CallState {
     micOn: micOn ?? this.micOn,
     cameraOn: cameraOn ?? this.cameraOn,
     speakerOn: speakerOn ?? this.speakerOn,
+    audioRoutes: audioRoutes ?? this.audioRoutes,
     others: others ?? this.others,
     waitingForPin: waitingForPin ?? this.waitingForPin,
     endReason: endReason ?? this.endReason,
@@ -179,6 +186,15 @@ class CallController extends Notifier<CallState?> {
   Timer? _noAnswer;
   Timer? _clear;
 
+  /// Android: checks where the audio goes, e.g. after a headset connects.
+  Timer? _routesCheck;
+
+  /// The route chosen for this call, put back when it connects.
+  AudioRoute? _wantedRoute;
+
+  /// How often [CallState.audioRoutes] is checked during a call.
+  static const routesEvery = Duration(seconds: 2);
+
   /// Done when the call is: until then the app doesn't lock in the
   /// background, so the call goes on.
   Completer<void>? _keepUnlocked;
@@ -202,6 +218,7 @@ class CallController extends Notifier<CallState?> {
       actions.cancel();
       _noAnswer?.cancel();
       _clear?.cancel();
+      _routesCheck?.cancel();
       _mediaEvents?.cancel();
       _media?.disconnect();
       ringback.stop();
@@ -224,6 +241,8 @@ class CallController extends Notifier<CallState?> {
   int _begin() {
     _clear?.cancel();
     _noAnswer?.cancel();
+    _routesCheck?.cancel();
+    _wantedRoute = null;
     _others.clear();
     return ++_session;
   }
@@ -420,9 +439,8 @@ class CallController extends Notifier<CallState?> {
       camera: call?.cameraOn ?? false,
     );
     if (!_isCurrent(session)) return;
-    await media
-        .setSpeaker(state?.speakerOn ?? false)
-        .catchError((Object e) => debugPrint('Speaker: $e'));
+    await _startRoute(session, media, join.callId)
+        .catchError((Object e) => debugPrint('Call audio: $e'));
     final micOn = state?.micOn ?? true;
     if (!micOn) await media.setMicrophone(false);
   }
@@ -464,7 +482,18 @@ class CallController extends Notifier<CallState?> {
       remoteRinging: false,
     );
     final callId = call.callId;
-    if (callId != null) unawaited(_alerts.connected(callId));
+    if (callId != null) {
+      // Telecom can move the audio when the call becomes active (Android).
+      unawaited(
+        _alerts.connected(callId).then((_) async {
+          final route = _wantedRoute;
+          // Only where the phone routes the call itself (Android).
+          if (route == null || state?.audioRoutes == null) return;
+          await _alerts.setAudioRoute(callId, route);
+          await _checkRoutes(session);
+        }),
+      );
+    }
   }
 
   /// Declines the call ringing here.
@@ -582,6 +611,7 @@ class CallController extends Notifier<CallState?> {
     final call = state;
     if (call == null || !_isCurrent(session)) return;
     _noAnswer?.cancel();
+    _routesCheck?.cancel();
     unawaited(_ringback.stop());
     _mediaEvents?.cancel();
     _mediaEvents = null;
@@ -632,10 +662,77 @@ class CallController extends Notifier<CallState?> {
     (media) => media.setMicrophone(on),
   );
 
-  Future<void> setSpeaker(bool on) => _toggle(
-    (call) => call.copyWith(speakerOn: on),
-    (media) => media.setSpeaker(on),
+  /// The speaker button without a Bluetooth headset: the loudspeaker, or
+  /// back to the earpiece (or a wired headset).
+  Future<void> setSpeaker(bool on) => setAudioRoute(
+    on
+        ? AudioRoute.speaker
+        : state?.audioRoutes?.offSpeaker ?? AudioRoute.earpiece,
   );
+
+  /// Plays the call on [route], picked from the list WhatsApp shows when
+  /// a Bluetooth headset is there.
+  Future<void> setAudioRoute(AudioRoute route) {
+    final session = _session;
+    return _toggle(
+      (call) => call.copyWith(
+        speakerOn: route == AudioRoute.speaker,
+        audioRoutes: call.audioRoutes?.withCurrent(route),
+      ),
+      (media) async {
+        await _route(media, state?.callId, route, picked: true);
+        await _checkRoutes(session);
+      },
+    );
+  }
+
+  /// Where a call starts: a Bluetooth or wired headset if there is one,
+  /// else the speaker for video and the earpiece for voice.
+  Future<void> _startRoute(int session, CallMedia media, String callId) async {
+    final routes = await _alerts.audioRoutes(callId);
+    if (!_isCurrent(session)) return;
+    final speaker = state?.speakerOn ?? false;
+    final route = routes == null
+        ? (speaker ? AudioRoute.speaker : AudioRoute.earpiece)
+        : routes.hasBluetooth || routes.available.contains(AudioRoute.wired)
+        ? routes.offSpeaker
+        : (speaker ? AudioRoute.speaker : routes.offSpeaker);
+    await _route(media, routes == null ? null : callId, route);
+    if (routes == null || !_isCurrent(session)) return;
+    _routesCheck?.cancel();
+    _routesCheck = Timer.periodic(routesEvery, (_) => _checkRoutes(session));
+    await _checkRoutes(session);
+  }
+
+  /// Plays the call's audio on [route]. LiveKit plays it; on Android
+  /// Telecom hosts the call and puts back routes set around it, so it's
+  /// told last. [picked] by the user: the speaker even over a headset.
+  Future<void> _route(
+    CallMedia media,
+    String? callId,
+    AudioRoute route, {
+    bool picked = false,
+  }) async {
+    _wantedRoute = route;
+    final speaker = route == AudioRoute.speaker;
+    await media.setSpeaker(speaker, force: picked && speaker);
+    if (callId != null) await _alerts.setAudioRoute(callId, route);
+  }
+
+  /// Where the audio goes now, e.g. a headset was plugged in.
+  Future<void> _checkRoutes(int session) async {
+    final callId = state?.callId;
+    if (callId == null || !_isCurrent(session)) return;
+    final routes = await _alerts.audioRoutes(callId);
+    final call = state;
+    if (routes == null || call == null || !_isCurrent(session)) return;
+    if (routes == call.audioRoutes) return;
+    final current = routes.current;
+    state = call.copyWith(
+      audioRoutes: routes,
+      speakerOn: current == null ? null : current == AudioRoute.speaker,
+    );
+  }
 
   Future<void> setCamera(bool on) => _toggle(
     (call) => call.copyWith(cameraOn: on),

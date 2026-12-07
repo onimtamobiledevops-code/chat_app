@@ -294,3 +294,71 @@ class CallHistoryPage {
 
   const CallHistoryPage(this.calls, {this.nextCursor});
 }
+
+/// Where a call's audio plays.
+enum AudioRoute {
+  earpiece,
+  wired,
+  speaker,
+  bluetooth;
+
+  static AudioRoute? parse(Object? name) {
+    for (final route in values) {
+      if (route.name == name) return route;
+    }
+    return null;
+  }
+}
+
+/// Where a call's audio can play, and where it does now.
+class AudioRoutes {
+  final List<AudioRoute> available;
+  final AudioRoute? current;
+
+  /// The Bluetooth headset's name, if the phone lets the app see it.
+  final String? bluetoothName;
+
+  const AudioRoutes({
+    required this.available,
+    this.current,
+    this.bluetoothName,
+  });
+
+  factory AudioRoutes.fromMap(Map<Object?, Object?> map) => AudioRoutes(
+    available: [
+      for (final name in map['available'] as List? ?? const [])
+        ?AudioRoute.parse(name),
+    ],
+    current: AudioRoute.parse(map['current']),
+    bluetoothName: map['bluetoothName'] as String?,
+  );
+
+  /// A Bluetooth headset is there: the output is picked from a list, as on
+  /// WhatsApp, rather than the speaker turned on and off.
+  bool get hasBluetooth => available.contains(AudioRoute.bluetooth);
+
+  /// Where the audio goes off the speaker: a headset, else the earpiece.
+  AudioRoute get offSpeaker => hasBluetooth
+      ? AudioRoute.bluetooth
+      : available.contains(AudioRoute.wired)
+      ? AudioRoute.wired
+      : AudioRoute.earpiece;
+
+  AudioRoutes withCurrent(AudioRoute route) => AudioRoutes(
+    available: available,
+    current: route,
+    bluetoothName: bluetoothName,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is AudioRoutes &&
+      other.current == current &&
+      other.bluetoothName == bluetoothName &&
+      other.available.length == available.length &&
+      other.available.indexed.every((e) => available[e.$1] == e.$2);
+
+  @override
+  int get hashCode =>
+      Object.hash(current, bluetoothName, Object.hashAll(available));
+}

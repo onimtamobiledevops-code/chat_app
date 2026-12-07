@@ -7,6 +7,7 @@ import 'package:livekit_client/livekit_client.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../data/models/call_models.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../groups/view/member_picker_screen.dart';
@@ -517,16 +518,34 @@ class _Controls extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              _RoundButton(
-                icon: call.speakerOn
-                    ? Icons.volume_up_rounded
-                    : Icons.volume_down_rounded,
-                label: 'Speaker',
-                selected: call.speakerOn,
-                onPressed: ended
-                    ? null
-                    : () => controller.setSpeaker(!call.speakerOn),
-              ),
+              if (call.audioRoutes case final routes? when routes.hasBluetooth)
+                // A headset is there: pick where the audio goes.
+                _RoundButton(
+                  key: const ValueKey('audio-output'),
+                  icon: _routeIcon(routes.current),
+                  label: 'Audio',
+                  selected: routes.current == AudioRoute.speaker,
+                  onPressed: ended
+                      ? null
+                      : () async {
+                          final route = await _pickAudioOutput(
+                            context,
+                            routes,
+                          );
+                          if (route != null) controller.setAudioRoute(route);
+                        },
+                )
+              else
+                _RoundButton(
+                  icon: call.speakerOn
+                      ? Icons.volume_up_rounded
+                      : Icons.volume_down_rounded,
+                  label: 'Speaker',
+                  selected: call.speakerOn,
+                  onPressed: ended
+                      ? null
+                      : () => controller.setSpeaker(!call.speakerOn),
+                ),
               _RoundButton(
                 icon: call.cameraOn
                     ? Icons.videocam_rounded
@@ -567,6 +586,66 @@ class _Controls extends StatelessWidget {
   }
 }
 
+IconData _routeIcon(AudioRoute? route) => switch (route) {
+  AudioRoute.bluetooth => Icons.bluetooth_audio_rounded,
+  AudioRoute.speaker => Icons.volume_up_rounded,
+  AudioRoute.wired => Icons.headset_rounded,
+  AudioRoute.earpiece || null => Icons.phone_in_talk_rounded,
+};
+
+/// WhatsApp's audio output list: the headset, the speaker or the phone.
+Future<AudioRoute?> _pickAudioOutput(
+  BuildContext context,
+  AudioRoutes routes,
+) => showModalBottomSheet<AudioRoute>(
+  context: context,
+  backgroundColor: const Color(0xFF16261D),
+  showDragHandle: true,
+  builder: (context) => SafeArea(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Text(
+            'Audio output',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        for (final route in [
+          AudioRoute.bluetooth,
+          AudioRoute.speaker,
+          AudioRoute.wired,
+          AudioRoute.earpiece,
+        ])
+          if (routes.available.contains(route))
+            ListTile(
+              key: ValueKey('route-${route.name}'),
+              leading: Icon(_routeIcon(route), color: Colors.white),
+              title: Text(
+                switch (route) {
+                  AudioRoute.bluetooth => routes.bluetoothName ?? 'Bluetooth',
+                  AudioRoute.speaker => 'Speaker',
+                  AudioRoute.wired => 'Wired headset',
+                  AudioRoute.earpiece => 'Phone',
+                },
+                style: const TextStyle(color: Colors.white),
+              ),
+              trailing: routes.current == route
+                  ? const Icon(Icons.check_rounded, color: AppColors.accent)
+                  : null,
+              onTap: () => Navigator.of(context).pop(route),
+            ),
+      ],
+    ),
+  ),
+);
+
 class _RoundButton extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -576,6 +655,7 @@ class _RoundButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   const _RoundButton({
+    super.key,
     required this.icon,
     required this.label,
     this.color,

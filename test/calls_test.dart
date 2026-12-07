@@ -131,6 +131,13 @@ void main() {
     expect(phone.ringback.playing, isFalse);
     expect(phone.alerts.log.last, 'connected call-1');
 
+    // Picked, the speaker wins even over a headset.
+    await calls.setSpeaker(true);
+    expect(room.log.last, 'speaker true forced');
+    expect(phone.call!.speakerOn, isTrue);
+    await calls.setSpeaker(false);
+    expect(room.log.last, 'speaker false');
+
     // Answered calls aren't given up on.
     await tester.pump(const Duration(seconds: 65));
     expect(phone.call!.phase, CallPhase.connected);
@@ -146,6 +153,65 @@ void main() {
     expect(phone.call!.status, 'Call ended');
     await tester.pump(CallController.showEndedFor);
     expect(phone.call, isNull);
+  });
+
+  testWidgets('Android: Telecom routes the call, and a Bluetooth headset '
+      'gives a choice of outputs', (tester) async {
+    final phone = _Phone();
+    phone.alerts.routes = const AudioRoutes(
+      available: [AudioRoute.earpiece, AudioRoute.speaker],
+      current: AudioRoute.earpiece,
+    );
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.video,
+    );
+    // Video starts on the speaker, in LiveKit and in Telecom.
+    final room = phone.media.single;
+    expect(room.log, ['speaker true']);
+    expect(phone.alerts.log.last, 'route call-1 speaker');
+    expect(phone.call!.audioRoutes!.current, AudioRoute.speaker);
+
+    // Telecom can move the audio when the call is answered: put it back.
+    room.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    expect(phone.alerts.log.sublist(phone.alerts.log.length - 2), [
+      'connected call-1',
+      'route call-1 speaker',
+    ]);
+
+    // A headset connects and Telecom moves the call to it.
+    phone.alerts.routes = const AudioRoutes(
+      available: [
+        AudioRoute.bluetooth,
+        AudioRoute.earpiece,
+        AudioRoute.speaker,
+      ],
+      current: AudioRoute.bluetooth,
+      bluetoothName: 'Galaxy Buds',
+    );
+    await tester.pump(CallController.routesEvery);
+    expect(phone.call!.audioRoutes!.hasBluetooth, isTrue);
+    expect(phone.call!.speakerOn, isFalse);
+
+    await calls.setAudioRoute(AudioRoute.speaker);
+    expect(room.log.last, 'speaker true forced');
+    expect(phone.alerts.log.last, 'route call-1 speaker');
+    expect(phone.call!.audioRoutes!.current, AudioRoute.speaker);
+
+    // Off the speaker: back to the headset, not the earpiece.
+    await calls.setSpeaker(false);
+    expect(phone.alerts.log.last, 'route call-1 bluetooth');
+
+    await calls.setAudioRoute(AudioRoute.earpiece);
+    expect(phone.alerts.log.last, 'route call-1 earpiece');
+    expect(phone.call!.audioRoutes!.current, AudioRoute.earpiece);
+
+    await calls.hangUp();
+    await tester.pump(CallController.showEndedFor);
   });
 
   testWidgets('nobody answers: the call stops after a minute', (tester) async {

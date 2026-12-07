@@ -409,6 +409,7 @@ Future<FakeAuthRepository> _pumpApp(
   GroupsRepository? groups,
   FakeCallsRepository? calls,
   List<FakeCallMedia>? rooms,
+  FakeCallAlerts? alerts,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -428,7 +429,7 @@ Future<FakeAuthRepository> _pumpApp(
         if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
         pushHandlerProvider.overrideWith((ref) {}),
-        callAlertsProvider.overrideWithValue(FakeCallAlerts()),
+        callAlertsProvider.overrideWithValue(alerts ?? FakeCallAlerts()),
         ringbackProvider.overrideWithValue(FakeRingback()),
         if (calls != null) callsRepositoryProvider.overrideWithValue(calls),
         callMediaFactoryProvider.overrideWithValue(() {
@@ -1960,6 +1961,54 @@ void main() {
     expect(find.byType(CallScreen), findsNothing);
     expect(find.byKey(const ValueKey('call-bar')), findsNothing);
     expect(find.text('Kasun Silva'), findsWidgets); // back in the chat
+  });
+
+  testWidgets('with a Bluetooth headset, a call picks where the audio goes', (
+    tester,
+  ) async {
+    final alerts = FakeCallAlerts()
+      ..routes = const AudioRoutes(
+        available: [
+          AudioRoute.bluetooth,
+          AudioRoute.earpiece,
+          AudioRoute.speaker,
+        ],
+        current: AudioRoute.bluetooth,
+        bluetoothName: 'Galaxy Buds',
+      );
+    await _pumpApp(tester, calls: FakeCallsRepository(), alerts: alerts);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Voice call'));
+    await tester.pumpAndSettle();
+
+    // Not a speaker switch, but WhatsApp's list of outputs.
+    expect(find.text('Speaker'), findsNothing);
+    expect(find.byIcon(Icons.bluetooth_audio_rounded), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('audio-output')));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio output'), findsOneWidget);
+    expect(find.text('Galaxy Buds'), findsOneWidget);
+    expect(find.text('Phone'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('route-bluetooth')),
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Speaker'));
+    await tester.pumpAndSettle();
+    expect(alerts.log.last, 'route call-1 speaker');
+    expect(find.text('Audio output'), findsNothing);
+    expect(find.byIcon(Icons.volume_up_rounded), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('the Calls tab lists recent calls and calls back', (

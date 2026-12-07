@@ -41,6 +41,19 @@ class FakeCallAlerts implements CallAlerts {
   @override
   Future<void> connected(String callId) async => log.add('connected $callId');
 
+  /// Where Telecom can play the call (Android); `null`: it doesn't route
+  /// calls, as on iOS.
+  AudioRoutes? routes;
+
+  @override
+  Future<AudioRoutes?> audioRoutes(String callId) async => routes;
+
+  @override
+  Future<void> setAudioRoute(String callId, AudioRoute route) async {
+    log.add('route $callId ${route.name}');
+    routes = routes?.withCurrent(route);
+  }
+
   @override
   Future<void> end(String callId, {bool missed = false}) async =>
       log.add('${missed ? 'missed' : 'end'} $callId');
@@ -90,7 +103,8 @@ class FakeCallMedia implements CallMedia {
   Future<void> switchCamera() async => log.add('switch camera');
 
   @override
-  Future<void> setSpeaker(bool on) async => log.add('speaker $on');
+  Future<void> setSpeaker(bool on, {bool force = false}) async =>
+      log.add('speaker $on${force ? ' forced' : ''}');
 
   @override
   Future<void> disconnect() async => left = true;

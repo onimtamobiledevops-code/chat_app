@@ -55,8 +55,8 @@ abstract class CallMedia {
   /// Front to back camera, or back to front.
   Future<void> switchCamera();
 
-  /// Loudspeaker, or the earpiece (a headset still wins).
-  Future<void> setSpeaker(bool on);
+  /// Loudspeaker, or the earpiece. A headset still wins unless [force].
+  Future<void> setSpeaker(bool on, {bool force = false});
 
   /// Leaves the room. Safe to call more than once.
   Future<void> disconnect();
@@ -152,8 +152,8 @@ class LiveKitCallMedia implements CallMedia {
   }
 
   @override
-  Future<void> setSpeaker(bool on) =>
-      AudioManager.instance.setSpeakerOutputPreferred(on);
+  Future<void> setSpeaker(bool on, {bool force = false}) =>
+      AudioManager.instance.setSpeakerOutputPreferred(on, force: force);
 
   @override
   Future<void> disconnect() async {

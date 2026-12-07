@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -78,6 +79,15 @@ abstract class CallAlerts {
   });
 
   Future<void> connected(String callId);
+
+  /// Android: where Telecom, which hosts the call, can play its audio and
+  /// where it does. `null` when the phone doesn't route the call itself
+  /// (iOS, where the audio session follows LiveKit).
+  Future<AudioRoutes?> audioRoutes(String callId);
+
+  /// Android: asks Telecom to play the call's audio on [route]; it puts
+  /// back any route set around it. iOS: nothing.
+  Future<void> setAudioRoute(String callId, AudioRoute route);
 
   /// Removes the call from the system UI. [missed] leaves a missed call
   /// notification on Android.
@@ -171,6 +181,35 @@ class CallKitAlerts implements CallAlerts {
   @override
   Future<void> connected(String callId) =>
       _quietly(() => FlutterCallkitIncoming.setCallConnected(callId));
+
+  /// MainActivity.kt: routes the call's Telecom connection.
+  static const _audioRoute = MethodChannel('chatwbee/call_audio');
+
+  @override
+  Future<AudioRoutes?> audioRoutes(String callId) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final map = await _audioRoute.invokeMethod<Map<Object?, Object?>>(
+        'audioRoutes',
+        {'callId': callId},
+      );
+      return map == null ? null : AudioRoutes.fromMap(map);
+    } on Object catch (e) {
+      debugPrint('Call audio routes: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<void> setAudioRoute(String callId, AudioRoute route) async {
+    if (!Platform.isAndroid) return;
+    await _quietly(
+      () => _audioRoute.invokeMethod<bool>('setAudioRoute', {
+        'callId': callId,
+        'route': route.name,
+      }),
+    );
+  }
 
   @override
   Future<void> end(String callId, {bool missed = false}) => _quietly(() async {
