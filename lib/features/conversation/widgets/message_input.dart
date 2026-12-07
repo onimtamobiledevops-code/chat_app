@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:record/record.dart';
 
+import '../../../core/media/voice_recorder.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
@@ -59,7 +59,16 @@ class MessageInput extends ConsumerStatefulWidget {
   ConsumerState<MessageInput> createState() => _MessageInputState();
 }
 
-class _MessageInputState extends ConsumerState<MessageInput> {
+/// Recording a voice message, as on WhatsApp: holding the mic, or locked
+/// by sliding up so the finger can let go.
+enum _Recording { off, holding, locked }
+
+class _MessageInputState extends ConsumerState<MessageInput>
+    with SingleTickerProviderStateMixin {
+  /// How far to slide left to cancel, and up to lock.
+  static const _cancelAt = 120.0;
+  static const _lockAt = 90.0;
+
   final _controller = TextEditingController();
   FocusNode? _ownFocus;
   FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
@@ -72,18 +81,33 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   String? _mentionQuery;
   int _mentionStart = 0;
 
-  AudioRecorder? _recorder;
-  bool _recording = false;
+  VoiceRecorder? _recorder;
+  _Recording _recording = _Recording.off;
+  bool _paused = false;
+  bool _starting = false;
+  bool _fingerDown = false;
+
+  /// How far the finger has moved since pressing the mic.
+  Offset _drag = Offset.zero;
   Duration _recorded = Duration.zero;
   Timer? _ticker;
 
   /// How loud the recording is, every tenth of a second (0–1).
   final _levels = <double>[];
-  StreamSubscription<Amplitude>? _amplitude;
+  StreamSubscription<double>? _amplitude;
+
+  /// The red dot blinking while recording.
+  late final AnimationController _blink;
+
+  bool get _isRecording => _recording != _Recording.off;
 
   @override
   void initState() {
     super.initState();
+    _blink = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
     _controller.addListener(() {
       final has = _controller.text.trim().isNotEmpty;
       if (has != _hasText) {
@@ -165,8 +189,15 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   void dispose() {
     _ticker?.cancel();
     _amplitude?.cancel();
-    if (_recording) _recorder?.cancel();
-    _recorder?.dispose();
+    _blink.dispose();
+    final recorder = _recorder;
+    if (recorder != null) {
+      unawaited(
+        (_isRecording ? recorder.cancel() : Future<void>.value())
+            .whenComplete(recorder.dispose)
+            .catchError((Object e) => debugPrint('Recorder: $e')),
+      );
+    }
     _controller.dispose();
     _ownFocus?.dispose();
     super.dispose();
@@ -180,81 +211,139 @@ class _MessageInputState extends ConsumerState<MessageInput> {
     _controller.clear();
   }
 
+  void _tell(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// A tap on the mic, or too short a press: say how it works.
+  void _hint() => _tell('Hold to record, release to send.');
+
+  void _micDown(PointerDownEvent event) {
+    if (_isRecording || _starting) return;
+    _fingerDown = true;
+    _drag = Offset.zero;
+    _startRecording();
+  }
+
+  void _micMove(PointerMoveEvent event) {
+    if (_recording != _Recording.holding) return;
+    setState(() => _drag += event.delta);
+    if (-_drag.dx > _cancelAt && -_drag.dx > -_drag.dy) {
+      HapticFeedback.mediumImpact();
+      _stopRecording(send: false);
+    } else if (-_drag.dy > _lockAt && -_drag.dy > -_drag.dx) {
+      HapticFeedback.mediumImpact();
+      setState(() {
+        _recording = _Recording.locked;
+        _drag = Offset.zero;
+      });
+    }
+  }
+
+  void _micUp(PointerEvent event) {
+    _fingerDown = false;
+    if (_recording == _Recording.holding) {
+      _stopRecording(send: event is PointerUpEvent);
+    }
+  }
+
   Future<void> _startRecording() async {
-    final recorder = _recorder ??= AudioRecorder();
-    // The permission prompt can take the app to the background on Android.
-    final allowed = await ref
-        .read(authProvider.notifier)
-        .keepUnlockedWhile(recorder.hasPermission);
-    if (!mounted) return;
-    if (!allowed) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Allow microphone access to record voice messages.'),
-        ),
-      );
-      return;
-    }
-    final folder = await getTemporaryDirectory();
-    final path =
-        '${folder.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    _starting = true;
+    final recorder = _recorder ??= ref.read(voiceRecorderProvider)();
     try {
-      await recorder.start(
-        const RecordConfig(encoder: AudioEncoder.aacLc),
-        path: path,
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text("Couldn't start recording: $e")));
+      // The permission prompt can take the app to the background on Android.
+      final allowed = await ref
+          .read(authProvider.notifier)
+          .keepUnlockedWhile(recorder.hasPermission);
+      if (!mounted) return;
+      if (!allowed) {
+        _tell('Allow microphone access to record voice messages.');
+        return;
       }
+      // Let go already, e.g. while the permission prompt was up.
+      if (!_fingerDown) return _hint();
+      await recorder.start();
+    } catch (e) {
+      _tell("Couldn't start recording: $e");
       return;
+    } finally {
+      _starting = false;
     }
     if (!mounted) return;
+    if (!_fingerDown) {
+      await recorder.cancel();
+      return _hint();
+    }
+    HapticFeedback.lightImpact();
     setState(() {
-      _recording = true;
+      _recording = _Recording.holding;
+      _paused = false;
       _recorded = Duration.zero;
       _levels.clear();
     });
-    _amplitude = recorder
-        .onAmplitudeChanged(const Duration(milliseconds: 100))
-        .listen((a) {
-          if (!mounted || !_recording) return;
-          // dBFS: about -45 is a quiet room, 0 is as loud as it gets.
-          final level = ((a.current + 45) / 45).clamp(0.05, 1.0);
-          setState(() => _levels.add(level.isNaN ? 0.05 : level));
-        });
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _recorded += const Duration(seconds: 1));
+    _blink.repeat(reverse: true);
+    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (mounted && !_paused) {
+        setState(() => _recorded += const Duration(milliseconds: 100));
+      }
+    });
+    _amplitude = recorder.levels().listen((level) {
+      if (mounted && _isRecording && !_paused) {
+        setState(() => _levels.add(level));
+      }
     });
   }
 
+  Future<void> _togglePause() async {
+    final recorder = _recorder;
+    if (recorder == null || _recording != _Recording.locked) return;
+    try {
+      _paused ? await recorder.resume() : await recorder.pause();
+    } catch (e) {
+      return _tell("Couldn't ${_paused ? 'resume' : 'pause'}: $e");
+    }
+    if (!mounted) return;
+    setState(() => _paused = !_paused);
+    _paused ? _blink.stop() : _blink.repeat(reverse: true);
+  }
+
   Future<void> _stopRecording({required bool send}) async {
+    if (!_isRecording) return;
     _ticker?.cancel();
     _ticker = null;
-    await _amplitude?.cancel();
+    _blink
+      ..stop()
+      ..value = 0;
+    final amplitude = _amplitude;
     _amplitude = null;
-    final recorder = _recorder;
-    final seconds = _recorded.inSeconds;
+    final recorder = _recorder!;
+    final recorded = _recorded;
     final levels = List<double>.of(_levels);
-    setState(() => _recording = false);
-    if (recorder == null) return;
-    if (!send) {
-      await recorder.cancel();
-      return;
-    }
-    final path = await recorder.stop();
-    if (path == null) return;
-    if (seconds < 1) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Hold on a little longer to record.')),
-        );
+    setState(() {
+      _recording = _Recording.off;
+      _paused = false;
+      _drag = Offset.zero;
+    });
+    unawaited(amplitude?.cancel());
+    try {
+      if (!send || recorded < const Duration(seconds: 1)) {
+        await recorder.cancel();
+        if (send) _hint();
+        return;
       }
-      return;
+      final path = await recorder.stop();
+      if (path == null) return;
+      widget.onVoice?.call((
+        path: path,
+        seconds: (recorded.inMilliseconds / 1000).round(),
+        levels: levels,
+      ));
+    } catch (e) {
+      _tell("Couldn't record: $e");
     }
-    widget.onVoice?.call((path: path, seconds: seconds, levels: levels));
   }
 
   @override
@@ -262,7 +351,8 @@ class _MessageInputState extends ConsumerState<MessageInput> {
     final primary = Theme.of(context).colorScheme.primary;
     final editing = widget.editingText != null;
     final showMic = !_hasText && !editing && widget.onVoice != null;
-    final suggestions = _recording ? const <ChatMember>[] : _suggestions;
+    final holding = _recording == _Recording.holding;
+    final suggestions = _isRecording ? const <ChatMember>[] : _suggestions;
 
     return Container(
       color: context.surface,
@@ -274,105 +364,306 @@ class _MessageInputState extends ConsumerState<MessageInput> {
           children: [
             if (suggestions.isNotEmpty)
               _MentionList(members: suggestions, onPick: _mention),
-            if (widget.banner != null && !_recording) widget.banner!,
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (_recording) ...[
-                  IconButton(
-                    tooltip: 'Cancel',
-                    onPressed: () => _stopRecording(send: false),
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  Expanded(
-                    child: Container(
-                      height: 48,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).scaffoldBackgroundColor,
-                        borderRadius: BorderRadius.circular(24),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.fiber_manual_record,
-                            color: Colors.redAccent,
-                            size: 14,
+            if (widget.banner != null && !_isRecording) widget.banner!,
+            if (_recording == _Recording.locked)
+              _LockedRecording(
+                recorded: _recorded,
+                levels: _levels,
+                paused: _paused,
+                blink: _blink,
+                onDelete: () => _stopRecording(send: false),
+                onPause: _togglePause,
+                onSend: () => _stopRecording(send: true),
+              )
+            else
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (holding)
+                        Expanded(
+                          child: _HoldingBar(
+                            recorded: _recorded,
+                            slid: -_drag.dx.clamp(-_cancelAt, 0.0),
+                            cancelAt: _cancelAt,
+                            blink: _blink,
                           ),
-                          const SizedBox(width: 8),
-                          Text(formatDuration(_recorded)),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _levels.isEmpty
-                                ? Text(
-                                    'Recording…',
-                                    style: TextStyle(color: context.subtext),
-                                  )
-                                : _LiveBars(levels: _levels, color: primary),
+                        )
+                      else ...[
+                        if (widget.onAttach != null && !editing)
+                          IconButton(
+                            tooltip: 'Attach',
+                            onPressed: widget.onAttach,
+                            icon: const Icon(Icons.attach_file_rounded),
+                            color: context.subtext,
                           ),
-                        ],
+                        Expanded(
+                          child: TextField(
+                            controller: _controller,
+                            focusNode: _focus,
+                            minLines: 1,
+                            maxLines: 5,
+                            textCapitalization: TextCapitalization.sentences,
+                            onSubmitted: (_) => _send(),
+                            decoration: InputDecoration(
+                              hintText: editing
+                                  ? 'Edit message…'
+                                  : 'Type a message…',
+                              fillColor: Theme.of(
+                                context,
+                              ).scaffoldBackgroundColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      _actionButton(showMic: showMic, editing: editing),
+                    ],
+                  ),
+                  if (holding)
+                    Positioned(
+                      right: 2,
+                      bottom: 64,
+                      child: _LockHint(
+                        lifted: (-_drag.dy / _lockAt).clamp(0.0, 1.0),
+                        color: primary,
                       ),
                     ),
-                  ),
-                ] else ...[
-                  if (widget.onAttach != null && !editing)
-                    IconButton(
-                      tooltip: 'Attach',
-                      onPressed: widget.onAttach,
-                      icon: const Icon(Icons.add_circle_outline_rounded),
-                      color: primary,
-                    ),
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focus,
-                      minLines: 1,
-                      maxLines: 5,
-                      textCapitalization: TextCapitalization.sentences,
-                      onSubmitted: (_) => _send(),
-                      decoration: InputDecoration(
-                        hintText: editing ? 'Edit message…' : 'Type a message…',
-                        fillColor: Theme.of(context).scaffoldBackgroundColor,
-                      ),
-                    ),
-                  ),
                 ],
-                const SizedBox(width: 8),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  transitionBuilder: (child, anim) =>
-                      ScaleTransition(scale: anim, child: child),
-                  child: _RoundButton(
-                    key: ValueKey('$_recording$showMic$editing'),
-                    tooltip: _recording
-                        ? 'Send voice message'
-                        : showMic
-                        ? 'Record voice message'
-                        : editing
-                        ? 'Save'
-                        : 'Send',
-                    icon: _recording
-                        ? Icons.send_rounded
-                        : showMic
-                        ? Icons.mic_rounded
-                        : editing
-                        ? Icons.check_rounded
-                        : Icons.send_rounded,
-                    onTap: _recording
-                        ? () => _stopRecording(send: true)
-                        : showMic
-                        ? _startRecording
-                        : _hasText
-                        ? _send
-                        : null,
-                  ),
-                ),
-              ],
-            ),
+              ),
           ],
         ),
       ),
+    );
+  }
+
+  /// Send, save, or the mic to hold. The mic follows the finger while
+  /// recording, a little bigger, as on WhatsApp.
+  Widget _actionButton({required bool showMic, required bool editing}) {
+    final holding = _recording == _Recording.holding;
+    final mic = showMic || holding;
+    final follow = -_drag.dx > -_drag.dy
+        ? Offset(_drag.dx.clamp(-_cancelAt, 0.0), 0)
+        : Offset(0, _drag.dy.clamp(-_lockAt, 0.0));
+    final (icon, label, onTap) = mic
+        ? (Icons.mic_rounded, 'Record voice message', null)
+        : editing
+        ? (Icons.check_rounded, 'Save', _hasText ? _send : null)
+        : (Icons.send_rounded, 'Send', _hasText ? _send : null);
+    return Listener(
+      key: const ValueKey('mic-button'),
+      onPointerDown: mic ? _micDown : null,
+      onPointerMove: _micMove,
+      onPointerUp: _micUp,
+      onPointerCancel: _micUp,
+      child: Transform.translate(
+        offset: holding ? follow : Offset.zero,
+        child: AnimatedScale(
+          scale: holding ? 1.45 : 1,
+          duration: const Duration(milliseconds: 150),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder: (child, anim) =>
+                ScaleTransition(scale: anim, child: child),
+            child: _RoundButton(
+              key: ValueKey(icon),
+              tooltip: label,
+              // A tooltip would pop up while the mic is held.
+              showTooltip: !mic,
+              icon: icon,
+              onTap: onTap,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// While holding the mic: the time, and "< Slide to cancel" moving with
+/// the finger.
+class _HoldingBar extends StatelessWidget {
+  final Duration recorded;
+
+  /// How far the finger has slid left.
+  final double slid;
+  final double cancelAt;
+  final Animation<double> blink;
+
+  const _HoldingBar({
+    required this.recorded,
+    required this.slid,
+    required this.cancelAt,
+    required this.blink,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 48,
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    child: Row(
+      children: [
+        FadeTransition(
+          opacity: Tween(begin: 1.0, end: 0.15).animate(blink),
+          child: const Icon(Icons.mic_rounded, color: Colors.redAccent),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          formatDuration(recorded),
+          style: const TextStyle(
+            fontSize: 16,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        Expanded(
+          child: Transform.translate(
+            offset: Offset(-slid * 0.6, 0),
+            child: Opacity(
+              opacity: (1 - slid / cancelAt).clamp(0.0, 1.0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.chevron_left_rounded, color: context.subtext),
+                  Text(
+                    'Slide to cancel',
+                    style: TextStyle(color: context.subtext, fontSize: 15),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Above the mic while holding: slide up to the lock to let go.
+class _LockHint extends StatelessWidget {
+  /// 0–1: how far up the finger is.
+  final double lifted;
+  final Color color;
+
+  const _LockHint({required this.lifted, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('record-lock'),
+    width: 44,
+    height: 104 - 40 * lifted,
+    decoration: BoxDecoration(
+      color: context.surface,
+      borderRadius: BorderRadius.circular(22),
+      boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
+    ),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        Icon(
+          lifted > 0.9 ? Icons.lock_rounded : Icons.lock_open_rounded,
+          size: 20,
+          color: Color.lerp(context.subtext, color, lifted),
+        ),
+        Opacity(
+          opacity: 1 - lifted,
+          child: Icon(
+            Icons.keyboard_arrow_up_rounded,
+            size: 20,
+            color: context.subtext,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Locked: recording on without holding. The time and waveform, then
+/// delete, pause or resume, and send.
+class _LockedRecording extends StatelessWidget {
+  final Duration recorded;
+  final List<double> levels;
+  final bool paused;
+  final Animation<double> blink;
+  final VoidCallback onDelete;
+  final VoidCallback onPause;
+  final VoidCallback onSend;
+
+  const _LockedRecording({
+    required this.recorded,
+    required this.levels,
+    required this.paused,
+    required this.blink,
+    required this.onDelete,
+    required this.onPause,
+    required this.onSend,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Column(
+      key: const ValueKey('recording-locked'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: Row(
+            children: [
+              FadeTransition(
+                opacity: Tween(begin: 1.0, end: 0.15).animate(blink),
+                child: const Icon(
+                  Icons.fiber_manual_record,
+                  color: Colors.redAccent,
+                  size: 14,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                formatDuration(recorded),
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: levels.isEmpty
+                    ? const SizedBox(height: 28)
+                    : _LiveBars(levels: levels, color: primary),
+              ),
+            ],
+          ),
+        ),
+        Row(
+          children: [
+            IconButton(
+              tooltip: 'Delete',
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline_rounded),
+              color: context.subtext,
+              iconSize: 28,
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: paused ? 'Resume' : 'Pause',
+              onPressed: onPause,
+              icon: Icon(
+                paused ? Icons.mic_none_rounded : Icons.pause_circle_outline,
+              ),
+              color: Colors.redAccent,
+              iconSize: 32,
+            ),
+            const Spacer(),
+            _RoundButton(
+              tooltip: 'Send voice message',
+              icon: Icons.send_rounded,
+              onTap: onSend,
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -472,20 +763,23 @@ class _MentionList extends StatelessWidget {
 class _RoundButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
+  final bool showTooltip;
   final VoidCallback? onTap;
 
   const _RoundButton({
     super.key,
     required this.icon,
     required this.tooltip,
+    this.showTooltip = true,
     this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
-    return Tooltip(
-      message: tooltip,
+    final button = Semantics(
+      button: true,
+      label: tooltip,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
@@ -501,6 +795,7 @@ class _RoundButton extends StatelessWidget {
         ),
       ),
     );
+    return showTooltip ? Tooltip(message: tooltip, child: button) : button;
   }
 }
 

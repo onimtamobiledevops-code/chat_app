@@ -25,7 +25,10 @@ import 'package:chat_app/features/calls/view/call_screen.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
+import 'package:chat_app/core/media/voice_recorder.dart';
+import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
+import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
@@ -511,6 +514,69 @@ class _PagedChats extends DummyChatRepository {
   }
 }
 
+/// The microphone: records nothing, says how loud on request.
+class _FakeRecorder implements VoiceRecorder {
+  final log = <String>[];
+  final _levels = StreamController<double>.broadcast();
+
+  void level(double level) => _levels.add(level);
+
+  @override
+  Future<bool> hasPermission() async => true;
+
+  @override
+  Future<void> start() async => log.add('start');
+
+  @override
+  Stream<double> levels() => _levels.stream;
+
+  @override
+  Future<void> pause() async => log.add('pause');
+
+  @override
+  Future<void> resume() async => log.add('resume');
+
+  @override
+  Future<String?> stop() async {
+    log.add('stop');
+    return '/voice.m4a';
+  }
+
+  @override
+  Future<void> cancel() async => log.add('cancel');
+
+  @override
+  Future<void> dispose() async {}
+}
+
+/// The message box alone, recording with [recorder]: what it sends.
+Future<List<VoiceNote>> _pumpInput(
+  WidgetTester tester,
+  _FakeRecorder recorder,
+) async {
+  FlutterSecureStorage.setMockInitialValues({});
+  final sent = <VoiceNote>[];
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        voiceRecorderProvider.overrideWithValue(() => recorder),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              const Spacer(),
+              MessageInput(onSend: (_, _) {}, onVoice: sent.add),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  return sent;
+}
+
 class _FakeAttachments extends AttachmentRepository {
   _FakeAttachments() : super(ApiClient());
 
@@ -819,6 +885,124 @@ void main() {
     expect(find.byKey(const ValueKey('voice-waveform')), findsOneWidget);
     expect(find.text('0:07'), findsOneWidget);
     expect(find.text('10:30'), findsOneWidget);
+  });
+
+  group('voice messages, as on WhatsApp', () {
+    final mic = find.byKey(const ValueKey('mic-button'));
+
+    testWidgets('hold the mic to record, let go to send', (tester) async {
+      final recorder = _FakeRecorder();
+      final sent = await _pumpInput(tester, recorder);
+      final finger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Slide to cancel'), findsOneWidget);
+      expect(find.byKey(const ValueKey('record-lock')), findsOneWidget);
+
+      recorder.level(0.5);
+      await tester.pump(const Duration(milliseconds: 2100));
+      expect(find.text('0:02'), findsOneWidget);
+      await finger.up();
+      await tester.pump();
+
+      expect(recorder.log, ['start', 'stop']);
+      expect(sent.single.seconds, 2);
+      expect(sent.single.levels, [0.5]);
+      expect(find.text('Slide to cancel'), findsNothing);
+    });
+
+    testWidgets('slide left to cancel', (tester) async {
+      final recorder = _FakeRecorder();
+      final sent = await _pumpInput(tester, recorder);
+      final finger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await finger.moveBy(const Offset(-70, 0));
+      await tester.pump();
+      expect(find.text('Slide to cancel'), findsOneWidget);
+      await finger.moveBy(const Offset(-70, 0));
+      await tester.pump();
+      expect(find.text('Slide to cancel'), findsNothing);
+      await finger.up();
+      await tester.pump();
+
+      expect(recorder.log, ['start', 'cancel']);
+      expect(sent, isEmpty);
+    });
+
+    testWidgets('slide up to lock, then pause, resume and send', (
+      tester,
+    ) async {
+      final recorder = _FakeRecorder();
+      final sent = await _pumpInput(tester, recorder);
+      final finger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump();
+      await tester.pump();
+      await finger.moveBy(const Offset(0, -50));
+      await tester.pump();
+      await finger.moveBy(const Offset(0, -60));
+      await tester.pump();
+      await finger.up();
+      await tester.pump();
+
+      // Still recording without the finger.
+      expect(find.byKey(const ValueKey('recording-locked')), findsOneWidget);
+      expect(sent, isEmpty);
+      await tester.pump(const Duration(milliseconds: 3050));
+      await tester.tap(find.byTooltip('Pause'));
+      await tester.pump();
+      expect(find.byTooltip('Resume'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('0:03'), findsOneWidget); // paused time doesn't count
+      await tester.tap(find.byTooltip('Resume'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send voice message'));
+      await tester.pump();
+
+      expect(recorder.log, ['start', 'pause', 'resume', 'stop']);
+      expect(sent.single.seconds, 3);
+      expect(find.byKey(const ValueKey('recording-locked')), findsNothing);
+    });
+
+    testWidgets('a tap on the mic says to hold it', (tester) async {
+      final recorder = _FakeRecorder();
+      final sent = await _pumpInput(tester, recorder);
+      await tester.tap(mic);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Hold to record, release to send.'), findsOneWidget);
+      expect(sent, isEmpty);
+      expect(recorder.log, isNot(contains('stop')));
+    });
+  });
+
+  testWidgets('the attach menu offers document, camera, gallery and audio', (
+    tester,
+  ) async {
+    AttachFrom? picked;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () async => picked = await showAttachSheet(context),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    for (final label in ['Document', 'Camera', 'Gallery', 'Audio']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.tap(find.byKey(const ValueKey('attach-gallery')));
+    await tester.pumpAndSettle();
+    expect(picked, AttachFrom.gallery);
+    expect(find.text('Gallery'), findsNothing);
   });
 
   testWidgets('going to the background locks the app and closes screens', (

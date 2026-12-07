@@ -25,6 +25,7 @@ import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../providers/conversation_provider.dart';
+import '../widgets/attach_sheet.dart';
 import '../widgets/chat_doodle_pattern.dart';
 import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
@@ -45,8 +46,6 @@ class ChatScreen extends ConsumerStatefulWidget {
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
-
-enum _AttachFrom { gallery, camera, video, document }
 
 typedef _Picked = ({
   Uint8List bytes,
@@ -467,31 +466,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   // ─────────────────────────── Attachments ───────────────────────────
 
   Future<void> _attach() async {
-    final from = await showModalBottomSheet<_AttachFrom>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (from, icon, label) in const [
-              (_AttachFrom.gallery, Icons.photo_outlined, 'Photo'),
-              (_AttachFrom.camera, Icons.photo_camera_outlined, 'Camera'),
-              (_AttachFrom.video, Icons.videocam_outlined, 'Video'),
-              (_AttachFrom.document, Icons.insert_drive_file_outlined, 'File'),
-            ])
-              ListTile(
-                leading: Icon(
-                  icon,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                title: Text(label),
-                onTap: () => Navigator.of(context).pop(from),
-              ),
-          ],
-        ),
-      ),
-    );
+    final from = await showAttachSheet(context);
     if (from == null || !mounted) return;
     try {
       // Pickers take the app to the background: don't lock meanwhile.
@@ -539,48 +514,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   static const _tooBig = ApiException('Files can be up to 25 MB.');
 
-  Future<_Picked?> _pick(_AttachFrom from) async {
+  Future<_Picked?> _pick(AttachFrom from) async {
     switch (from) {
-      case _AttachFrom.gallery || _AttachFrom.camera:
+      case AttachFrom.camera:
         final file = await ImagePicker().pickImage(
-          source: from == _AttachFrom.camera
-              ? ImageSource.camera
-              : ImageSource.gallery,
+          source: ImageSource.camera,
+          imageQuality: 85,
+          maxWidth: 2560,
+          maxHeight: 2560,
+        );
+        return file == null ? null : _image(file);
+      case AttachFrom.gallery:
+        // A photo or a video, as WhatsApp's gallery offers both.
+        final file = await ImagePicker().pickMedia(
           imageQuality: 85,
           maxWidth: 2560,
           maxHeight: 2560,
         );
         if (file == null) return null;
-        final bytes = await file.readAsBytes();
-        if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
-        final (width, height) = await imageSizeOf(bytes);
-        return (
-          bytes: bytes,
-          name: file.name,
-          kind: AttachmentKind.image,
-          width: width,
-          height: height,
-          path: null,
-          thumbnail: null,
-          seconds: null,
+        final mime = file.mimeType ?? mimeTypeOf(file.name);
+        return attachmentKindOf(mime) == AttachmentKind.video
+            ? _video(file)
+            : _image(file);
+      case AttachFrom.document || AttachFrom.audio:
+        final audio = from == AttachFrom.audio;
+        final file = await FilePicker.pickFile(
+          type: audio ? FileType.audio : FileType.any,
         );
-      case _AttachFrom.video:
-        final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
-        if (file == null) return null;
-        if (await file.length() > AttachmentRepository.maxBytes) throw _tooBig;
-        final video = await VideoFrames.details(file.path);
-        return (
-          bytes: await file.readAsBytes(),
-          name: file.name,
-          kind: AttachmentKind.video,
-          width: video.width,
-          height: video.height,
-          path: file.path,
-          thumbnail: video.thumbnail,
-          seconds: video.seconds,
-        );
-      case _AttachFrom.document:
-        final file = await FilePicker.pickFile();
         if (file == null) return null;
         if ((await file.length() ?? 0) > AttachmentRepository.maxBytes) {
           throw _tooBig;
@@ -590,7 +550,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         return (
           bytes: bytes,
           name: file.name,
-          kind: AttachmentKind.file,
+          kind: audio ? AttachmentKind.audio : AttachmentKind.file,
           width: null,
           height: null,
           path: null,
@@ -598,6 +558,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           seconds: null,
         );
     }
+  }
+
+  Future<_Picked> _image(XFile file) async {
+    final bytes = await file.readAsBytes();
+    if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
+    final (width, height) = await imageSizeOf(bytes);
+    return (
+      bytes: bytes,
+      name: file.name,
+      kind: AttachmentKind.image,
+      width: width,
+      height: height,
+      path: null,
+      thumbnail: null,
+      seconds: null,
+    );
+  }
+
+  Future<_Picked> _video(XFile file) async {
+    if (await file.length() > AttachmentRepository.maxBytes) throw _tooBig;
+    final video = await VideoFrames.details(file.path);
+    return (
+      bytes: await file.readAsBytes(),
+      name: file.name,
+      kind: AttachmentKind.video,
+      width: video.width,
+      height: video.height,
+      path: file.path,
+      thumbnail: video.thumbnail,
+      seconds: video.seconds,
+    );
   }
 
   Future<void> _sendVoice(VoiceNote note) async {
