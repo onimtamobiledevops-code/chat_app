@@ -48,7 +48,20 @@ class _AuthGateState extends ConsumerState<AuthGate> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onHide: _onHide);
+    _lifecycle = AppLifecycleListener(onHide: _onHide, onShow: _onShow);
+  }
+
+  /// Back from a picker or another app showing a file, the app may still
+  /// be unlocked (AuthNotifier.keepUnlockedWhileAway).
+  Future<void> _onShow() async {
+    await ref.read(authProvider.notifier).cameBack();
+    if (!mounted || !(ref.read(authProvider).value?.canUseApp ?? false)) {
+      return;
+    }
+    ref
+        .read(profileRepositoryProvider)
+        .setOnline(true)
+        .catchError((Object e) => debugPrint('Presence update failed: $e'));
   }
 
   void _onHide() {

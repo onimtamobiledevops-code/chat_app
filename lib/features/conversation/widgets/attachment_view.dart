@@ -1,18 +1,28 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:open_filex/open_filex.dart';
 
+import '../../../core/media/media_info.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
+import '../view/video_player_screen.dart';
+import 'open_in_app.dart';
 
-/// The file of a message: a photo, a voice note, or a card for other files
-/// that opens in another app. Encrypted files are downloaded and decrypted
-/// on demand (MOBILE_INTEGRATION §9); photos and voice notes straight away.
+/// A sharp first frame of a video on this device, for its bubble.
+final _posterProvider = FutureProvider.autoDispose.family<Uint8List?, String>(
+  (ref, path) => VideoFrames.first(path),
+);
+
+/// The file of a message: a photo, a video, a voice note, or a card for
+/// other files that opens in another app. Encrypted files are downloaded
+/// and decrypted on demand (MOBILE_INTEGRATION §9); photos and voice notes
+/// straight away.
 class AttachmentView extends ConsumerStatefulWidget {
   final Message message;
   final Color textColor;
@@ -32,25 +42,64 @@ class AttachmentView extends ConsumerStatefulWidget {
 class _AttachmentViewState extends ConsumerState<AttachmentView> {
   Future<File>? _file;
 
+  /// A video already on this device: sent from here, or downloaded.
+  File? _kept;
+
+  /// The video's thumbnail from the payload, decoded once.
+  Uint8List? _thumbnail;
+
   MessageAttachment get _attachment => widget.message.attachment!;
 
   bool get _loadsAtOnce =>
       _attachment.kind == AttachmentKind.image ||
       _attachment.kind == AttachmentKind.voice;
 
+  bool get _isVideo => _attachment.kind == AttachmentKind.video;
+
   @override
   void initState() {
     super.initState();
+    _thumbnail = _decode(_attachment.thumbnail);
     if (_loadsAtOnce) _load();
+    if (_isVideo) _findKept();
   }
 
   @override
   void didUpdateWidget(AttachmentView old) {
     super.didUpdateWidget(old);
+    final thumbnail = _attachment.thumbnail;
+    if (old.message.attachment?.thumbnail != thumbnail) {
+      _thumbnail = _decode(thumbnail);
+    }
     // Sent: the server's copy replaces the local one, same file.
     if (old.message.id != widget.message.id) {
       _file = null;
+      _kept = null;
       if (_loadsAtOnce) _load();
+      if (_isVideo) _findKept();
+    }
+  }
+
+  static Uint8List? _decode(String? thumbnail) {
+    if (thumbnail == null) return null;
+    try {
+      return base64Decode(thumbnail);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> _findKept() async {
+    try {
+      final local = _attachment.localPath;
+      final kept = local != null && await File(local).exists()
+          ? File(local)
+          : await ref
+                .read(attachmentRepositoryProvider)
+                .existing(widget.message.id);
+      if (mounted && kept != null) setState(() => _kept = kept);
+    } on Object catch (e) {
+      debugPrint('Could not look for the video: $e');
     }
   }
 
@@ -68,14 +117,8 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     setState(() {});
     try {
       final file = await loading;
-      final result = await OpenFilex.open(file.path, type: _attachment.mime);
-      if (result.type != ResultType.done && mounted) {
-        _tell(
-          result.type == ResultType.noAppToOpen
-              ? 'No app on this phone can open this file.'
-              : result.message,
-        );
-      }
+      final problem = await openInAnotherApp(ref, file, mime: _attachment.mime);
+      if (problem != null && mounted) _tell(problem);
     } catch (e) {
       if (mounted) {
         setState(() => _file = null);
@@ -83,6 +126,33 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
       }
     }
   }
+
+  /// Downloads the video if needed, then plays it inside the app.
+  Future<void> _playVideo() async {
+    final loading = _load();
+    setState(() {});
+    try {
+      final file = await loading;
+      if (!mounted) return;
+      setState(() => _kept = file);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => VideoPlayerScreen(
+            file: file,
+            title: _from,
+            mime: _attachment.mime,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _file = null);
+        _tell(e.toString());
+      }
+    }
+  }
+
+  String? get _from => widget.message.isMe ? 'You' : widget.message.senderName;
 
   void _tell(String message) => ScaffoldMessenger.of(
     context,
@@ -102,6 +172,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     }
     return switch (attachment.kind) {
       AttachmentKind.image => _image(),
+      AttachmentKind.video => _video(),
       AttachmentKind.voice => _VoiceNote(
         file: _load(),
         duration: attachment.durationSeconds,
@@ -143,12 +214,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
             return GestureDetector(
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => ImageViewer(
-                    file: file,
-                    title: widget.message.isMe
-                        ? 'You'
-                        : widget.message.senderName,
-                  ),
+                  builder: (_) => ImageViewer(file: file, title: _from),
                 ),
               ),
               child: Image.file(
@@ -166,6 +232,80 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     ),
   );
 
+  /// As on WhatsApp: the first frame with the video's length, and a play
+  /// button, or a download button with its size until it's downloaded.
+  Widget _video() {
+    final attachment = _attachment;
+    final kept = _kept;
+    final picture =
+        (kept == null ? null : ref.watch(_posterProvider(kept.path)).value) ??
+        _thumbnail;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 260, maxHeight: 340),
+      child: AspectRatio(
+        aspectRatio: attachment.aspectRatio,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: FutureBuilder<File>(
+            future: _file,
+            builder: (context, snapshot) {
+              final loading =
+                  _file != null &&
+                  snapshot.connectionState != ConnectionState.done;
+              final size = attachment.size;
+              return GestureDetector(
+                onTap: loading ? null : _playVideo,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (picture != null)
+                      Image.memory(
+                        picture,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => const _VideoBackdrop(),
+                      )
+                    else
+                      const _VideoBackdrop(),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _VideoLength(seconds: attachment.durationSeconds),
+                    ),
+                    Center(
+                      child: loading
+                          ? const _Disc(
+                              child: Padding(
+                                padding: EdgeInsets.all(14),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            )
+                          : kept != null || snapshot.hasData
+                          ? const _Disc(
+                              child: Icon(
+                                Icons.play_arrow_rounded,
+                                color: Colors.white,
+                                size: 36,
+                              ),
+                            )
+                          : _DownloadPill(
+                              label: size == null ? null : formatBytes(size),
+                            ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _fileCard() {
     final attachment = _attachment;
     final size = attachment.size;
@@ -177,7 +317,6 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
             _file != null && snapshot.connectionState != ConnectionState.done;
         return _FileCard(
           icon: switch (attachment.kind) {
-            AttachmentKind.video => Icons.play_circle_outline_rounded,
             AttachmentKind.audio => Icons.audiotrack_rounded,
             _ => Icons.insert_drive_file_outlined,
           },
@@ -208,6 +347,106 @@ class _Placeholder extends StatelessWidget {
     color: Colors.black.withValues(alpha: 0.08),
     child: Center(child: child),
   );
+}
+
+class _VideoBackdrop extends StatelessWidget {
+  const _VideoBackdrop();
+
+  @override
+  Widget build(BuildContext context) =>
+      const ColoredBox(color: Color(0xFF1F2C34));
+}
+
+/// The camera icon and length along the bottom of a video.
+class _VideoLength extends StatelessWidget {
+  final int? seconds;
+
+  const _VideoLength({required this.seconds});
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Colors.transparent, Colors.black54],
+      ),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
+      child: Row(
+        children: [
+          const Icon(Icons.videocam_rounded, color: Colors.white, size: 18),
+          if (seconds != null) ...[
+            const SizedBox(width: 4),
+            Text(
+              formatDuration(Duration(seconds: seconds!)),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class _Disc extends StatelessWidget {
+  final Widget child;
+
+  const _Disc({required this.child});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 54,
+    height: 54,
+    decoration: const BoxDecoration(
+      color: Colors.black45,
+      shape: BoxShape.circle,
+    ),
+    child: Center(child: child),
+  );
+}
+
+/// Download arrow and the file's size, until the video is downloaded.
+class _DownloadPill extends StatelessWidget {
+  final String? label;
+
+  const _DownloadPill({this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final label = this.label;
+    if (label == null) {
+      return const _Disc(
+        child: Icon(Icons.download_rounded, color: Colors.white, size: 30),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 14, 8),
+      decoration: BoxDecoration(
+        color: Colors.black45,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.download_rounded, color: Colors.white, size: 22),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _FileCard extends StatelessWidget {

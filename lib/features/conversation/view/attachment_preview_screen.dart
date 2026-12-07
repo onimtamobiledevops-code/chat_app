@@ -1,9 +1,11 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
+import 'video_player_screen.dart';
 
 /// Shows a picked file before sending, with a caption box. Pops with the
 /// caption (maybe empty), or `null` if the user goes back.
@@ -12,11 +14,15 @@ class AttachmentPreviewScreen extends StatefulWidget {
   final String fileName;
   final AttachmentKind kind;
 
+  /// A video's file, to play it here.
+  final String? path;
+
   const AttachmentPreviewScreen({
     super.key,
     required this.bytes,
     required this.fileName,
     required this.kind,
+    this.path,
   });
 
   @override
@@ -36,18 +42,25 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final isImage = widget.kind == AttachmentKind.image;
+    final video = widget.kind == AttachmentKind.video ? widget.path : null;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text(widget.kind.label),
+        title: Text(
+          video == null
+              ? widget.kind.label
+              : '${widget.kind.label} · ${formatBytes(widget.bytes.length)}',
+        ),
       ),
       body: Column(
         children: [
           Expanded(
             child: Center(
-              child: isImage
+              child: video != null
+                  ? VideoPlayerView(file: File(video))
+                  : isImage
                   ? InteractiveViewer(
                       child: Image.memory(
                         widget.bytes,

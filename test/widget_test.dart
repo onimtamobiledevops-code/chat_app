@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:chat_app/core/crypto/vault.dart';
@@ -7,6 +8,7 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
 import 'package:chat_app/data/models/models.dart';
+import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
@@ -15,6 +17,8 @@ import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
+import 'package:chat_app/features/conversation/view/video_player_screen.dart';
+import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
@@ -425,20 +429,46 @@ Future<void> _login(WidgetTester tester) async {
   await _createPin(tester, '4821');
 }
 
-/// Switches to another app and back. Flutter draws no frames while the app
-/// is hidden, so the screens change on the way back.
-Future<void> _leaveAndComeBack(WidgetTester tester) async {
+/// Switches to another app and back after [away]. Flutter draws no frames
+/// while the app is hidden, so the screens change on the way back.
+Future<void> _leaveAndComeBack(
+  WidgetTester tester, {
+  Duration away = Duration.zero,
+}) async {
   for (final state in [
     AppLifecycleState.resumed,
     AppLifecycleState.inactive,
     AppLifecycleState.hidden,
-    AppLifecycleState.inactive,
-    AppLifecycleState.resumed,
   ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
+  if (away > Duration.zero) await tester.pump(away);
+  for (final state in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
     tester.binding.handleAppLifecycleStateChanged(state);
   }
   await tester.pumpAndSettle();
 }
+
+/// Stands in for downloading and decrypting a file: [open] hands back
+/// a path without touching disk.
+class _FakeAttachments extends AttachmentRepository {
+  _FakeAttachments() : super(ApiClient());
+
+  final opened = <String>[];
+
+  @override
+  Future<File?> existing(String messageId) async => null;
+
+  @override
+  Future<File> open(String messageId, MessageAttachment attachment) async {
+    opened.add(messageId);
+    return File('/attachments/$messageId/${attachment.fileName}');
+  }
+}
+
+/// A 1×1 PNG.
+const _tinyPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 /// The parts of Firebase Auth the server's own SMS codes must not touch.
 class _NoFirebase implements fb.FirebaseAuth {
@@ -593,6 +623,106 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Enter your one-time PIN'), findsOneWidget);
     expect(auth.isSignedIn, isTrue);
+  });
+
+  testWidgets('coming back from a file in another app keeps the app open', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(tester);
+    await _login(tester);
+    final notifier = ProviderScope.containerOf(
+      tester.element(find.text('Messages')),
+    ).read(authProvider.notifier);
+
+    // A PDF opens in another app; the user reads it and comes back.
+    await notifier.keepUnlockedWhileAway(() async => true);
+    await _leaveAndComeBack(tester, away: const Duration(minutes: 3));
+    expect(auth.locks, 0);
+    expect(find.text('Messages'), findsOneWidget);
+
+    // Only that one trip: leaving again locks as usual.
+    await _leaveAndComeBack(tester);
+    expect(auth.locks, 1);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+    await _enterCode(tester, '4821');
+
+    // Away too long: the PIN again.
+    await notifier.keepUnlockedWhileAway(() async => true);
+    await _leaveAndComeBack(
+      tester,
+      away: AuthNotifier.awayLimit + const Duration(minutes: 1),
+    );
+    expect(auth.locks, 2);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+  });
+
+  testWidgets('a video shows its frame and length, and plays in the app', (
+    tester,
+  ) async {
+    final files = _FakeAttachments();
+    final video = Message(
+      id: 'v1',
+      text: '',
+      time: DateTime(2026, 12, 4, 10),
+      isMe: false,
+      senderName: 'Kasun Silva',
+      attachment: MessageAttachment(
+        kind: AttachmentKind.video,
+        id: 'a1',
+        url: '/uploads/a1',
+        key: 'key',
+        digest: 'digest',
+        fileName: 'clip.mp4',
+        mime: 'video/mp4',
+        size: 3 * 1024 * 1024,
+        durationSeconds: 75,
+        width: 1280,
+        height: 720,
+        thumbnail: _tinyPng,
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [attachmentRepositoryProvider.overrideWithValue(files)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: AttachmentView(
+                message: video,
+                textColor: Colors.black,
+                metaColor: Colors.grey,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Before it's downloaded: the thumbnail from the message, its length,
+    // and a download button with its size.
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('1:15'), findsOneWidget);
+    expect(find.text('3.0 MB'), findsOneWidget);
+    expect(find.byIcon(Icons.download_rounded), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(AspectRatio)).aspectRatio,
+      closeTo(16 / 9, 0.01),
+    );
+
+    await tester.tap(find.byType(AttachmentView));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(files.opened, ['v1']);
+    // Played here, not in another app (which would ask for the PIN on
+    // the way back).
+    expect(find.byType(VideoPlayerScreen), findsOneWidget);
+    expect(find.text('Kasun Silva'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+    expect(find.text('3.0 MB'), findsNothing);
   });
 
   testWidgets('going to the background locks the app and closes screens', (

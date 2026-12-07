@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -42,6 +43,20 @@ class AuthNotifier extends AsyncNotifier<Account?> {
   /// While above 0, going to the background doesn't lock the app, e.g.
   /// while the system photo picker is open.
   int _keepUnlocked = 0;
+
+  /// Coming back from another app that shows one of this app's files
+  /// (see [keepUnlockedWhileAway]) asks for the PIN only after this long.
+  static const awayLimit = Duration(minutes: 10);
+
+  /// The other app takes a moment to come up after being asked to.
+  static const _awayStartsWithin = Duration(seconds: 3);
+
+  /// Going to the background before then is a trip to another app to see
+  /// a file, which doesn't lock the app straight away.
+  DateTime? _awayStartsBy;
+
+  /// When such a trip started.
+  DateTime? _awaySince;
 
   @override
   Future<Account?> build() async {
@@ -170,6 +185,12 @@ class AuthNotifier extends AsyncNotifier<Account?> {
         _keepUnlocked > 0) {
       return;
     }
+    final awayBy = _awayStartsBy;
+    _awayStartsBy = null;
+    if (awayBy != null && clock.now().isBefore(awayBy)) {
+      _awaySince = clock.now();
+      return;
+    }
     // Locally first, so the app switcher shows the PIN screen.
     _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
     await _repository.lock();
@@ -188,6 +209,33 @@ class AuthNotifier extends AsyncNotifier<Account?> {
       return await action();
     } finally {
       _keepUnlocked--;
+    }
+  }
+
+  /// Runs [open], which shows a file in another app, e.g. a PDF reader.
+  /// It returns as soon as that app is asked to start, so the user comes
+  /// back much later: that doesn't ask for the PIN, unless they were away
+  /// longer than [awayLimit].
+  Future<T> keepUnlockedWhileAway<T>(Future<T> Function() open) async {
+    _awaySince = null;
+    _awayStartsBy = DateTime.utc(9999);
+    try {
+      return await open();
+    } finally {
+      if (_awaySince == null) {
+        _awayStartsBy = clock.now().add(_awayStartsWithin);
+      }
+    }
+  }
+
+  /// When the app comes back from the background: locks now if a trip to
+  /// another app (see [keepUnlockedWhileAway]) took too long.
+  Future<void> cameBack() async {
+    final since = _awaySince;
+    _awaySince = null;
+    _awayStartsBy = null;
+    if (since != null && clock.now().difference(since) > awayLimit) {
+      await lock();
     }
   }
 

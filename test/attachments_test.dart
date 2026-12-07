@@ -117,10 +117,14 @@ void main() {
       MessageAttachment(
         kind: AttachmentKind.image,
         fileName: 'photo.jpg',
+        width: 1600,
+        height: 1200,
+        thumbnail: 'dGh1bWI=',
         localPath: path,
       ),
     );
     expect(uploaded.id, 'a1');
+    expect(uploaded.thumbnail, 'dGh1bWI=');
     expect(uploaded.url, '/uploads/a1');
     expect(base64Decode(uploaded.key!), hasLength(64));
 
@@ -129,6 +133,8 @@ void main() {
       uploaded.toPayload(),
       server: {'attachmentId': 'a1', 'url': '/uploads/a1', 'kind': 'image'},
     );
+    expect(received.thumbnail, 'dGh1bWI=');
+    expect(received.aspectRatio, closeTo(4 / 3, 0.01));
     final file = await receiver.open('m1', received);
     expect(await file.readAsBytes(), photo);
     expect(file.path, endsWith('/m1/photo.jpg'));

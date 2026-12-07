@@ -367,6 +367,10 @@ class MessageAttachment {
   final int? width;
   final int? height;
 
+  /// Base64 JPEG of a video's first frame, small, so its bubble shows a
+  /// picture before the video is downloaded.
+  final String? thumbnail;
+
   /// The file on this device: being sent, or already downloaded.
   final String? localPath;
 
@@ -382,6 +386,7 @@ class MessageAttachment {
     this.mime,
     this.width,
     this.height,
+    this.thumbnail,
     this.localPath,
   });
 
@@ -403,6 +408,7 @@ class MessageAttachment {
     mime: json['mime'] as String?,
     width: _int(json['width']),
     height: _int(json['height']),
+    thumbnail: json['thumbnail'] as String?,
   );
 
   /// An attachment only the server describes: it can't be opened here.
@@ -427,6 +433,7 @@ class MessageAttachment {
     'width': ?width,
     'height': ?height,
     'durationSeconds': ?durationSeconds,
+    'thumbnail': ?thumbnail,
   };
 
   /// Has what's needed to download and decrypt it, or is on this device.
@@ -459,6 +466,7 @@ class MessageAttachment {
     mime: mime,
     width: width,
     height: height,
+    thumbnail: thumbnail,
     localPath: localPath ?? this.localPath,
   );
 }

@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../core/media/media_info.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
@@ -47,6 +48,11 @@ typedef _Picked = ({
   AttachmentKind kind,
   int? width,
   int? height,
+
+  /// Videos: where the picker put it, its thumbnail and length.
+  String? path,
+  Uint8List? thumbnail,
+  int? seconds,
 });
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
@@ -271,6 +277,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             bytes: picked.bytes,
             fileName: picked.name,
             kind: picked.kind,
+            path: picked.path,
           ),
         ),
       );
@@ -288,6 +295,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           size: picked.bytes.length,
           width: picked.width,
           height: picked.height,
+          durationSeconds: picked.seconds,
+          thumbnail: picked.thumbnail == null
+              ? null
+              : base64Encode(picked.thumbnail!),
           localPath: path,
         ),
         caption: caption.trim(),
@@ -314,24 +325,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         if (file == null) return null;
         final bytes = await file.readAsBytes();
         if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
-        final (width, height) = await _imageSize(bytes);
+        final (width, height) = await imageSizeOf(bytes);
         return (
           bytes: bytes,
           name: file.name,
           kind: AttachmentKind.image,
           width: width,
           height: height,
+          path: null,
+          thumbnail: null,
+          seconds: null,
         );
       case _AttachFrom.video:
         final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
         if (file == null) return null;
         if (await file.length() > AttachmentRepository.maxBytes) throw _tooBig;
+        final video = await VideoFrames.details(file.path);
         return (
           bytes: await file.readAsBytes(),
           name: file.name,
           kind: AttachmentKind.video,
-          width: null,
-          height: null,
+          width: video.width,
+          height: video.height,
+          path: file.path,
+          thumbnail: video.thumbnail,
+          seconds: video.seconds,
         );
       case _AttachFrom.document:
         final file = await FilePicker.pickFile();
@@ -347,21 +365,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           kind: AttachmentKind.file,
           width: null,
           height: null,
+          path: null,
+          thumbnail: null,
+          seconds: null,
         );
-    }
-  }
-
-  /// A photo's size without decoding it all, for its bubble's shape.
-  static Future<(int?, int?)> _imageSize(Uint8List bytes) async {
-    try {
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      final size = (descriptor.width, descriptor.height);
-      descriptor.dispose();
-      buffer.dispose();
-      return size;
-    } on Object {
-      return (null, null);
     }
   }
 
