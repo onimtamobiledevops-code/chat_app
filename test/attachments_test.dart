@@ -7,6 +7,7 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
+import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -67,6 +68,41 @@ void main() {
         throwsA(isA<AttachmentCryptoException>()),
       );
     });
+  });
+
+  test('a voice note carries its waveform in the payload', () {
+    const note = MessageAttachment(
+      kind: AttachmentKind.voice,
+      fileName: 'voice.m4a',
+      mime: 'audio/mp4',
+      size: 1200,
+      durationSeconds: 3,
+      waveform: [0, 25, 50, 100, 130],
+    );
+    final payload = note.toPayload();
+    expect(payload['waveform'], isA<String>()); // base64, as small as can be
+    final back = MessageAttachment.fromPayload(
+      jsonDecode(jsonEncode(payload)) as Map<String, dynamic>,
+    );
+    expect(back.waveform, [0, 25, 50, 100, 100]);
+    // Senders that write a plain list are read too; none is fine.
+    expect(
+      MessageAttachment.fromPayload({
+        ...payload,
+        'waveform': [10, 20],
+      }).waveform,
+      [10, 20],
+    );
+    expect(
+      MessageAttachment.fromPayload({...payload}..remove('waveform')).waveform,
+      isNull,
+    );
+  });
+
+  test('a waveform is stretched or squeezed to the bars shown', () {
+    expect(resampleWaveform([10, 90, 20, 40], bars: 2), [90, 40]);
+    expect(resampleWaveform([10, 90], bars: 4), [10, 10, 90, 90]);
+    expect(resampleWaveform([], bars: 3), [0, 0, 0]);
   });
 
   test('attachments upload encrypted and come back decrypted', () async {

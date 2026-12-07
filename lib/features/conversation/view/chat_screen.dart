@@ -29,6 +29,8 @@ import '../widgets/chat_doodle_pattern.dart';
 import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/message_input.dart';
+import '../widgets/message_search.dart';
+import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
 import 'forward_screen.dart';
 
@@ -75,12 +77,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Seen as a group: if it leaves the chat list, the user was removed.
   bool _wasGroup = false;
 
+  final _scroll = ScrollController();
+  final _inputFocus = FocusNode();
+
+  /// Each message on screen, to scroll to the one a reply quotes.
+  final _keys = <String, GlobalKey>{};
+
+  /// Lit up for a moment after jumping to it.
+  String? _highlighted;
+  Timer? _unhighlight;
+
+  /// "Search" in the chat, as on WhatsApp: what's typed, the result shown
+  /// (one of [searchMessages], newest first), and whether older messages
+  /// are being loaded to find more.
+  bool _searching = false;
+  final _searchText = TextEditingController();
+  String _query = '';
+  String? _match;
+  bool _searched = false;
+  bool _searchingOlder = false;
+  Timer? _searchDelay;
+
+  /// Bumped when the search changes, so a slow one gives up.
+  int _searchRun = 0;
+
   ConversationNotifier get _conversation =>
       ref.read(conversationProvider(widget.chatId).notifier);
 
   @override
   void dispose() {
     _setTyping(false);
+    _unhighlight?.cancel();
+    _searchDelay?.cancel();
+    _searchText.dispose();
+    _scroll.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -138,22 +169,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   // ───────────────────────── Message actions ─────────────────────────
 
-  Future<void> _onLongPress(Message message, String? myId) async {
+  Future<void> _onLongPress(Message message, String? myId, Rect anchor) async {
     final mine = message.reactions
         .where((r) => r.userId == myId)
         .map((r) => r.emoji)
         .firstOrNull;
-    final choice = await showMessageActions(context, message, myReaction: mine);
+    final choice = await showMessageActions(
+      context,
+      message,
+      myReaction: mine,
+      anchor: anchor,
+    );
     if (choice == null || !mounted) return;
     final emoji = choice.emoji;
     if (emoji != null) return _run(() => _conversation.react(message, emoji));
 
     switch (choice.action!) {
       case MessageAction.reply:
-        setState(() {
-          _replyTo = message;
-          _editing = null;
-        });
+        _reply(message);
       case MessageAction.copy:
         await Clipboard.setData(ClipboardData(text: message.text));
         _tell('Copied');
@@ -208,6 +241,195 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       case MessageAction.discard:
         _conversation.discard(message);
     }
+  }
+
+  /// Swiped or picked "Reply": quote it above the text box and type.
+  void _reply(Message message) {
+    setState(() {
+      _replyTo = message;
+      _editing = null;
+    });
+    _inputFocus.requestFocus();
+  }
+
+  /// Who reacted with what; tapping your own reaction takes it back.
+  Future<void> _showReactions(
+    Message message,
+    String? myId,
+    String Function(String?) nameOf,
+  ) async {
+    final remove = await showReactions(
+      context,
+      reactions: message.reactions,
+      nameOf: nameOf,
+      myId: myId,
+    );
+    if (remove != null && mounted) {
+      await _run(() => _conversation.react(message, remove));
+    }
+  }
+
+  GlobalKey _keyFor(String messageId) =>
+      _keys.putIfAbsent(messageId, GlobalKey.new);
+
+  /// Scrolls to the message a reply quotes and lights it up, as on
+  /// WhatsApp. The list only builds what's near the screen, so it scrolls
+  /// a screen at a time until the message is built.
+  Future<void> _jumpTo(String messageId) async {
+    final loaded = ref.read(conversationProvider(widget.chatId)).value;
+    if (loaded == null ||
+        !loaded.messages.any((m) => m.id == messageId) ||
+        !await _scrollTo(messageId, older: true)) {
+      _tell("The original message isn't loaded.");
+      return;
+    }
+    _highlight(messageId);
+  }
+
+  /// Brings a loaded message to the middle of the screen. The list only
+  /// builds what's near the screen, so it goes a screen at a time toward
+  /// [older] messages (or newer), then the other way, until it's built.
+  Future<bool> _scrollTo(String messageId, {required bool older}) async {
+    var towardOlder = older;
+    var turned = false;
+    for (var i = 0; i < 120 && mounted; i++) {
+      final target = _keys[messageId]?.currentContext;
+      if (target != null && target.mounted) {
+        await Scrollable.ensureVisible(
+          target,
+          alignment: 0.5,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+        return true;
+      }
+      if (!_scroll.hasClients) return false;
+      final position = _scroll.position;
+      final atEnd = towardOlder
+          ? position.pixels >= position.maxScrollExtent
+          : position.pixels <= position.minScrollExtent;
+      if (atEnd) {
+        if (turned) break;
+        turned = true;
+        towardOlder = !towardOlder;
+        continue;
+      }
+      final step = position.viewportDimension * 0.8;
+      _scroll.jumpTo(
+        (position.pixels + (towardOlder ? step : -step)).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    return false;
+  }
+
+  void _openSearch() {
+    _inputFocus.unfocus();
+    setState(() => _searching = true);
+  }
+
+  void _closeSearch() {
+    _searchDelay?.cancel();
+    _searchRun++;
+    _searchText.clear();
+    setState(() {
+      _searching = false;
+      _query = '';
+      _match = null;
+      _searched = false;
+      _searchingOlder = false;
+    });
+  }
+
+  List<String> get _matches {
+    final state = ref.read(conversationProvider(widget.chatId)).value;
+    return state == null ? const [] : searchMessages(state.messages, _query);
+  }
+
+  /// Marks what's typed in the messages on screen, then goes to the newest
+  /// message with it once the user pauses.
+  void _onQuery(String text) {
+    _searchDelay?.cancel();
+    _searchRun++;
+    setState(() {
+      _query = text.trim();
+      _match = null;
+      _searched = false;
+      _searchingOlder = false;
+    });
+    if (_query.isEmpty) return;
+    _searchDelay = Timer(
+      const Duration(milliseconds: 400),
+      () => _step(older: true),
+    );
+  }
+
+  /// The next result toward [older] messages, or newer ones. Past the
+  /// oldest message loaded, older pages load until one turns up.
+  Future<void> _step({required bool older}) async {
+    _searchDelay?.cancel();
+    final run = ++_searchRun;
+    var matches = _matches;
+    final current = _match == null ? -1 : matches.indexOf(_match!);
+    final next = older ? current + 1 : current - 1;
+    if (next < 0) return;
+    if (next >= matches.length) {
+      await _loadOlderMatch(run, matches.length);
+      if (run != _searchRun || !mounted) return;
+      matches = _matches;
+    }
+    if (next >= matches.length) {
+      setState(() => _searched = true);
+      return;
+    }
+    setState(() {
+      _match = matches[next];
+      _searched = true;
+    });
+    await _scrollTo(matches[next], older: older);
+  }
+
+  /// Loads older messages until there are more than [had] results, or
+  /// there's nothing older. A few pages at a time, so a long chat doesn't
+  /// load in one go: searching again goes on from there.
+  Future<void> _loadOlderMatch(int run, int had) async {
+    setState(() => _searchingOlder = true);
+    try {
+      var pages = 0;
+      for (var waits = 0; pages < 20 && waits < 200; waits++) {
+        if (run != _searchRun || !mounted) return;
+        final before = ref.read(conversationProvider(widget.chatId)).value;
+        if (before == null || !before.hasMore) return;
+        if (before.loadingOlder) {
+          // Already loading, e.g. from scrolling up.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          continue;
+        }
+        pages++;
+        await _conversation.loadOlder();
+        final after = ref.read(conversationProvider(widget.chatId)).value;
+        if (after == null) return;
+        if (searchMessages(after.messages, _query).length > had) return;
+        // It failed: try again later.
+        if (after.hasMore && after.nextCursor == before.nextCursor) return;
+      }
+    } finally {
+      if (mounted && run == _searchRun) {
+        setState(() => _searchingOlder = false);
+      }
+    }
+  }
+
+  void _highlight(String messageId) {
+    if (!mounted) return;
+    setState(() => _highlighted = messageId);
+    _unhighlight?.cancel();
+    _unhighlight = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _highlighted = null);
+    });
   }
 
   Future<bool> _confirm(String title, String message) async =>
@@ -396,6 +618,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           size: bytes.length,
           durationSeconds: note.seconds,
           localPath: path,
+          waveform: note.levels.isEmpty
+              ? null
+              : resampleWaveform([
+                  for (final level in note.levels) (level * 100).round(),
+                ], bars: 48),
         ),
         replyTo: _takeReply(),
       );
@@ -417,6 +644,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final wallpaper = ref.watch(chatWallpaperProvider);
     final messageFontSize = ref.watch(messageFontSizeProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
+    final me = ref.watch(authProvider.select((a) => a.value?.user));
     final isGroup = chat?.isGroup ?? _wasGroup;
     if (chat?.isGroup ?? false) _wasGroup = true;
     final removed = _wasGroup && chat == null;
@@ -432,6 +660,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return userId;
     }
 
+    /// Who wrote [message]: in a 1:1 chat, anything not the user's is the
+    /// other person's, even without a sender.
+    String senderName(Message message) => message.isMe
+        ? 'You'
+        : nameOf(message.senderId ?? (isGroup ? null : header.id));
+
+    /// Who sent [message], for a voice note's photo.
+    User? authorOf(Message message) {
+      if (message.isMe) return me;
+      if (!isGroup) return header;
+      for (final member in chat?.members ?? const <ChatMember>[]) {
+        if (member.user.id == message.senderId) return member.user;
+      }
+      final id = message.senderId;
+      return id == null ? null : User(id: id, name: message.senderName ?? id);
+    }
+
     final typing = chat?.isTyping ?? false;
     final subtitle = typing
         ? 'typing…'
@@ -441,71 +686,91 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? 'Online'
         : 'End-to-end encrypted';
 
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: context.surface,
-        titleSpacing: 0,
-        title: InkWell(
-          onTap: isGroup && !removed
-              ? () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => GroupInfoScreen(groupId: widget.chatId),
-                  ),
-                )
-              : null,
-          child: Row(
-            children: [
-              Hero(
-                tag: 'avatar-${header.id}',
-                child: Avatar(user: header, size: 40),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    final loaded = conversation.value;
+    final matches = _searching && loaded != null
+        ? searchMessages(loaded.messages, _query)
+        : const <String>[];
+
+    final scaffold = Scaffold(
+      appBar: _searching
+          ? _searchBar(matches, hasOlder: loaded?.hasMore ?? false)
+          : AppBar(
+              backgroundColor: context.surface,
+              titleSpacing: 0,
+              title: InkWell(
+                onTap: isGroup && !removed
+                    ? () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              GroupInfoScreen(groupId: widget.chatId),
+                        ),
+                      )
+                    : null,
+                child: Row(
                   children: [
-                    Text(
-                      header.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Hero(
+                      tag: 'avatar-${header.id}',
+                      child: Avatar(user: header, size: 40),
                     ),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: header.isOnline || typing
-                            ? AppColors.accent
-                            : context.subtext,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            header.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: header.isOnline || typing
+                                  ? AppColors.accent
+                                  : context.subtext,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        actions: [
-          if (!removed)
-            for (final type in CallType.values)
-              IconButton(
-                tooltip: type.isVideo ? 'Video call' : 'Voice call',
-                onPressed: () => placeCall(
-                  context,
-                  ref,
-                  chatId: widget.chatId,
-                  peer: header,
-                  isGroup: isGroup,
-                  type: type,
+              actions: [
+                if (!removed)
+                  for (final type in CallType.values)
+                    IconButton(
+                      tooltip: type.isVideo ? 'Video call' : 'Voice call',
+                      onPressed: () => placeCall(
+                        context,
+                        ref,
+                        chatId: widget.chatId,
+                        peer: header,
+                        isGroup: isGroup,
+                        type: type,
+                      ),
+                      icon: Icon(
+                        type.isVideo
+                            ? Icons.videocam_outlined
+                            : Icons.call_outlined,
+                      ),
+                    ),
+                PopupMenuButton<void Function()>(
+                  tooltip: 'More',
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onSelected: (action) => action(),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: _openSearch,
+                      child: const Text('Search'),
+                    ),
+                  ],
                 ),
-                icon: Icon(
-                  type.isVideo ? Icons.videocam_outlined : Icons.call_outlined,
-                ),
-              ),
-          const SizedBox(width: 4),
-        ],
-      ),
+              ],
+            ),
       body: Column(
         children: [
           if (isGroup && !removed)
@@ -524,6 +789,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       isGroup: isGroup,
                       myId: myId,
                       nameOf: nameOf,
+                      authorOf: authorOf,
                     ),
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
@@ -555,6 +821,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             const _Notice('Only admins can send messages.')
           else
             MessageInput(
+              focusNode: _inputFocus,
               onSend: _send,
               onTypingChanged: _setTyping,
               onAttach: _attach,
@@ -575,7 +842,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   : _replyTo != null
                   ? InputBanner(
                       icon: Icons.reply_rounded,
-                      title: 'Replying to ${nameOf(_replyTo!.senderId)}',
+                      title: 'Replying to ${senderName(_replyTo!)}',
                       text: _replyTo!.preview,
                       onClose: () => setState(() => _replyTo = null),
                     )
@@ -583,6 +850,78 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
         ],
       ),
+    );
+    return PopScope(
+      canPop: !_searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeSearch();
+      },
+      child: scaffold,
+    );
+  }
+
+  /// The app bar while searching the chat: what to find, which result is
+  /// shown, and arrows to older and newer ones.
+  PreferredSizeWidget _searchBar(
+    List<String> matches, {
+    required bool hasOlder,
+  }) {
+    final current = _match == null ? -1 : matches.indexOf(_match!);
+    final subtext = TextStyle(color: context.subtext, fontSize: 13);
+    return AppBar(
+      backgroundColor: context.surface,
+      titleSpacing: 0,
+      leading: IconButton(
+        tooltip: 'Close search',
+        onPressed: _closeSearch,
+        icon: const Icon(Icons.arrow_back_rounded),
+      ),
+      title: TextField(
+        key: const ValueKey('chat-search'),
+        controller: _searchText,
+        autofocus: true,
+        textInputAction: TextInputAction.search,
+        onChanged: _onQuery,
+        onSubmitted: (_) => _step(older: true),
+        decoration: const InputDecoration(
+          hintText: 'Search…',
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          filled: false,
+          isDense: true,
+          contentPadding: EdgeInsets.zero,
+        ),
+      ),
+      actions: [
+        if (_searchingOlder)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        else if (current >= 0)
+          Text('${current + 1} of ${matches.length}', style: subtext)
+        else if (_searched && _query.isNotEmpty)
+          Text('No results', style: subtext),
+        IconButton(
+          tooltip: 'Older result',
+          onPressed:
+              _query.isEmpty ||
+                  _searchingOlder ||
+                  (current + 1 >= matches.length && !hasOlder)
+              ? null
+              : () => _step(older: true),
+          icon: const Icon(Icons.keyboard_arrow_up_rounded),
+        ),
+        IconButton(
+          tooltip: 'Newer result',
+          onPressed: current > 0 ? () => _step(older: false) : null,
+          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+        ),
+      ],
     );
   }
 
@@ -601,6 +940,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required bool isGroup,
     required String? myId,
     required String Function(String?) nameOf,
+    required User? Function(Message) authorOf,
   }) {
     // Reversed so the list starts at the bottom (newest message).
     final reversed = state.messages.reversed.toList();
@@ -629,6 +969,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         return false;
       },
       child: ListView.builder(
+        controller: _scroll,
         reverse: true,
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         itemCount: reversed.length + (state.loadingOlder ? 1 : 0),
@@ -654,7 +995,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               newer.senderId != m.senderId ||
               !_sameDay(newer.time, m.time);
 
+          final canReply = actionsFor(m).contains(MessageAction.reply);
           return Column(
+            key: _keyFor(m.id),
             children: [
               if (showDay) _DayChip(label: formatDayHeader(m.time)),
               MessageBubble(
@@ -665,10 +1008,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 isLastInGroup: last,
                 showSender: isGroup && first,
                 onRetry: () => _retry(m),
-                onLongPress: () => _onLongPress(m, myId),
+                onLongPress: (anchor) => _onLongPress(m, myId, anchor),
+                onReply: canReply ? () => _reply(m) : null,
+                onOpenQuote: _jumpTo,
+                onShowReactions: () => _showReactions(m, myId, nameOf),
                 nameOf: nameOf,
                 myId: myId,
-                onReact: (emoji) => _run(() => _conversation.react(m, emoji)),
+                author: authorOf(m),
+                highlighted:
+                    _highlighted == m.id || (_searching && _match == m.id),
+                searchQuery: _searching && _query.isNotEmpty ? _query : null,
               ),
             ],
           );
@@ -678,7 +1027,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 }
 
-/// Instead of the text box.
 /// A group call is on in this chat and the user isn't in it: join it
 /// (MOBILE_INTEGRATION §11, "anyone can join late").
 class _RunningCall extends ConsumerWidget {
@@ -731,6 +1079,7 @@ class _RunningCall extends ConsumerWidget {
   }
 }
 
+/// Instead of the text box.
 class _Notice extends StatelessWidget {
   final String text;
 

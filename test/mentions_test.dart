@@ -1,5 +1,6 @@
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
+import 'package:chat_app/features/conversation/widgets/message_search.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -49,5 +50,62 @@ void main() {
     expect(spans.elementAt(1).style, me);
     expect(spans.elementAt(3).style, mention);
     expect(spans.first.style, isNull);
+  });
+
+  group('chat search', () {
+    const found = TextStyle(backgroundColor: Colors.yellow);
+    const mention = TextStyle(fontWeight: FontWeight.w600);
+
+    test('marks every match, also inside a mention, ignoring case', () {
+      const text = 'Hi @Nimal, nimal is here. NIMAL!';
+      final spans = highlightSpans(
+        mentionSpans(text, const [nimal], mention: mention, me: mention),
+        text,
+        'nimal',
+        found,
+      ).cast<TextSpan>();
+      expect(spans.map((s) => s.text).join(), text);
+      final marked = [
+        for (final span in spans)
+          if (span.style?.backgroundColor == Colors.yellow) span,
+      ];
+      expect(marked.map((s) => s.text), ['Nimal', 'nimal', 'NIMAL']);
+      // The mention keeps its own style too.
+      expect(marked.first.style?.fontWeight, FontWeight.w600);
+    });
+
+    test('finds text and file names, newest first, never hidden ones', () {
+      Message message(
+        String id,
+        String text, {
+        MessageKind kind = MessageKind.text,
+        MessageAttachment? attachment,
+      }) => Message(
+        id: id,
+        text: text,
+        time: DateTime(2026, 12, 7),
+        isMe: false,
+        kind: kind,
+        attachment: attachment,
+      );
+      final messages = [
+        message('1', 'Match eka 2.30ta'),
+        message('2', 'match', kind: MessageKind.deleted),
+        message('3', Message.lockedText, kind: MessageKind.locked),
+        message(
+          '4',
+          '',
+          attachment: const MessageAttachment(
+            kind: AttachmentKind.file,
+            fileName: 'match-tickets.pdf',
+          ),
+        ),
+        message('5', 'See you'),
+        message('6', 'MATCH day'),
+      ];
+      expect(searchMessages(messages, 'match'), ['6', '4', '1']);
+      expect(searchMessages(messages, '  '), isEmpty);
+      expect(searchMessages(messages, '2.3'), ['1']); // not a pattern
+    });
   });
 }

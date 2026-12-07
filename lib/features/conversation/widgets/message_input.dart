@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,8 +12,9 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 
-/// A recorded voice message, ready to send.
-typedef VoiceNote = ({String path, int seconds});
+/// A recorded voice message, ready to send: how loud it was every tenth
+/// of a second (0–1) draws its waveform.
+typedef VoiceNote = ({String path, int seconds, List<double> levels});
 
 /// The text to send, and the group members "@"-mentioned in it.
 typedef SendText = void Function(String text, List<Mention> mentions);
@@ -38,6 +40,9 @@ class MessageInput extends ConsumerStatefulWidget {
   /// Groups: who typing "@" offers to mention (not the user).
   final List<ChatMember> mentionable;
 
+  /// The text box's focus, e.g. to start typing a reply after a swipe.
+  final FocusNode? focusNode;
+
   const MessageInput({
     super.key,
     required this.onSend,
@@ -47,6 +52,7 @@ class MessageInput extends ConsumerStatefulWidget {
     this.banner,
     this.editingText,
     this.mentionable = const [],
+    this.focusNode,
   });
 
   @override
@@ -55,7 +61,8 @@ class MessageInput extends ConsumerStatefulWidget {
 
 class _MessageInputState extends ConsumerState<MessageInput> {
   final _controller = TextEditingController();
-  final _focus = FocusNode();
+  FocusNode? _ownFocus;
+  FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
   bool _hasText = false;
 
   /// Members picked from the "@" list; sent if their name is still there.
@@ -69,6 +76,10 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   bool _recording = false;
   Duration _recorded = Duration.zero;
   Timer? _ticker;
+
+  /// How loud the recording is, every tenth of a second (0–1).
+  final _levels = <double>[];
+  StreamSubscription<Amplitude>? _amplitude;
 
   @override
   void initState() {
@@ -153,10 +164,11 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _amplitude?.cancel();
     if (_recording) _recorder?.cancel();
     _recorder?.dispose();
     _controller.dispose();
-    _focus.dispose();
+    _ownFocus?.dispose();
     super.dispose();
   }
 
@@ -203,7 +215,16 @@ class _MessageInputState extends ConsumerState<MessageInput> {
     setState(() {
       _recording = true;
       _recorded = Duration.zero;
+      _levels.clear();
     });
+    _amplitude = recorder
+        .onAmplitudeChanged(const Duration(milliseconds: 100))
+        .listen((a) {
+          if (!mounted || !_recording) return;
+          // dBFS: about -45 is a quiet room, 0 is as loud as it gets.
+          final level = ((a.current + 45) / 45).clamp(0.05, 1.0);
+          setState(() => _levels.add(level.isNaN ? 0.05 : level));
+        });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _recorded += const Duration(seconds: 1));
     });
@@ -212,8 +233,11 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   Future<void> _stopRecording({required bool send}) async {
     _ticker?.cancel();
     _ticker = null;
+    await _amplitude?.cancel();
+    _amplitude = null;
     final recorder = _recorder;
     final seconds = _recorded.inSeconds;
+    final levels = List<double>.of(_levels);
     setState(() => _recording = false);
     if (recorder == null) return;
     if (!send) {
@@ -230,7 +254,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
       }
       return;
     }
-    widget.onVoice?.call((path: path, seconds: seconds));
+    widget.onVoice?.call((path: path, seconds: seconds, levels: levels));
   }
 
   @override
@@ -279,9 +303,13 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                           const SizedBox(width: 8),
                           Text(formatDuration(_recorded)),
                           const SizedBox(width: 12),
-                          Text(
-                            'Recording…',
-                            style: TextStyle(color: context.subtext),
+                          Expanded(
+                            child: _levels.isEmpty
+                                ? Text(
+                                    'Recording…',
+                                    style: TextStyle(color: context.subtext),
+                                  )
+                                : _LiveBars(levels: _levels, color: primary),
                           ),
                         ],
                       ),
@@ -347,6 +375,60 @@ class _MessageInputState extends ConsumerState<MessageInput> {
       ),
     );
   }
+}
+
+/// The recording's loudness so far, newest on the right, as on WhatsApp.
+class _LiveBars extends StatelessWidget {
+  final List<double> levels;
+  final Color color;
+
+  const _LiveBars({required this.levels, required this.color});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    key: const ValueKey('recording-bars'),
+    height: 28,
+    child: CustomPaint(
+      painter: _LiveBarsPainter(List.of(levels), color),
+      size: Size.infinite,
+    ),
+  );
+}
+
+class _LiveBarsPainter extends CustomPainter {
+  final List<double> levels;
+  final Color color;
+
+  _LiveBarsPainter(this.levels, this.color);
+
+  static const _bar = 3.0;
+  static const _gap = 2.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = _bar
+      ..strokeCap = StrokeCap.round;
+    final fits = (size.width / (_bar + _gap)).floor();
+    final shown = levels.length > fits
+        ? levels.sublist(levels.length - fits)
+        : levels;
+    final middle = size.height / 2;
+    for (var i = 0; i < shown.length; i++) {
+      final x = size.width - (shown.length - i) * (_bar + _gap) + _bar / 2;
+      final half = math.max(1.5, shown[i] * (size.height / 2 - 1));
+      canvas.drawLine(
+        Offset(x, middle - half),
+        Offset(x, middle + half),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LiveBarsPainter old) =>
+      old.levels.length != levels.length || old.color != color;
 }
 
 /// Group members matching what's typed after "@".

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 class User {
@@ -371,6 +372,9 @@ class MessageAttachment {
   /// picture before the video is downloaded.
   final String? thumbnail;
 
+  /// Voice notes: how loud each part is, 0–100, to draw the waveform.
+  final List<int>? waveform;
+
   /// The file on this device: being sent, or already downloaded.
   final String? localPath;
 
@@ -387,6 +391,7 @@ class MessageAttachment {
     this.width,
     this.height,
     this.thumbnail,
+    this.waveform,
     this.localPath,
   });
 
@@ -409,7 +414,23 @@ class MessageAttachment {
     width: _int(json['width']),
     height: _int(json['height']),
     thumbnail: json['thumbnail'] as String?,
+    waveform: _waveform(json['waveform']),
   );
+
+  /// Base64 of one byte per bar, as [toPayload] writes it.
+  static List<int>? _waveform(Object? value) {
+    try {
+      final bytes = switch (value) {
+        String() => base64Decode(value),
+        List() => [for (final level in value) (level as num).toInt()],
+        _ => null,
+      };
+      if (bytes == null || bytes.isEmpty) return null;
+      return [for (final level in bytes.take(128)) level.clamp(0, 100)];
+    } on Object {
+      return null;
+    }
+  }
 
   /// An attachment only the server describes: it can't be opened here.
   factory MessageAttachment.fromServer(Map<String, dynamic> json) =>
@@ -434,6 +455,9 @@ class MessageAttachment {
     'height': ?height,
     'durationSeconds': ?durationSeconds,
     'thumbnail': ?thumbnail,
+    'waveform': ?(waveform == null
+        ? null
+        : base64Encode([for (final level in waveform!) level.clamp(0, 100)])),
   };
 
   /// Has what's needed to download and decrypt it, or is on this device.
@@ -467,6 +491,7 @@ class MessageAttachment {
     width: width,
     height: height,
     thumbnail: thumbnail,
+    waveform: waveform,
     localPath: localPath ?? this.localPath,
   );
 }

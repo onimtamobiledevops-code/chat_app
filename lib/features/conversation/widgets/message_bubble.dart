@@ -5,6 +5,15 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import 'attachment_view.dart';
+import 'message_actions.dart';
+import 'message_search.dart';
+import 'swipe_to_reply.dart';
+
+/// A search result in a message, as WhatsApp marks it.
+const _found = TextStyle(
+  backgroundColor: Color(0xFFFFE082),
+  color: Color(0xFF1B1B1B),
+);
 
 class MessageBubble extends StatelessWidget {
   final Message message;
@@ -18,8 +27,18 @@ class MessageBubble extends StatelessWidget {
   /// Tapping a message that failed to send.
   final VoidCallback? onRetry;
 
-  /// Opens the message's actions: react, reply, edit, delete, …
-  final VoidCallback? onLongPress;
+  /// Opens the message's actions: react, reply, edit, delete, … With the
+  /// bubble's place on screen, for the menu to sit around it.
+  final ValueChanged<Rect>? onLongPress;
+
+  /// Swiped to the right: reply to it.
+  final VoidCallback? onReply;
+
+  /// Tapped the message a reply quotes: go to it.
+  final ValueChanged<String>? onOpenQuote;
+
+  /// Tapped the reactions under it: who reacted.
+  final VoidCallback? onShowReactions;
 
   /// A name for a user id, e.g. "You" or "Nimal", for reply quotes and
   /// reactions.
@@ -28,8 +47,14 @@ class MessageBubble extends StatelessWidget {
   /// The signed-in user, to show which reaction is theirs.
   final String? myId;
 
-  /// Tapping a reaction: toggles that emoji for the user.
-  final ValueChanged<String>? onReact;
+  /// Who sent it, for a voice note's photo.
+  final User? author;
+
+  /// Briefly lit up, e.g. after jumping to it from a reply.
+  final bool highlighted;
+
+  /// What's being searched for in the chat: marked in the text.
+  final String? searchQuery;
 
   const MessageBubble({
     super.key,
@@ -40,24 +65,27 @@ class MessageBubble extends StatelessWidget {
     this.showSender = false,
     this.onRetry,
     this.onLongPress,
+    this.onReply,
+    this.onOpenQuote,
+    this.onShowReactions,
     this.nameOf,
     this.myId,
-    this.onReact,
+    this.author,
+    this.highlighted = false,
+    this.searchQuery,
   });
 
   @override
   Widget build(BuildContext context) {
     if (message.kind == MessageKind.system) return _system(context);
-    Widget bubble = _bubble(context);
-    if (message.reactions.isNotEmpty) {
-      bubble = Column(
-        crossAxisAlignment: message.isMe
-            ? CrossAxisAlignment.end
-            : CrossAxisAlignment.start,
-        children: [bubble, _reactions(context)],
-      );
-    }
-    bubble = GestureDetector(onLongPress: onLongPress, child: bubble);
+    Widget bubble = SwipeToReply(onReply: onReply, child: _bubble(context));
+    bubble = AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      color: highlighted
+          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.16)
+          : Colors.transparent,
+      child: bubble,
+    );
     if (message.status != MessageStatus.failed) return bubble;
     return GestureDetector(
       onTap: onRetry,
@@ -118,158 +146,220 @@ class MessageBubble extends StatelessWidget {
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
+    final query = muted ? '' : searchQuery ?? '';
+    final found = searchMatches(message.text, query).isNotEmpty;
+
+    final isVoice =
+        hasFile &&
+        message.attachment!.kind == AttachmentKind.voice &&
+        message.text.isEmpty;
+    final meta = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (message.isEdited && !muted)
+          Text('edited · ', style: TextStyle(color: metaColor, fontSize: 11)),
+        Text(
+          formatClock(message.time),
+          style: TextStyle(color: metaColor, fontSize: 11),
+        ),
+        if (isMe) ...[
+          const SizedBox(width: 3),
+          StatusTicks(status: message.status, color: metaColor),
+        ],
+      ],
+    );
+    final reactions = message.reactions.isNotEmpty && !muted;
+
+    final bubble = Builder(
+      builder: (context) => GestureDetector(
+        onLongPress: onLongPress == null
+            ? null
+            : () {
+                final box = context.findRenderObject() as RenderBox?;
+                if (box == null || !box.hasSize) return;
+                onLongPress!(box.localToGlobal(Offset.zero) & box.size);
+              },
+        child: Container(
+          padding: hasFile
+              ? const EdgeInsets.fromLTRB(6, 6, 6, 6)
+              : const EdgeInsets.fromLTRB(14, 10, 12, 8),
+          decoration: BoxDecoration(
+            gradient: isMe
+                ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [primary, Color.lerp(primary, Colors.black, 0.22)!],
+                  )
+                : null,
+            color: isMe ? null : context.incomingBubble,
+            borderRadius: radius,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: context.isDark ? 0 : 0.04,
+                ),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (message.isForwarded && !muted)
+                _padded(
+                  hasFile,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.shortcut_rounded, size: 14, color: metaColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Forwarded',
+                        style: TextStyle(
+                          color: metaColor,
+                          fontSize: 12,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (showSender && !isMe && message.senderName != null)
+                _padded(
+                  hasFile,
+                  Text(
+                    message.senderName!,
+                    style: TextStyle(
+                      color: primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              if (message.replyTo != null && !muted)
+                _ReplyQuote(
+                  reply: message.replyTo!,
+                  name: nameOf?.call(message.replyTo!.senderId),
+                  isMe: isMe,
+                  textColor: textColor,
+                  metaColor: metaColor,
+                  onTap: onOpenQuote == null
+                      ? null
+                      : () => onOpenQuote!(message.replyTo!.messageId),
+                ),
+              if (hasFile) ...[
+                AttachmentView(
+                  key: ValueKey('file-${message.id}'),
+                  message: message,
+                  textColor: textColor,
+                  metaColor: metaColor,
+                  author: author,
+                  footer: isVoice ? meta : null,
+                ),
+                if (!isVoice) const SizedBox(height: 4),
+              ],
+              if (!isVoice)
+                _padded(
+                  hasFile,
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.end,
+                    spacing: 8,
+                    children: [
+                      if (message.text.isNotEmpty &&
+                          !muted &&
+                          (hasMentions || found))
+                        Text.rich(
+                          TextSpan(
+                            children: highlightSpans(
+                              mentionSpans(
+                                message.text,
+                                message.mentions,
+                                myId: myId,
+                                mention: TextStyle(
+                                  color: isMe
+                                      ? const Color(0xFFB3E5FC)
+                                      : AppColors.accent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                me: TextStyle(
+                                  color: isMe ? Colors.white : primary,
+                                  fontWeight: FontWeight.w700,
+                                  backgroundColor:
+                                      (isMe ? Colors.white : primary)
+                                          .withValues(alpha: 0.16),
+                                ),
+                              ),
+                              message.text,
+                              query,
+                              _found,
+                            ),
+                          ),
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: fontSize,
+                            height: 1.3,
+                          ),
+                        )
+                      else if (message.text.isNotEmpty)
+                        Text(
+                          message.text,
+                          style: TextStyle(
+                            color: muted ? metaColor : textColor,
+                            fontSize: fontSize,
+                            fontStyle: muted
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            height: 1.3,
+                          ),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: meta,
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: EdgeInsets.only(
+      child: Padding(
+        padding: EdgeInsets.only(
           left: isMe ? 64 : 0,
           right: isMe ? 0 : 64,
           top: isFirstInGroup ? 8 : 2,
         ),
-        padding: hasFile
-            ? const EdgeInsets.fromLTRB(6, 6, 6, 6)
-            : const EdgeInsets.fromLTRB(14, 10, 12, 8),
-        decoration: BoxDecoration(
-          gradient: isMe
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [primary, Color.lerp(primary, Colors.black, 0.22)!],
-                )
-              : null,
-          color: isMe ? null : context.incomingBubble,
-          borderRadius: radius,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: context.isDark ? 0 : 0.04),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (message.isForwarded && !muted)
-              _padded(
-                hasFile,
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.shortcut_rounded, size: 14, color: metaColor),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Forwarded',
-                      style: TextStyle(
-                        color: metaColor,
-                        fontSize: 12,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (showSender && !isMe && message.senderName != null)
-              _padded(
-                hasFile,
-                Text(
-                  message.senderName!,
-                  style: TextStyle(
-                    color: primary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            if (message.replyTo != null && !muted)
-              _ReplyQuote(
-                reply: message.replyTo!,
-                name: nameOf?.call(message.replyTo!.senderId),
-                isMe: isMe,
-                textColor: textColor,
-                metaColor: metaColor,
-              ),
-            if (hasFile) ...[
-              AttachmentView(
-                key: ValueKey('file-${message.id}'),
-                message: message,
-                textColor: textColor,
-                metaColor: metaColor,
-              ),
-              const SizedBox(height: 4),
-            ],
-            _padded(
-              hasFile,
-              Wrap(
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.end,
-                spacing: 8,
+        child: reactions
+            // The reactions sit on the bubble's bottom edge, inside the
+            // stack so they can be tapped.
+            ? Stack(
+                alignment: isMe ? Alignment.bottomRight : Alignment.bottomLeft,
                 children: [
-                  if (message.text.isNotEmpty && !muted && hasMentions)
-                    Text.rich(
-                      TextSpan(
-                        children: mentionSpans(
-                          message.text,
-                          message.mentions,
-                          myId: myId,
-                          mention: TextStyle(
-                            color: isMe
-                                ? const Color(0xFFB3E5FC)
-                                : AppColors.accent,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          me: TextStyle(
-                            color: isMe ? Colors.white : primary,
-                            fontWeight: FontWeight.w700,
-                            backgroundColor: (isMe ? Colors.white : primary)
-                                .withValues(alpha: 0.16),
-                          ),
-                        ),
-                      ),
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: fontSize,
-                        height: 1.3,
-                      ),
-                    )
-                  else if (message.text.isNotEmpty)
-                    Text(
-                      message.text,
-                      style: TextStyle(
-                        color: muted ? metaColor : textColor,
-                        fontSize: fontSize,
-                        fontStyle: muted ? FontStyle.italic : FontStyle.normal,
-                        height: 1.3,
-                      ),
-                    ),
                   Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (message.isEdited && !muted)
-                          Text(
-                            'edited · ',
-                            style: TextStyle(color: metaColor, fontSize: 11),
-                          ),
-                        Text(
-                          formatClock(message.time),
-                          style: TextStyle(color: metaColor, fontSize: 11),
-                        ),
-                        if (isMe) ...[
-                          const SizedBox(width: 3),
-                          StatusTicks(status: message.status, color: metaColor),
-                        ],
-                      ],
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: bubble,
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(
+                      left: isMe ? 0 : 12,
+                      right: isMe ? 12 : 0,
+                    ),
+                    child: _ReactionPill(
+                      reactions: message.reactions,
+                      myId: myId,
+                      onTap: onShowReactions,
                     ),
                   ),
                 ],
-              ),
-            ),
-          ],
-        ),
+              )
+            : bubble,
       ),
     );
   }
@@ -278,50 +368,57 @@ class MessageBubble extends StatelessWidget {
   static Widget _padded(bool hasFile, Widget child) => hasFile
       ? Padding(padding: const EdgeInsets.fromLTRB(8, 2, 6, 2), child: child)
       : child;
+}
 
-  /// One chip per emoji, with a count; the user's own is highlighted.
-  Widget _reactions(BuildContext context) {
-    final counts = <String, int>{};
-    for (final reaction in message.reactions) {
-      counts[reaction.emoji] = (counts[reaction.emoji] ?? 0) + 1;
-    }
-    final mine = {
-      for (final reaction in message.reactions)
-        if (reaction.userId == myId) reaction.emoji,
-    };
-    final primary = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: EdgeInsets.only(
-        top: 2,
-        left: message.isMe ? 64 : 8,
-        right: message.isMe ? 8 : 64,
-      ),
-      child: Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          for (final MapEntry(key: emoji, value: count) in counts.entries)
-            InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: onReact == null ? null : () => onReact!(emoji),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: context.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: mine.contains(emoji)
-                        ? primary
-                        : context.subtext.withValues(alpha: 0.25),
-                  ),
-                ),
-                child: Text(
-                  count > 1 ? '$emoji $count' : emoji,
-                  style: const TextStyle(fontSize: 13),
-                ),
+/// The reactions to a message, on the edge of its bubble as on WhatsApp:
+/// up to three emoji and how many reacted.
+class _ReactionPill extends StatelessWidget {
+  final List<Reaction> reactions;
+  final String? myId;
+  final VoidCallback? onTap;
+
+  const _ReactionPill({required this.reactions, this.myId, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final emoji = [for (final entry in reactionCounts(reactions)) entry.key];
+    final label =
+        emoji.take(3).join() +
+        (reactions.length > 1 ? ' ${reactions.length}' : '');
+    final mine = reactions.any((reaction) => reaction.userId == myId);
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(label),
+      tween: Tween(begin: 0.4, end: 1),
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutBack,
+      builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
+      child: Material(
+        color: context.incomingBubble,
+        elevation: 1.5,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: mine
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.6)
+                : Theme.of(context).scaffoldBackgroundColor,
+            width: 1.5,
+          ),
+        ),
+        child: InkWell(
+          key: const ValueKey('reactions'),
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                color: context.subtext,
+                fontWeight: FontWeight.w600,
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -334,6 +431,7 @@ class _ReplyQuote extends StatelessWidget {
   final bool isMe;
   final Color textColor;
   final Color metaColor;
+  final VoidCallback? onTap;
 
   const _ReplyQuote({
     required this.reply,
@@ -341,12 +439,13 @@ class _ReplyQuote extends StatelessWidget {
     required this.isMe,
     required this.textColor,
     required this.metaColor,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final accent = isMe ? Colors.white : Theme.of(context).colorScheme.primary;
-    return Container(
+    final quote = Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
       decoration: BoxDecoration(
@@ -375,6 +474,12 @@ class _ReplyQuote extends StatelessWidget {
           ),
         ],
       ),
+    );
+    if (onTap == null) return quote;
+    return GestureDetector(
+      key: ValueKey('quote-${reply.messageId}'),
+      onTap: onTap,
+      child: quote,
     );
   }
 }

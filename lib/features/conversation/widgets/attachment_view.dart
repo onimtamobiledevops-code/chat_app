@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:just_audio/just_audio.dart';
 
 import '../../../core/media/media_info.dart';
 import '../../../core/utils/format.dart';
@@ -13,6 +12,7 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../view/video_player_screen.dart';
 import 'open_in_app.dart';
+import 'voice_note_view.dart';
 
 /// A sharp first frame of a video on this device, for its bubble.
 final _posterProvider = FutureProvider.autoDispose.family<Uint8List?, String>(
@@ -28,11 +28,19 @@ class AttachmentView extends ConsumerStatefulWidget {
   final Color textColor;
   final Color metaColor;
 
+  /// Voice notes: who recorded it, for their photo.
+  final User? author;
+
+  /// Voice notes: the message's time and ticks, shown inside the player.
+  final Widget? footer;
+
   const AttachmentView({
     super.key,
     required this.message,
     required this.textColor,
     required this.metaColor,
+    this.author,
+    this.footer,
   });
 
   @override
@@ -173,9 +181,13 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     return switch (attachment.kind) {
       AttachmentKind.image => _image(),
       AttachmentKind.video => _video(),
-      AttachmentKind.voice => _VoiceNote(
+      AttachmentKind.voice => VoiceNoteView(
         file: _load(),
-        duration: attachment.durationSeconds,
+        attachment: attachment,
+        messageId: widget.message.id,
+        isMe: widget.message.isMe,
+        author: widget.author,
+        footer: widget.footer,
         color: widget.textColor,
         metaColor: widget.metaColor,
         onRetry: _retry,
@@ -518,140 +530,6 @@ class _FileCard extends StatelessWidget {
       ),
     ),
   );
-}
-
-/// Plays a voice note once its file is ready.
-class _VoiceNote extends StatefulWidget {
-  final Future<File> file;
-  final int? duration;
-  final Color color;
-  final Color metaColor;
-  final VoidCallback onRetry;
-
-  const _VoiceNote({
-    required this.file,
-    required this.duration,
-    required this.color,
-    required this.metaColor,
-    required this.onRetry,
-  });
-
-  @override
-  State<_VoiceNote> createState() => _VoiceNoteState();
-}
-
-class _VoiceNoteState extends State<_VoiceNote> {
-  AudioPlayer? _player;
-  final _subscriptions = <StreamSubscription<Object?>>[];
-  bool _playing = false;
-  bool _failed = false;
-  Duration _position = Duration.zero;
-  Duration? _length;
-
-  @override
-  void dispose() {
-    for (final subscription in _subscriptions) {
-      subscription.cancel();
-    }
-    _player?.dispose();
-    super.dispose();
-  }
-
-  Future<AudioPlayer> _ready() async {
-    final existing = _player;
-    if (existing != null) return existing;
-    final file = await widget.file;
-    final player = AudioPlayer();
-    _player = player;
-    final length = await player.setFilePath(file.path);
-    _subscriptions
-      ..add(
-        player.positionStream.listen((position) {
-          if (mounted) setState(() => _position = position);
-        }),
-      )
-      ..add(
-        player.playerStateStream.listen((state) async {
-          if (state.processingState == ProcessingState.completed) {
-            await player.pause();
-            await player.seek(Duration.zero);
-          }
-          if (mounted) setState(() => _playing = player.playing);
-        }),
-      );
-    if (mounted) setState(() => _length = length);
-    return player;
-  }
-
-  Future<void> _toggle() async {
-    if (_failed) {
-      setState(() => _failed = false);
-      widget.onRetry();
-      return;
-    }
-    try {
-      final player = await _ready();
-      player.playing ? await player.pause() : unawaited(player.play());
-    } catch (e) {
-      debugPrint('Voice note failed: $e');
-      if (mounted) setState(() => _failed = true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final total =
-        _length ??
-        (widget.duration == null ? null : Duration(seconds: widget.duration!));
-    final progress = total == null || total.inMilliseconds == 0
-        ? 0.0
-        : (_position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
-    return SizedBox(
-      width: 220,
-      child: Row(
-        children: [
-          IconButton(
-            onPressed: _toggle,
-            color: widget.color,
-            tooltip: _playing ? 'Pause' : 'Play',
-            icon: Icon(
-              _failed
-                  ? Icons.refresh_rounded
-                  : _playing
-                  ? Icons.pause_rounded
-                  : Icons.play_arrow_rounded,
-              size: 30,
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: progress,
-                  color: widget.color,
-                  backgroundColor: widget.metaColor.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  _failed
-                      ? "Couldn't play"
-                      : formatDuration(
-                          _playing || _position > Duration.zero
-                              ? _position
-                              : total ?? Duration.zero,
-                        ),
-                  style: TextStyle(color: widget.metaColor, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 /// A photo, full screen, to zoom into.

@@ -26,9 +26,11 @@ import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
+import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
+import 'package:chat_app/shared/widgets/avatar.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -476,6 +478,39 @@ Future<void> _leaveAndComeBack(
 
 /// Stands in for downloading and decrypting a file: [open] hands back
 /// a path without touching disk.
+/// Kasun's chat (c2) in two pages of 30: "cricket" is in the newer page
+/// once and in the older page once.
+class _PagedChats extends DummyChatRepository {
+  _PagedChats() : super(DummyChatSource());
+
+  /// The `before` of each page asked for.
+  final pages = <int?>[];
+
+  static final _all = [
+    for (var i = 0; i < 60; i++)
+      Message(
+        id: 'p$i',
+        text: switch (i) {
+          3 => 'Cricket match eka kawadada?',
+          50 => 'Aluth cricket bat ekak gaththa',
+          _ => 'Message $i',
+        },
+        time: DateTime(2026, 12, 1).add(Duration(minutes: i)),
+        isMe: i.isEven,
+        cursor: i,
+      ),
+  ];
+
+  @override
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) async {
+    if (chatId != 'c2') return super.fetchMessages(chatId, before: before);
+    pages.add(before);
+    return before == null
+        ? MessagePage(_all.sublist(30), hasMore: true, nextCursor: 30)
+        : MessagePage(_all.sublist(0, 30));
+  }
+}
+
 class _FakeAttachments extends AttachmentRepository {
   _FakeAttachments() : super(ApiClient());
 
@@ -748,6 +783,42 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
     expect(find.text('3.0 MB'), findsNothing);
+  });
+
+  testWidgets('a voice note shows the sender, a waveform and its length', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: VoiceNoteView(
+              file: Future.value(File('voice.m4a')),
+              attachment: const MessageAttachment(
+                kind: AttachmentKind.voice,
+                durationSeconds: 7,
+                waveform: [10, 60, 100, 40],
+              ),
+              messageId: 'm1',
+              isMe: false,
+              author: const User(id: '94771234567', name: 'Kasun Silva'),
+              color: Colors.black,
+              metaColor: Colors.grey,
+              onRetry: () {},
+              footer: const Text('10:30'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(Avatar), findsOneWidget);
+    expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+    expect(find.byKey(const ValueKey('voice-waveform')), findsOneWidget);
+    expect(find.text('0:07'), findsOneWidget);
+    expect(find.text('10:30'), findsOneWidget);
   });
 
   testWidgets('going to the background locks the app and closes screens', (
@@ -1297,6 +1368,104 @@ void main() {
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Delete for everyone'), findsNothing);
     expect(find.text('Delete for me'), findsOneWidget);
+  });
+
+  testWidgets('swipe to reply, tap the quote, and see who reacted', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+
+    const theirs = 'Machan, match eka balanna enawada?';
+    await tester.drag(find.text(theirs), const Offset(200, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Replying to Kasun Silva'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Ow, enawa');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text(theirs), findsNWidgets(2)); // and its quote
+
+    // The quote takes you back to the message and lights it up.
+    final quote = find.byWidgetPredicate(
+      (w) =>
+          w.key is ValueKey<String> &&
+          (w.key! as ValueKey<String>).value.startsWith('quote-'),
+    );
+    await tester.tap(quote);
+    await tester.pumpAndSettle();
+    expect(find.text("The original message isn't loaded."), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+
+    // A reaction sits on the bubble; tapping it shows who reacted.
+    await tester.longPress(find.text('Ow, enawa'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('❤️'));
+    await tester.pumpAndSettle();
+    expect(find.text('❤️'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('reactions')));
+    await tester.pumpAndSettle();
+    expect(find.text('1 reaction'), findsOneWidget);
+    expect(find.text('You'), findsWidgets);
+    await tester.tap(find.text('Tap to remove'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reactions')), findsNothing);
+  });
+
+  testWidgets('search a chat: results marked, arrows, older pages', (
+    tester,
+  ) async {
+    final chats = _PagedChats();
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search'));
+    await tester.pumpAndSettle();
+    final box = find.byKey(const ValueKey('chat-search'));
+    await tester.enterText(box, 'cricket');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+
+    // The newest result first, marked in the text.
+    expect(find.textContaining(RegExp(r'^1 of [12]$')), findsOneWidget);
+    final newest = tester.widget<Text>(
+      find.text('Aluth cricket bat ekak gaththa'),
+    );
+    final marked = <String>[];
+    newest.textSpan!.visitChildren((span) {
+      if (span is TextSpan && span.style?.backgroundColor != null) {
+        marked.add(span.text!);
+      }
+      return true;
+    });
+    expect(marked, ['cricket']);
+
+    // Up goes to older results, loading the older page for them.
+    await tester.tap(find.byTooltip('Older result'));
+    await tester.pumpAndSettle();
+    expect(chats.pages, contains(30));
+    expect(find.text('2 of 2'), findsOneWidget);
+    expect(find.text('Cricket match eka kawadada?'), findsOneWidget);
+    await tester.tap(find.byTooltip('Newer result'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2'), findsOneWidget);
+
+    await tester.enterText(box, 'football');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('No results'), findsOneWidget);
+
+    // Back closes the search, not the chat.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(box, findsNothing);
+    expect(find.byTooltip('More'), findsOneWidget);
   });
 
   testWidgets('a message forwards to the chats picked', (tester) async {

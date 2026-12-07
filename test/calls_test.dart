@@ -318,9 +318,7 @@ void main() {
     expect(phone.media.single.camera, isTrue);
   });
 
-  testWidgets('a call that ended before it was joined says so', (
-    tester,
-  ) async {
+  testWidgets('a call that ended before it was joined says so', (tester) async {
     final phone = _Phone();
     final calls = await phone.ready();
     phone.calls.joinError = const ApiException('Gone', statusCode: 410);
