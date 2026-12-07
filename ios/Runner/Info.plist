@@ -39,18 +39,20 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a selfie for your ChatWBee sign-up profile, take photos to send in chats, and scan QR codes to link your other devices.</string>
+	<string>Take a selfie for your ChatWBee sign-up profile, take photos to send in chats, scan QR codes to link your other devices, and show yourself in video calls.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>ChatWBee checks which of your contacts' phone numbers are on ChatWBee, so you can chat with them.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record voice messages to send in your chats.</string>
+	<string>Record voice messages to send in your chats, and talk in voice and video calls.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos and videos to send, a photo for your profile or a group, or your chat wallpaper.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>remote-notification</string>
+		<string>voip</string>
 	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>

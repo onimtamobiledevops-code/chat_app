@@ -1,0 +1,564 @@
+import 'dart:convert';
+
+import 'package:chat_app/core/network/api_client.dart';
+import 'package:chat_app/core/notifications/push_notification_service.dart';
+import 'package:chat_app/data/models/call_models.dart';
+import 'package:chat_app/data/models/models.dart';
+import 'package:chat_app/data/repositories/calls_repository.dart';
+import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/calls/providers/call_provider.dart';
+import 'package:chat_app/features/calls/services/call_alerts.dart';
+import 'package:chat_app/features/calls/services/call_media.dart';
+import 'package:chat_app/features/calls/services/ringback.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'call_fakes.dart';
+
+const _kasun = User(id: '+94771234568', name: 'Kasun Silva');
+
+/// Signed in; unlocked unless [unlocked] is false.
+class _SignedIn extends AuthNotifier {
+  _SignedIn({this.unlocked = true});
+
+  final bool unlocked;
+  int locks = 0;
+
+  @override
+  Future<Account?> build() async => Account(
+    user: const User(id: '+94771234567', name: 'Demo User'),
+    status: AccountStatus.approved,
+    device: DeviceStatus(
+      pinStatus: unlocked ? PinStatus.unlocked : PinStatus.locked,
+    ),
+  );
+
+  @override
+  Future<void> lock() async => locks++;
+
+  void enterPin() {
+    final account = state.value!;
+    state = AsyncData(
+      account.copyWith(
+        device: account.device.copyWith(pinStatus: PinStatus.unlocked),
+      ),
+    );
+  }
+}
+
+class _Phone {
+  final calls = FakeCallsRepository();
+  final alerts = FakeCallAlerts();
+  final ringback = FakeRingback();
+  final media = <FakeCallMedia>[];
+  final _SignedIn auth;
+  late final ProviderContainer container;
+
+  _Phone({bool unlocked = true}) : auth = _SignedIn(unlocked: unlocked) {
+    container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(() => auth),
+        callsRepositoryProvider.overrideWithValue(calls),
+        callAlertsProvider.overrideWithValue(alerts),
+        ringbackProvider.overrideWithValue(ringback),
+        callMediaFactoryProvider.overrideWithValue(() {
+          final room = FakeCallMedia();
+          media.add(room);
+          return room;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(callProvider, (_, _) {});
+  }
+
+  Future<CallController> ready() async {
+    await container.read(authProvider.future);
+    return container.read(callProvider.notifier);
+  }
+
+  CallState? get call => container.read(callProvider);
+
+  void push(String msgType, Map<String, String> data) {
+    container
+        .read(callProvider.notifier)
+        .onPush(PushEvent(null, {'msg_type': msgType, ...data}));
+  }
+
+  /// An incoming 1:1 voice call from Nimal.
+  void ring([String callId = 'c2']) => push('20', {
+    'action': 'call_incoming',
+    'callId': callId,
+    'chatId': 'chat-2',
+    'callType': 'audio',
+    'isGroupCall': 'false',
+    'callerId': '+94771234569',
+    'callerName': 'Nimal',
+  });
+}
+
+void main() {
+  testWidgets('a call rings the other phone, connects when answered and '
+      'hangs up', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+
+    final starting = calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    expect(phone.call!.status, 'Calling…');
+    await starting;
+
+    expect(phone.calls.log, ['start chat-1 audio']);
+    expect(phone.alerts.log, ['calling call-1 Kasun Silva']);
+    final room = phone.media.single;
+    expect(room.token, 'token-call-1');
+    expect(room.camera, isFalse);
+    expect(room.log, ['speaker false']); // the earpiece
+    expect(phone.ringback.playing, isTrue);
+
+    phone.push('26', {'action': 'call_ringing', 'callId': 'call-1'});
+    expect(phone.call!.status, 'Ringing…');
+
+    room.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    expect(phone.call!.phase, CallPhase.connected);
+    expect(phone.ringback.playing, isFalse);
+    expect(phone.alerts.log.last, 'connected call-1');
+
+    // Answered calls aren't given up on.
+    await tester.pump(const Duration(seconds: 65));
+    expect(phone.call!.phase, CallPhase.connected);
+
+    await calls.setMicrophone(false);
+    expect(room.log.last, 'mic false');
+    expect(phone.call!.micOn, isFalse);
+
+    await calls.hangUp();
+    expect(phone.calls.log.last, 'end call-1');
+    expect(room.left, isTrue);
+    expect(phone.alerts.log.last, 'end call-1');
+    expect(phone.call!.status, 'Call ended');
+    await tester.pump(CallController.showEndedFor);
+    expect(phone.call, isNull);
+  });
+
+  testWidgets('nobody answers: the call stops after a minute', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.video,
+    );
+    expect(phone.media.single.camera, isTrue);
+    expect(phone.media.single.log, ['speaker true']); // video: loudspeaker
+
+    await tester.pump(CallController.noAnswerAfter);
+    expect(phone.call!.status, 'No answer');
+    expect(phone.calls.log.last, 'end call-1');
+    expect(phone.ringback.playing, isFalse);
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('declined, or missed, the server has already ended it', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    phone.push('22', {'action': 'call_declined', 'callId': 'call-1'});
+    expect(phone.call!.status, 'Call declined');
+    expect(phone.media.single.left, isTrue);
+    expect(phone.calls.log, ['start chat-1 audio']);
+    await tester.pump(CallController.showEndedFor);
+    expect(phone.call, isNull);
+
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    phone.push('25', {'action': 'call_missed', 'callId': 'call-1'});
+    expect(phone.call!.status, 'No answer');
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('one call at a time', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    expect(
+      () => calls.start(
+        chatId: 'chat-3',
+        peer: _kasun,
+        isGroup: false,
+        type: CallType.audio,
+      ),
+      throwsA(isA<CallException>()),
+    );
+    // Another call ringing in meanwhile rings out.
+    phone.ring('c9');
+    expect(phone.call!.callId, 'call-1');
+    expect(phone.alerts.log, isNot(contains('ring c9')));
+
+    await calls.hangUp();
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('an incoming call rings, and is answered in the app', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    phone.ring();
+    await tester.pump();
+    expect(phone.call!.phase, CallPhase.incoming);
+    expect(phone.call!.peer.name, 'Nimal');
+    expect(phone.call!.status, 'Incoming voice call');
+    expect(phone.alerts.log, ['ring c2']);
+    expect(phone.calls.log, ['ringing c2']);
+
+    // The same push again changes nothing.
+    phone.ring();
+    expect(phone.alerts.log, ['ring c2']);
+
+    await calls.answer();
+    expect(phone.alerts.log, contains('answered in app c2'));
+    expect(phone.calls.log.last, 'join c2');
+    expect(phone.media.single.token, 'token-c2');
+    expect(phone.call!.phase, CallPhase.connected);
+
+    phone.push('23', {'action': 'call_ended', 'callId': 'c2'});
+    expect(phone.call!.status, 'Call ended');
+    expect(phone.media.single.left, isTrue);
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('answered on another phone, this one stops ringing', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    await phone.ready();
+    phone.ring();
+    await tester.pump();
+    phone.push('27', {'action': 'call_answered_elsewhere', 'callId': 'c2'});
+    expect(phone.call, isNull);
+    expect(phone.alerts.log.last, 'end c2');
+    expect(phone.calls.log, ['ringing c2']);
+  });
+
+  testWidgets('declined in the system UI tells the server', (tester) async {
+    final phone = _Phone();
+    await phone.ready();
+    phone.ring();
+    await tester.pump();
+    phone.alerts.act(const CallDeclined('c2'));
+    await tester.pump();
+    expect(phone.call, isNull);
+    expect(phone.calls.log, ['ringing c2', 'decline c2']);
+  });
+
+  testWidgets('missed: a missed call notification is left behind', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    await phone.ready();
+    phone.ring();
+    await tester.pump();
+    phone.push('25', {'action': 'call_missed', 'callId': 'c2'});
+    expect(phone.call, isNull);
+    expect(phone.alerts.log.last, 'missed c2');
+  });
+
+  testWidgets('answered from the lock screen, it joins after the PIN', (
+    tester,
+  ) async {
+    final phone = _Phone(unlocked: false);
+    await phone.ready();
+    phone.alerts.act(
+      CallAccepted(
+        'c3',
+        call: IncomingCall.fromPush({
+          'callId': 'c3',
+          'chatId': 'chat-3',
+          'callType': 'video',
+          'isGroupCall': false,
+          'callerId': '+94771234568',
+          'callerName': 'Kasun Silva',
+        }),
+      ),
+    );
+    await tester.pump();
+    expect(phone.call!.waitingForPin, isTrue);
+    expect(phone.call!.status, 'Enter your PIN');
+    expect(phone.calls.log, isEmpty); // A locked app can't join.
+
+    phone.auth.enterPin();
+    await tester.pump();
+    expect(phone.calls.log, ['join c3']);
+    expect(phone.call!.phase, CallPhase.connected);
+    expect(phone.media.single.camera, isTrue);
+  });
+
+  testWidgets('a call that ended before it was joined says so', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    phone.calls.joinError = const ApiException('Gone', statusCode: 410);
+    phone.ring();
+    await tester.pump();
+    await calls.answer();
+    expect(phone.call!.status, 'The call has ended');
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('a running group call can be joined; it goes on when one '
+      'person leaves', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.joinRunning(
+      chatId: 'g1',
+      group: const User(id: 'g1', name: 'Team Ballys'),
+      call: const CallInfo(
+        callId: 'g-call',
+        chatId: 'g1',
+        isGroup: true,
+        status: 'ongoing',
+        callerName: 'Kasun Silva',
+      ),
+    );
+    expect(phone.alerts.log.first, 'calling g-call Team Ballys');
+    expect(phone.calls.log, ['join g-call']);
+    expect(phone.call!.phase, CallPhase.connected);
+    expect(phone.call!.status, 'Waiting for others…');
+
+    final room = phone.media.single;
+    room.emit(const RemoteJoined('+94771234568'));
+    room.emit(const RemoteJoined('+94771234569'));
+    await tester.pump();
+    expect(phone.call!.status, '3 people on the call');
+
+    room.emit(const RemoteLeft('+94771234568'));
+    await tester.pump();
+    expect(phone.call!.phase, CallPhase.connected);
+    expect(phone.call!.others, 1);
+
+    await calls.invite('+94771234570');
+    expect(phone.calls.log.last, 'invite g-call +94771234570');
+  });
+
+  testWidgets('a 1:1 call ends when the other person leaves', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    final room = phone.media.single;
+    room.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    room.emit(const RemoteLeft('+94771234568'));
+    await tester.pump();
+    expect(phone.call!.status, 'Call ended');
+    expect(phone.calls.log.last, 'end call-1');
+    await tester.pump(CallController.showEndedFor);
+  });
+
+  testWidgets('calls rung while the app was closed are picked up', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.alerts.shown = [
+      SystemCall(
+        'c5',
+        call: IncomingCall.fromPush({
+          'callId': 'c5',
+          'callerId': '+94771234569',
+          'callerName': 'Nimal',
+        }),
+      ),
+    ];
+    await phone.ready();
+    await tester.pump();
+    expect(phone.call!.phase, CallPhase.incoming);
+    expect(phone.calls.log, ['ringing c5']);
+    // Already ringing in the system UI: not rung again.
+    expect(phone.alerts.log, isEmpty);
+  });
+
+  group('CallsRepository', () {
+    CallsRepository repository(
+      Future<http.Response> Function(http.Request request) handler,
+    ) => CallsRepository(ApiClient(httpClient: MockClient(handler)));
+
+    http.Response json(Object body, [int status = 200]) =>
+        http.Response(jsonEncode(body), status);
+
+    test('a call already running in the chat is joined instead', () async {
+      final requests = <String>[];
+      final calls = repository((request) async {
+        requests.add('${request.method} ${request.url.path}');
+        if (request.url.path.endsWith('/calls/start')) {
+          return json({
+            'success': false,
+            'error': 'A call is already active',
+            'callId': 'running',
+          }, 409);
+        }
+        return json({
+          'success': true,
+          'callId': 'running',
+          'roomName': 'call-running',
+          'livekitUrl': 'wss://lk',
+          'token': 'jwt',
+          'callType': 'video',
+          'isGroupCall': true,
+        });
+      });
+      final join = await calls.start('chat-1', CallType.audio);
+      expect(join.callId, 'running');
+      expect(join.type, CallType.video);
+      expect(join.isGroup, isTrue);
+      expect(requests, [
+        'POST /api/calls/start',
+        'POST /api/calls/running/join',
+      ]);
+    });
+
+    test('calls switched off on the server say so', () async {
+      final calls = repository(
+        (_) async => json({'success': false, 'error': 'disabled'}, 503),
+      );
+      await expectLater(
+        calls.start('chat-1', CallType.audio),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.message,
+            'message',
+            contains("aren't available"),
+          ),
+        ),
+      );
+    });
+
+    test('history reads a page and its cursor', () async {
+      late Uri asked;
+      final calls = repository((request) async {
+        asked = request.url;
+        return json({
+          'success': true,
+          'hasMore': true,
+          'nextCursor': 1763380000000,
+          'calls': [
+            {
+              'callId': 'c1',
+              'chatId': 'chat-1',
+              'callType': 'audio',
+              'isGroupCall': false,
+              'direction': 'incoming',
+              'status': 'missed',
+              'createdAt': '2026-12-07T10:00:00Z',
+              'otherParticipants': [
+                {'userId': '+94771234568', 'name': 'Kasun Silva'},
+              ],
+            },
+            {
+              'callId': 'c2',
+              'chatId': 'g1',
+              'callType': 'video',
+              'isGroupCall': true,
+              'direction': 'outgoing',
+              'status': 'completed',
+              'createdAt': '2026-12-07T09:00:00Z',
+              'answeredAt': '2026-12-07T09:00:05Z',
+              'endedAt': '2026-12-07T09:05:37Z',
+              'groupName': 'Team Ballys',
+            },
+          ],
+        });
+      });
+      final page = await calls.history(limit: 20, before: 99);
+      expect(asked.queryParameters, {'limit': '20', 'before': '99'});
+      expect(page.nextCursor, 1763380000000);
+      final [missed, group] = page.calls;
+      expect(missed.isMissed, isTrue);
+      expect(missed.peer.name, 'Kasun Silva');
+      expect(group.peer.name, 'Team Ballys');
+      expect(group.duration, const Duration(minutes: 5, seconds: 32));
+      expect(group.isMissed, isFalse);
+    });
+
+    test("a chat's running call", () async {
+      final calls = repository(
+        (_) async => json({
+          'success': true,
+          'active': true,
+          'call': {
+            'callId': 'c1',
+            'chatId': 'g1',
+            'callType': 'audio',
+            'isGroupCall': true,
+            'status': 'ongoing',
+            'callerName': 'Kasun Silva',
+          },
+        }),
+      );
+      final call = await calls.activeCall('g1');
+      expect(call!.isLive, isTrue);
+      expect(call.callerName, 'Kasun Silva');
+    });
+  });
+
+  test('a group call push shows the group, and keeps what answering '
+      'needs', () {
+    final call = IncomingCall.fromPush({
+      'msg_type': '20',
+      'callId': 'c1',
+      'chatId': 'g1',
+      'callType': 'video',
+      'isGroupCall': 'true',
+      'callerId': '+94771234568',
+      'callerName': 'Kasun Silva',
+      'chatTitle': 'Team Ballys',
+      'callerImageUrl': 'https://example.com/g.png',
+    })!;
+    expect(call.isGroup, isTrue);
+    expect(call.type, CallType.video);
+    expect(call.peer.name, 'Team Ballys');
+    expect(call.peer.photoUrl, 'https://example.com/g.png');
+
+    final again = IncomingCall.fromPush(call.toExtra())!;
+    expect(again.chatId, 'g1');
+    expect(again.isGroup, isTrue);
+    expect(again.callerName, 'Kasun Silva');
+    expect(IncomingCall.fromPush({'callerName': 'x'}), isNull);
+  });
+
+  test('the ringback tone is a valid WAV file', () {
+    final wav = ToneRingback.ringbackWav();
+    expect(ascii.decode(wav.sublist(0, 4)), 'RIFF');
+    expect(ascii.decode(wav.sublist(8, 12)), 'WAVE');
+    expect(wav.length, 44 + 8000 * 4 * 2);
+  });
+}

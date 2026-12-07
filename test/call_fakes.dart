@@ -1,0 +1,168 @@
+import 'dart:async';
+
+import 'package:chat_app/core/network/api_client.dart';
+import 'package:chat_app/data/models/call_models.dart';
+import 'package:chat_app/data/repositories/calls_repository.dart';
+import 'package:chat_app/features/calls/services/call_alerts.dart';
+import 'package:chat_app/features/calls/services/call_media.dart';
+import 'package:chat_app/features/calls/services/ringback.dart';
+import 'package:livekit_client/livekit_client.dart' show Room;
+
+/// Stands in for the phone's call UI (CallKit / the Android notification).
+class FakeCallAlerts implements CallAlerts {
+  final _actions = StreamController<CallAction>.broadcast();
+  final log = <String>[];
+  List<SystemCall> shown = const [];
+
+  /// The user did [action] in the system UI.
+  void act(CallAction action) => _actions.add(action);
+
+  @override
+  Stream<CallAction> get actions => _actions.stream;
+
+  @override
+  Stream<void> get voipTokenChanges => const Stream.empty();
+
+  @override
+  Future<void> ring(IncomingCall call) async => log.add('ring ${call.callId}');
+
+  @override
+  Future<void> answeredInApp(IncomingCall call) async =>
+      log.add('answered in app ${call.callId}');
+
+  @override
+  Future<void> calling(
+    String callId, {
+    required String name,
+    required String handle,
+    required bool video,
+  }) async => log.add('calling $callId $name');
+
+  @override
+  Future<void> connected(String callId) async => log.add('connected $callId');
+
+  @override
+  Future<void> end(String callId, {bool missed = false}) async =>
+      log.add('${missed ? 'missed' : 'end'} $callId');
+
+  @override
+  Future<List<SystemCall>> active() async => shown;
+
+  @override
+  Future<String?> voipToken() async => null;
+}
+
+/// Stands in for the LiveKit room.
+class FakeCallMedia implements CallMedia {
+  final _events = StreamController<CallMediaEvent>.broadcast();
+  final log = <String>[];
+  String? url;
+  String? token;
+  bool? camera;
+  bool left = false;
+
+  /// Something happened in the room.
+  void emit(CallMediaEvent event) => _events.add(event);
+
+  @override
+  Stream<CallMediaEvent> get events => _events.stream;
+
+  @override
+  Room? get room => null;
+
+  @override
+  int get remoteCount => 0;
+
+  @override
+  Future<void> connect(String url, String token, {required bool camera}) async {
+    this.url = url;
+    this.token = token;
+    this.camera = camera;
+  }
+
+  @override
+  Future<void> setMicrophone(bool on) async => log.add('mic $on');
+
+  @override
+  Future<void> setCamera(bool on) async => log.add('camera $on');
+
+  @override
+  Future<void> switchCamera() async => log.add('switch camera');
+
+  @override
+  Future<void> setSpeaker(bool on) async => log.add('speaker $on');
+
+  @override
+  Future<void> disconnect() async => left = true;
+}
+
+class FakeRingback implements Ringback {
+  bool playing = false;
+
+  @override
+  Future<void> start() async => playing = true;
+
+  @override
+  Future<void> stop() async => playing = false;
+}
+
+/// The calls API: every call is answered with a LiveKit token.
+class FakeCallsRepository extends CallsRepository {
+  FakeCallsRepository() : super(ApiClient());
+
+  final log = <String>[];
+  List<CallLogEntry> recent = const [];
+  CallInfo? running;
+
+  /// Makes `join` fail, e.g. with a 410 when the call is over.
+  Object? joinError;
+
+  CallJoin _join(String callId, CallType type, {bool isGroup = false}) =>
+      CallJoin(
+        callId: callId,
+        livekitUrl: 'wss://livekit.test',
+        token: 'token-$callId',
+        type: type,
+        isGroup: isGroup,
+      );
+
+  @override
+  Future<CallJoin> start(String chatId, CallType type) async {
+    log.add('start $chatId ${type.name}');
+    return _join('call-1', type);
+  }
+
+  @override
+  Future<bool> ringing(String callId) async {
+    log.add('ringing $callId');
+    return true;
+  }
+
+  @override
+  Future<CallJoin> join(String callId) async {
+    log.add('join $callId');
+    final error = joinError;
+    if (error != null) throw error;
+    return _join(callId, running?.type ?? CallType.audio);
+  }
+
+  @override
+  Future<void> decline(String callId) async => log.add('decline $callId');
+
+  @override
+  Future<bool> end(String callId, {String reason = 'hangup'}) async {
+    log.add('end $callId');
+    return true;
+  }
+
+  @override
+  Future<void> invite(String callId, String userId) async =>
+      log.add('invite $callId $userId');
+
+  @override
+  Future<CallHistoryPage> history({int limit = 30, int? before}) async =>
+      CallHistoryPage(recent);
+
+  @override
+  Future<CallInfo?> activeCall(String chatId) async => running;
+}

@@ -6,6 +6,7 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
 import '../../groups/view/new_group_screen.dart';
@@ -119,6 +120,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ? const SettingsScreen()
           : _tab == 2
           ? const ContactsScreen()
+          : _tab == 1
+          ? const CallsScreen()
           : SafeArea(
               bottom: false,
               child: CustomScrollView(
@@ -218,7 +221,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ],
               ),
             ),
-      floatingActionButton: _tab >= 2
+      floatingActionButton: _tab != 0
           ? null
           : FloatingActionButton(
               tooltip: 'New chat',

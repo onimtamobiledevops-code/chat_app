@@ -7,15 +7,21 @@ import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
+import 'package:chat_app/data/models/call_models.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
+import 'package:chat_app/data/repositories/calls_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
 import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/calls/services/call_alerts.dart';
+import 'package:chat_app/features/calls/services/call_media.dart';
+import 'package:chat_app/features/calls/services/ringback.dart';
+import 'package:chat_app/features/calls/view/call_screen.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
@@ -31,6 +37,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+
+import 'call_fakes.dart';
 
 /// Stands in for Firebase Phone Auth and the ChatWBee API, including the
 /// server-side App PIN and device linking.
@@ -377,6 +385,8 @@ Future<FakeAuthRepository> _pumpApp(
   AddressBook? addressBook,
   DummyChatRepository? chats,
   GroupsRepository? groups,
+  FakeCallsRepository? calls,
+  List<FakeCallMedia>? rooms,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -396,6 +406,14 @@ Future<FakeAuthRepository> _pumpApp(
         if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
         pushHandlerProvider.overrideWith((ref) {}),
+        callAlertsProvider.overrideWithValue(FakeCallAlerts()),
+        ringbackProvider.overrideWithValue(FakeRingback()),
+        if (calls != null) callsRepositoryProvider.overrideWithValue(calls),
+        callMediaFactoryProvider.overrideWithValue(() {
+          final room = FakeCallMedia();
+          rooms?.add(room);
+          return room;
+        }),
       ],
       child: const ChatApp(),
     ),
@@ -1467,6 +1485,114 @@ void main() {
         mentionsMe ? findsOneWidget : findsNothing,
       );
     }
+  });
+
+  testWidgets('a call from a chat shows the call screen, and the bar while '
+      'it is closed', (tester) async {
+    final calls = FakeCallsRepository();
+    final rooms = <FakeCallMedia>[];
+    await _pumpApp(tester, calls: calls, rooms: rooms);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Voice call'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsOneWidget);
+    expect(calls.log, ['start c2 audio']);
+    expect(find.text('Calling…'), findsOneWidget);
+
+    rooms.single.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('0:03'), findsOneWidget);
+
+    // Closed, the call goes on: the bar at the top goes back to it.
+    await tester.tap(find.byTooltip('Back to chats'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsNothing);
+    expect(find.byKey(const ValueKey('call-bar')), findsOneWidget);
+    expect(find.textContaining('Kasun Silva · 0:0'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('call-bar')));
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.mic_rounded));
+    await tester.pump();
+    expect(rooms.single.log, contains('mic false'));
+    expect(find.text('Unmute'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump();
+    expect(find.text('Call ended'), findsOneWidget);
+    expect(calls.log.last, 'end call-1');
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsNothing);
+    expect(find.byKey(const ValueKey('call-bar')), findsNothing);
+    expect(find.text('Kasun Silva'), findsWidgets); // back in the chat
+  });
+
+  testWidgets('the Calls tab lists recent calls and calls back', (
+    tester,
+  ) async {
+    final calls = FakeCallsRepository()
+      ..recent = [
+        CallLogEntry(
+          callId: 'old',
+          chatId: 'c1',
+          time: DateTime.now().subtract(const Duration(minutes: 5)),
+          type: CallType.video,
+          status: CallLogStatus.missed,
+          others: const [User(id: '+94771234568', name: 'Kasun Silva')],
+        ),
+      ];
+    await _pumpApp(tester, calls: calls);
+    await _login(tester);
+    await tester.tap(find.text('Calls'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kasun Silva'), findsOneWidget);
+    expect(find.textContaining('Missed'), findsOneWidget);
+    expect(find.byIcon(Icons.call_missed_rounded), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Video call'));
+    await tester.pumpAndSettle();
+    expect(calls.log, ['start c1 video']);
+    expect(find.byType(CallScreen), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a group with a call on offers to join it', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    final calls = FakeCallsRepository()
+      ..running = const CallInfo(
+        callId: 'g-call',
+        chatId: 'c6',
+        isGroup: true,
+        status: 'ongoing',
+        callerName: 'Kasun Silva',
+      );
+    await _pumpApp(
+      tester,
+      chats: chats,
+      groups: _FakeGroups(chats),
+      calls: calls,
+    );
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys'));
+    await tester.pumpAndSettle();
+    expect(find.text('A voice call is on'), findsOneWidget);
+    expect(find.text('Started by Kasun Silva'), findsOneWidget);
+
+    await tester.tap(find.text('Join'));
+    await tester.pumpAndSettle();
+    expect(calls.log, ['join g-call']);
+    expect(find.byType(CallScreen), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('search empty state can clear the query', (tester) async {

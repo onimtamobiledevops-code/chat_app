@@ -1,5 +1,5 @@
 import 'package:clock/clock.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
@@ -210,6 +210,14 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     } finally {
       _keepUnlocked--;
     }
+  }
+
+  /// Locks now if the app is in the background, e.g. when a call that kept
+  /// it unlocked there ends.
+  Future<void> lockIfAway() async {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == null || lifecycle == AppLifecycleState.resumed) return;
+    await lock();
   }
 
   /// Runs [open], which shows a file in another app, e.g. a PDF reader.

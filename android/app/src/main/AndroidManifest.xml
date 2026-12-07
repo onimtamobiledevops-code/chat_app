@@ -1,8 +1,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Contact discovery: which address book numbers are on ChatWBee. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <!-- Voice messages. -->
+    <!-- Voice messages and calls. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Calls (LiveKit): camera, audio routing, Bluetooth headsets, and
+         keeping the connection up. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="ChatWBee"
         android:name="${applicationName}"

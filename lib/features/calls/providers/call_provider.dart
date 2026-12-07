@@ -1,0 +1,696 @@
+import 'dart:async';
+
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:livekit_client/livekit_client.dart' show Room;
+
+import '../../../core/network/api_client.dart';
+import '../../../core/notifications/push_notification_service.dart';
+import '../../../data/models/call_models.dart';
+import '../../../data/models/models.dart';
+import '../../../data/repositories/calls_repository.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../services/call_alerts.dart';
+import '../services/call_media.dart';
+import '../services/ringback.dart';
+
+enum CallPhase {
+  /// Outgoing: waiting for someone to answer.
+  calling,
+
+  /// Ringing this phone.
+  incoming,
+
+  /// Answered or joining: connecting to the room.
+  connecting,
+  connected,
+
+  /// Over: the screen shows why for a moment.
+  ended,
+}
+
+/// Why a call can't start, e.g. another call is going on.
+class CallException implements Exception {
+  final String message;
+
+  const CallException(this.message);
+
+  @override
+  String toString() => message;
+}
+
+/// The call on this phone.
+class CallState {
+  /// Tells one call from the next, e.g. for a call screen that was closed.
+  final int session;
+
+  /// `null` until the server has started an outgoing call.
+  final String? callId;
+  final String? chatId;
+  final CallType type;
+  final bool isGroup;
+  final bool outgoing;
+
+  /// The other person, or the group.
+  final User peer;
+  final CallPhase phase;
+
+  /// Outgoing: the other phone is ringing.
+  final bool remoteRinging;
+
+  /// The connection dropped and is being restored.
+  final bool reconnecting;
+  final DateTime? connectedAt;
+  final bool micOn;
+  final bool cameraOn;
+  final bool speakerOn;
+
+  /// How many other people are on the call.
+  final int others;
+
+  /// Answered from the system call UI while the app was locked: joins once
+  /// the PIN is entered.
+  final bool waitingForPin;
+
+  /// [CallPhase.ended]: e.g. "No answer".
+  final String? endReason;
+
+  const CallState({
+    required this.session,
+    required this.peer,
+    required this.phase,
+    this.callId,
+    this.chatId,
+    this.type = CallType.audio,
+    this.isGroup = false,
+    this.outgoing = false,
+    this.remoteRinging = false,
+    this.reconnecting = false,
+    this.connectedAt,
+    this.micOn = true,
+    this.cameraOn = false,
+    this.speakerOn = false,
+    this.others = 0,
+    this.waitingForPin = false,
+    this.endReason,
+  });
+
+  bool get isLive => phase != CallPhase.ended;
+
+  /// Someone can be rung in: the call is running and its id known.
+  bool get canInvite =>
+      callId != null &&
+      (phase == CallPhase.connected || phase == CallPhase.calling);
+
+  /// What the call screen says under the name.
+  String get status => switch (phase) {
+    CallPhase.calling when callId == null => 'Calling…',
+    CallPhase.calling => remoteRinging ? 'Ringing…' : 'Calling…',
+    CallPhase.incoming =>
+      'Incoming ${isGroup ? 'group ' : ''}${type.isVideo ? 'video' : 'voice'} call',
+    CallPhase.connecting => waitingForPin ? 'Enter your PIN' : 'Connecting…',
+    CallPhase.connected when reconnecting => 'Reconnecting…',
+    CallPhase.connected when isGroup =>
+      others == 0
+          ? 'Waiting for others…'
+          : '${others + 1} people on the call',
+    CallPhase.connected => 'Connected',
+    CallPhase.ended => endReason ?? 'Call ended',
+  };
+
+  CallState copyWith({
+    String? callId,
+    bool? isGroup,
+    CallPhase? phase,
+    bool? remoteRinging,
+    bool? reconnecting,
+    DateTime? connectedAt,
+    bool? micOn,
+    bool? cameraOn,
+    bool? speakerOn,
+    int? others,
+    bool? waitingForPin,
+    String? endReason,
+  }) => CallState(
+    session: session,
+    callId: callId ?? this.callId,
+    chatId: chatId,
+    type: type,
+    isGroup: isGroup ?? this.isGroup,
+    outgoing: outgoing,
+    peer: peer,
+    phase: phase ?? this.phase,
+    remoteRinging: remoteRinging ?? this.remoteRinging,
+    reconnecting: reconnecting ?? this.reconnecting,
+    connectedAt: connectedAt ?? this.connectedAt,
+    micOn: micOn ?? this.micOn,
+    cameraOn: cameraOn ?? this.cameraOn,
+    speakerOn: speakerOn ?? this.speakerOn,
+    others: others ?? this.others,
+    waitingForPin: waitingForPin ?? this.waitingForPin,
+    endReason: endReason ?? this.endReason,
+  );
+}
+
+/// Places, answers and runs calls (MOBILE_INTEGRATION §11): the ChatWBee
+/// API rings people and hands out room tokens, LiveKit carries the audio
+/// and video, and the phone's own call UI rings and keeps the call going
+/// in the background. One call at a time.
+class CallController extends Notifier<CallState?> {
+  /// An outgoing call nobody answers ends on the server after ~45 s; this
+  /// is in case that never reaches the phone.
+  static const noAnswerAfter = Duration(seconds: 60);
+
+  /// How long the call screen shows that the call is over.
+  static const showEndedFor = Duration(seconds: 2);
+
+  CallsRepository get _calls => ref.read(callsRepositoryProvider);
+  late CallAlerts _alerts;
+  late Ringback _ringback;
+
+  int _session = 0;
+  CallMedia? _media;
+  StreamSubscription<CallMediaEvent>? _mediaEvents;
+  final _others = <String>{};
+
+  /// The call ringing here, or answered from the system UI.
+  IncomingCall? _incoming;
+  Timer? _noAnswer;
+  Timer? _clear;
+
+  /// Done when the call is: until then the app doesn't lock in the
+  /// background, so the call goes on.
+  Completer<void>? _keepUnlocked;
+
+  @override
+  CallState? build() {
+    _alerts = ref.watch(callAlertsProvider);
+    _ringback = ref.watch(ringbackProvider);
+    final actions = _alerts.actions.listen(_onAction);
+    ref.listen(
+      authProvider.select((auth) => auth.value?.canUseApp ?? false),
+      (_, canUseApp) {
+        if (canUseApp) _answerAfterPin();
+      },
+    );
+    ref.listen(authProvider.select((auth) => auth.value?.user.id), (_, user) {
+      if (user == null) _finish(_session, quiet: true);
+    });
+    final ringback = _ringback;
+    ref.onDispose(() {
+      actions.cancel();
+      _noAnswer?.cancel();
+      _clear?.cancel();
+      _mediaEvents?.cancel();
+      _media?.disconnect();
+      ringback.stop();
+      _keepUnlocked?.complete();
+    });
+    Future.microtask(_pickUpSystemCalls);
+    return null;
+  }
+
+  /// The LiveKit room, to show video.
+  Room? get room => _media?.room;
+
+  bool get _busy => state?.isLive ?? false;
+
+  bool get _canUseApp => ref.read(authProvider).value?.canUseApp ?? false;
+
+  bool _isCurrent(int session) =>
+      session == _session && (state?.isLive ?? false);
+
+  int _begin() {
+    _clear?.cancel();
+    _noAnswer?.cancel();
+    _others.clear();
+    return ++_session;
+  }
+
+  void _update(int session, CallState Function(CallState call) change) {
+    final call = state;
+    if (call != null && _isCurrent(session)) state = change(call);
+  }
+
+  /// Calls everyone else in a chat.
+  Future<void> start({
+    required String chatId,
+    required User peer,
+    required bool isGroup,
+    required CallType type,
+  }) async {
+    if (_busy) throw const CallException("You're already on a call.");
+    final session = _begin();
+    _incoming = null;
+    state = CallState(
+      session: session,
+      chatId: chatId,
+      peer: peer,
+      isGroup: isGroup,
+      type: type,
+      outgoing: true,
+      phase: CallPhase.calling,
+      cameraOn: type.isVideo,
+      speakerOn: type.isVideo,
+    );
+    _stayUnlocked();
+    String? callId;
+    try {
+      final join = await _calls.start(chatId, type);
+      callId = join.callId;
+      if (!_isCurrent(session)) {
+        // Hung up while it was starting.
+        await _calls.end(join.callId).catchError((Object _) => false);
+        return;
+      }
+      _update(
+        session,
+        (call) => call.copyWith(
+          callId: join.callId,
+          isGroup: join.isGroup || isGroup,
+        ),
+      );
+      unawaited(
+        _alerts.calling(
+          join.callId,
+          name: peer.name,
+          handle: isGroup ? peer.name : peer.id,
+          video: type.isVideo,
+        ),
+      );
+      await _connect(session, join);
+      if (state?.phase == CallPhase.calling && _isCurrent(session)) {
+        unawaited(_ringback.start());
+        _noAnswer = Timer(noAnswerAfter, () {
+          if (_isCurrent(session) && state?.phase == CallPhase.calling) {
+            hangUp(reason: 'No answer');
+          }
+        });
+      }
+    } on Object catch (e) {
+      if (!_isCurrent(session)) return;
+      _finish(session, reason: _describe(e));
+      if (callId != null) {
+        await _calls.end(callId).catchError((Object _) => false);
+      }
+    }
+  }
+
+  /// Joins a group call that's already running, e.g. from the chat.
+  Future<void> joinRunning({
+    required String chatId,
+    required User group,
+    required CallInfo call,
+  }) async {
+    if (_busy) throw const CallException("You're already on a call.");
+    final incoming = IncomingCall(
+      callId: call.callId,
+      chatId: chatId,
+      type: call.type,
+      isGroup: true,
+      callerId: call.callerId ?? '',
+      callerName: call.callerName ?? group.name,
+      chatTitle: group.name,
+      imageUrl: group.photoUrl,
+    );
+    _show(incoming, phase: CallPhase.connecting);
+    unawaited(
+      _alerts.calling(
+        call.callId,
+        name: group.name,
+        handle: group.name,
+        video: call.type.isVideo,
+      ),
+    );
+    await _join(incoming);
+  }
+
+  /// A call rang this phone (push `call_incoming`, msg_type 20).
+  Future<void> incoming(IncomingCall call, {bool ringing = false}) async {
+    if (state?.callId == call.callId) return;
+    // On another call: this one rings out.
+    if (_busy) return;
+    final session = _show(call, phase: CallPhase.incoming);
+    if (!ringing) unawaited(_alerts.ring(call));
+    try {
+      final live = await _calls.ringing(call.callId);
+      if (!live && state?.phase == CallPhase.incoming) {
+        _finish(session, quiet: true);
+      }
+    } on Object catch (e) {
+      // E.g. while the app is locked.
+      debugPrint('Could not say the phone is ringing: $e');
+    }
+  }
+
+  int _show(IncomingCall call, {required CallPhase phase}) {
+    final session = _begin();
+    _incoming = call;
+    state = CallState(
+      session: session,
+      callId: call.callId,
+      chatId: call.chatId,
+      peer: call.peer,
+      isGroup: call.isGroup,
+      type: call.type,
+      phase: phase,
+      cameraOn: call.type.isVideo,
+      speakerOn: call.type.isVideo,
+    );
+    return session;
+  }
+
+  /// Answers the call ringing here, from the call screen.
+  Future<void> answer() async {
+    final call = _incoming;
+    if (state?.phase != CallPhase.incoming || call == null) return;
+    unawaited(_alerts.answeredInApp(call));
+    await _join(call);
+  }
+
+  Future<void> _join(IncomingCall call) async {
+    final session = _session;
+    if (!_isCurrent(session)) return;
+    _stayUnlocked();
+    if (!_canUseApp) {
+      // The server takes no calls from a locked app.
+      _update(
+        session,
+        (c) => c.copyWith(phase: CallPhase.connecting, waitingForPin: true),
+      );
+      return;
+    }
+    _update(
+      session,
+      (c) => c.copyWith(phase: CallPhase.connecting, waitingForPin: false),
+    );
+    try {
+      final join = await _calls.join(call.callId);
+      if (!_isCurrent(session)) {
+        await _calls.end(call.callId).catchError((Object _) => false);
+        return;
+      }
+      _update(
+        session,
+        (c) => c.copyWith(isGroup: c.isGroup || join.isGroup),
+      );
+      await _connect(session, join);
+      _answered(session);
+    } on Object catch (e) {
+      if (!_isCurrent(session)) return;
+      final over = e is ApiException && (e.statusCode == 410 || e.statusCode == 404);
+      _finish(session, reason: over ? 'The call has ended' : _describe(e));
+    }
+  }
+
+  void _answerAfterPin() {
+    final call = _incoming;
+    if ((state?.waitingForPin ?? false) && call != null) _join(call);
+  }
+
+  Future<void> _connect(int session, CallJoin join) async {
+    final media = ref.read(callMediaFactoryProvider)();
+    _media = media;
+    _mediaEvents = media.events.listen((event) => _onMedia(session, event));
+    final call = state;
+    await media.connect(
+      join.livekitUrl,
+      join.token,
+      camera: call?.cameraOn ?? false,
+    );
+    if (!_isCurrent(session)) return;
+    await media
+        .setSpeaker(state?.speakerOn ?? false)
+        .catchError((Object e) => debugPrint('Speaker: $e'));
+    final micOn = state?.micOn ?? true;
+    if (!micOn) await media.setMicrophone(false);
+  }
+
+  void _onMedia(int session, CallMediaEvent event) {
+    if (!_isCurrent(session)) return;
+    switch (event) {
+      case RemoteJoined(:final userId):
+        _others.add(userId);
+        _update(session, (call) => call.copyWith(others: _others.length));
+        _answered(session);
+      case RemoteLeft(:final userId):
+        _others.remove(userId);
+        _update(session, (call) => call.copyWith(others: _others.length));
+        // A 1:1 call is over when the other person leaves.
+        final call = state;
+        if (call != null &&
+            !call.isGroup &&
+            call.phase == CallPhase.connected &&
+            _others.isEmpty) {
+          hangUp();
+        }
+      case MediaReconnecting(:final reconnecting):
+        _update(session, (call) => call.copyWith(reconnecting: reconnecting));
+      case MediaClosed():
+        hangUp();
+    }
+  }
+
+  void _answered(int session) {
+    final call = state;
+    if (call == null || !_isCurrent(session)) return;
+    if (call.phase == CallPhase.connected) return;
+    _noAnswer?.cancel();
+    unawaited(_ringback.stop());
+    state = call.copyWith(
+      phase: CallPhase.connected,
+      connectedAt: clock.now(),
+      remoteRinging: false,
+    );
+    final callId = call.callId;
+    if (callId != null) unawaited(_alerts.connected(callId));
+  }
+
+  /// Declines the call ringing here.
+  Future<void> decline() async {
+    final call = state;
+    final callId = call?.callId;
+    if (call?.phase != CallPhase.incoming || callId == null) return;
+    _finish(_session, quiet: true);
+    try {
+      await _calls.decline(callId);
+    } on Object catch (e) {
+      debugPrint('Declining failed: $e');
+    }
+  }
+
+  /// Leaves the call, or stops calling.
+  Future<void> hangUp({String? reason}) async {
+    final call = state;
+    if (call == null || !call.isLive) return;
+    if (call.phase == CallPhase.incoming) return decline();
+    _finish(_session, reason: reason ?? 'Call ended');
+    final callId = call.callId;
+    if (callId == null || call.waitingForPin) return;
+    try {
+      await _calls.end(callId);
+    } on Object catch (e) {
+      debugPrint('Hanging up failed: $e');
+    }
+  }
+
+  /// A call event pushed by the server (msg_type 20–27, MOBILE_INTEGRATION
+  /// §12).
+  void onPush(PushEvent event) {
+    final data = event.data;
+    final type = data['msg_type'];
+    if (type == '20') {
+      final call = IncomingCall.fromPush(data);
+      if (call != null) incoming(call);
+      return;
+    }
+    final call = state;
+    if (call == null || !call.isLive || call.callId != data['callId']) return;
+    final session = _session;
+    switch (type) {
+      case '21' when call.outgoing:
+        _answered(session);
+      case '22' when call.outgoing && !call.isGroup:
+        _finish(session, reason: 'Call declined');
+      case '23':
+        _finish(
+          session,
+          reason: 'Call ended',
+          quiet: call.phase == CallPhase.incoming,
+        );
+      case '25':
+        _finish(
+          session,
+          reason: 'No answer',
+          quiet: !call.outgoing,
+          missed: !call.outgoing,
+        );
+      case '26' when call.outgoing && call.phase == CallPhase.calling:
+        state = call.copyWith(remoteRinging: true);
+      case '27' when call.phase == CallPhase.incoming:
+        // Answered or declined on another of the user's phones.
+        _finish(session, quiet: true);
+    }
+  }
+
+  void _onAction(CallAction action) {
+    final call = state;
+    final ours = call != null && call.isLive && call.callId == action.callId;
+    switch (action) {
+      case CallAccepted(call: final details):
+        if (ours && call.phase == CallPhase.incoming) {
+          _join(_incoming!);
+        } else if (!ours && !_busy && details != null) {
+          // Answered before the app knew about it, e.g. it was closed.
+          _show(details, phase: CallPhase.connecting);
+          _join(details);
+        }
+      case CallDeclined():
+        if (ours) decline();
+      case CallHungUp():
+        if (ours) hangUp();
+      case CallTimedOut():
+        if (ours && call.phase == CallPhase.incoming) {
+          _finish(_session, quiet: true);
+        }
+      case CallMuted(:final muted):
+        if (ours && call.micOn == muted) setMicrophone(!muted);
+    }
+  }
+
+  /// Calls the system UI rang or answered while the app was closed.
+  Future<void> _pickUpSystemCalls() async {
+    for (final shown in await _alerts.active()) {
+      final details = shown.call;
+      if (details == null || _busy) continue;
+      if (shown.accepted) {
+        _show(details, phase: CallPhase.connecting);
+        await _join(details);
+      } else {
+        await incoming(details, ringing: true);
+      }
+    }
+  }
+
+  void _finish(
+    int session, {
+    String? reason,
+    bool quiet = false,
+    bool missed = false,
+  }) {
+    final call = state;
+    if (call == null || !_isCurrent(session)) return;
+    _noAnswer?.cancel();
+    unawaited(_ringback.stop());
+    _mediaEvents?.cancel();
+    _mediaEvents = null;
+    final media = _media;
+    _media = null;
+    unawaited(media?.disconnect());
+    final callId = call.callId;
+    if (callId != null) unawaited(_alerts.end(callId, missed: missed));
+    _incoming = null;
+    _others.clear();
+    final keptUnlocked = _keepUnlocked;
+    _keepUnlocked = null;
+    keptUnlocked?.complete();
+
+    if (quiet) {
+      state = null;
+      return;
+    }
+    state = call.copyWith(
+      phase: CallPhase.ended,
+      endReason: reason ?? 'Call ended',
+      reconnecting: false,
+      remoteRinging: false,
+    );
+    _clear = Timer(showEndedFor, () {
+      if (session == _session && state?.phase == CallPhase.ended) {
+        state = null;
+      }
+    });
+  }
+
+  /// While a call is on, the app stays unlocked in the background; after
+  /// it, it locks if it's still there.
+  void _stayUnlocked() {
+    if (_keepUnlocked != null) return;
+    final done = _keepUnlocked = Completer<void>();
+    final auth = ref.read(authProvider.notifier);
+    unawaited(
+      auth
+          .keepUnlockedWhile(() => done.future)
+          .then((_) => auth.lockIfAway())
+          .catchError((Object e) => debugPrint('Locking after a call: $e')),
+    );
+  }
+
+  Future<void> setMicrophone(bool on) => _toggle(
+    (call) => call.copyWith(micOn: on),
+    (media) => media.setMicrophone(on),
+  );
+
+  Future<void> setSpeaker(bool on) => _toggle(
+    (call) => call.copyWith(speakerOn: on),
+    (media) => media.setSpeaker(on),
+  );
+
+  Future<void> setCamera(bool on) => _toggle(
+    (call) => call.copyWith(cameraOn: on),
+    (media) => media.setCamera(on),
+  );
+
+  Future<void> switchCamera() async {
+    try {
+      await _media?.switchCamera();
+    } on Object catch (e) {
+      debugPrint('Switching camera failed: $e');
+    }
+  }
+
+  Future<void> _toggle(
+    CallState Function(CallState call) change,
+    Future<void> Function(CallMedia media) apply,
+  ) async {
+    final session = _session;
+    final before = state;
+    if (before == null || !before.isLive) return;
+    state = change(before);
+    final media = _media;
+    if (media == null) return; // Applied once connected.
+    try {
+      await apply(media);
+    } on Object catch (e) {
+      debugPrint('Call setting failed: $e');
+      _update(
+        session,
+        (call) => call.copyWith(
+          micOn: before.micOn,
+          cameraOn: before.cameraOn,
+          speakerOn: before.speakerOn,
+        ),
+      );
+    }
+  }
+
+  /// Rings someone else into the call, which becomes a group call.
+  Future<void> invite(String userId) async {
+    final call = state;
+    final callId = call?.callId;
+    if (call == null || callId == null || !call.isLive) return;
+    await _calls.invite(callId, userId);
+    _update(_session, (call) => call.copyWith(isGroup: true));
+  }
+
+  static String _describe(Object error) => switch (error) {
+    ApiException(:final message) => message,
+    CallException(:final message) => message,
+    _ => "Couldn't connect the call. Check your internet connection.",
+  };
+}
+
+final callProvider = NotifierProvider<CallController, CallState?>(
+  CallController.new,
+);

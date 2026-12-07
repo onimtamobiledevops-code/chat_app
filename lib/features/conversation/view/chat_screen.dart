@@ -18,7 +18,11 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
+import '../../../data/models/call_models.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../calls/providers/call_history_provider.dart';
+import '../../calls/providers/call_provider.dart';
+import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../providers/conversation_provider.dart';
 import '../widgets/chat_doodle_pattern.dart';
@@ -482,9 +486,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ],
           ),
         ),
+        actions: [
+          if (!removed)
+            for (final type in CallType.values)
+              IconButton(
+                tooltip: type.isVideo ? 'Video call' : 'Voice call',
+                onPressed: () => placeCall(
+                  context,
+                  ref,
+                  chatId: widget.chatId,
+                  peer: header,
+                  isGroup: isGroup,
+                  type: type,
+                ),
+                icon: Icon(
+                  type.isVideo ? Icons.videocam_outlined : Icons.call_outlined,
+                ),
+              ),
+          const SizedBox(width: 4),
+        ],
       ),
       body: Column(
         children: [
+          if (isGroup && !removed)
+            _RunningCall(chatId: widget.chatId, group: header),
           Expanded(
             child: DecoratedBox(
               decoration: wallpaper.decoration,
@@ -654,6 +679,58 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 }
 
 /// Instead of the text box.
+/// A group call is on in this chat and the user isn't in it: join it
+/// (MOBILE_INTEGRATION §11, "anyone can join late").
+class _RunningCall extends ConsumerWidget {
+  final String chatId;
+  final User group;
+
+  const _RunningCall({required this.chatId, required this.group});
+
+  Future<void> _join(BuildContext context, WidgetRef ref, CallInfo call) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(callProvider.notifier)
+          .joinRunning(chatId: chatId, group: group, call: call);
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final call = ref.watch(activeCallProvider(chatId)).value;
+    final mine = ref.watch(
+      callProvider.select((mine) => mine?.isLive == true ? mine?.callId : null),
+    );
+    if (call == null || call.callId == mine) return const SizedBox.shrink();
+    return Material(
+      color: AppColors.accent.withValues(alpha: 0.12),
+      child: ListTile(
+        key: const ValueKey('running-call'),
+        dense: true,
+        leading: Icon(
+          call.type.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+          color: AppColors.accent,
+        ),
+        title: Text(
+          'A ${call.type.isVideo ? 'video' : 'voice'} call is on',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: call.callerName == null
+            ? null
+            : Text('Started by ${call.callerName}'),
+        trailing: FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          onPressed: () => _join(context, ref, call),
+          child: const Text('Join'),
+        ),
+      ),
+    );
+  }
+}
+
 class _Notice extends StatelessWidget {
   final String text;
 

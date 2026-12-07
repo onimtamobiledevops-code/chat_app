@@ -89,6 +89,10 @@ class DevicesRepository {
   /// Where the server sends this device's pushes.
   Future<void> setFcmToken(String token) =>
       _api.put('/devices/me/fcm-token', body: {'fcmToken': token});
+
+  /// iOS: where the server sends this device's PushKit (CallKit) pushes.
+  Future<void> setVoipToken(String token) =>
+      _api.put('/devices/me/voip-token', body: {'voipToken': token});
 }
 
 final devicesRepositoryProvider = Provider<DevicesRepository>(

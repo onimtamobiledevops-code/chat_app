@@ -8,6 +8,9 @@ import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/devices_repository.dart';
 import '../../data/repositories/e2ee_repository.dart';
 import '../auth/providers/auth_provider.dart';
+import '../calls/providers/call_history_provider.dart';
+import '../calls/providers/call_provider.dart';
+import '../calls/services/call_alerts.dart';
 import '../chats/providers/chats_provider.dart';
 import '../conversation/providers/conversation_provider.dart';
 import '../devices/providers/devices_provider.dart';
@@ -46,8 +49,23 @@ final pushHandlerProvider = Provider<void>((ref) {
   push.token().then(send).catchError((Object e) {
     debugPrint('No FCM token: $e');
   });
+
+  // iOS rings for calls from PushKit pushes (MOBILE_INTEGRATION §12).
+  final alerts = ref.watch(callAlertsProvider);
+  Future<void> sendVoipToken() async {
+    final token = await alerts.voipToken();
+    if (!active || token == null) return;
+    try {
+      await devices.setVoipToken(token);
+    } on Object catch (e) {
+      debugPrint('Could not send the VoIP token: $e');
+    }
+  }
+
+  sendVoipToken();
   final subscriptions = <StreamSubscription<Object?>>[
     push.tokenRefreshes.listen(send, onError: (_) {}),
+    alerts.voipTokenChanges.listen((_) => sendVoipToken(), onError: (_) {}),
     push.foregroundEvents.listen(
       (event) => _handle(ref, event),
       onError: (_) {},
@@ -61,8 +79,16 @@ final pushHandlerProvider = Provider<void>((ref) {
 });
 
 void _handle(Ref ref, PushEvent event) {
-  if (!event.isChatEvent) return; // Calls aren't supported yet.
   final chatId = event.chatId;
+  if (!event.isChatEvent) {
+    ref.read(callProvider.notifier).onPush(event);
+    // The chat's "Join" banner, and the call's line in the chat.
+    if (chatId != null) ref.invalidate(activeCallProvider(chatId));
+    if (const {'23', '25'}.contains(event.data['msg_type'])) {
+      ref.read(chatsProvider.notifier).refresh();
+    }
+    return;
+  }
   bool isOpen(String? chatId) =>
       chatId != null && ref.exists(conversationProvider(chatId));
 
