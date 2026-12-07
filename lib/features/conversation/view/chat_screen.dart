@@ -24,6 +24,7 @@ import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
+import '../../presence/presence.dart';
 import '../providers/conversation_provider.dart';
 import '../widgets/attach_sheet.dart';
 import '../widgets/chat_doodle_pattern.dart';
@@ -669,13 +670,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     final typing = chat?.isTyping ?? false;
+    // 1:1: "online" or "last seen …", checked while the chat is open.
+    final presence = isGroup || user == null
+        ? null
+        : presenceLabel(ref, header);
+    final online = presence == 'online';
     final subtitle = typing
         ? 'typing…'
         : isGroup
         ? _memberNames(chat, nameOf)
-        : header.isOnline
-        ? 'Online'
-        : 'End-to-end encrypted';
+        : presence ?? 'End-to-end encrypted';
 
     final loaded = conversation.value;
     final matches = _searching && loaded != null
@@ -701,7 +705,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   children: [
                     Hero(
                       tag: 'avatar-${header.id}',
-                      child: Avatar(user: header, size: 40),
+                      child: isGroup || user == null
+                          ? Avatar(user: header, size: 40, showOnline: false)
+                          : PresenceAvatar(user: header, size: 40),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -719,7 +725,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,
-                              color: header.isOnline || typing
+                              color: online || typing
                                   ? AppColors.accent
                                   : context.subtext,
                             ),

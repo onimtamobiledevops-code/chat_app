@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart';
+
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 String formatClock(DateTime t) {
@@ -35,4 +37,14 @@ String formatDuration(Duration duration) {
   final minutes = duration.inMinutes;
   final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
   return '$minutes:$seconds';
+}
+
+/// WhatsApp's "last seen": "last seen today at 9:41 AM", "… yesterday at
+/// …", or "… on 3/12/26". [now] is for tests.
+String formatLastSeen(DateTime t, {DateTime? now}) {
+  final today = DateUtils.dateOnly(now ?? DateTime.now());
+  final days = today.difference(DateUtils.dateOnly(t)).inDays;
+  if (days <= 0) return 'last seen today at ${formatClock(t)}';
+  if (days == 1) return 'last seen yesterday at ${formatClock(t)}';
+  return 'last seen on ${t.day}/${t.month}/${t.year % 100}';
 }

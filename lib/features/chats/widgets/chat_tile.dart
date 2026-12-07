@@ -5,6 +5,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/status_ticks.dart';
+import '../../presence/presence.dart';
 
 class ChatTile extends StatelessWidget {
   final Chat chat;
@@ -43,7 +44,9 @@ class ChatTile extends StatelessWidget {
           children: [
             Hero(
               tag: 'avatar-${chat.user.id}',
-              child: Avatar(user: chat.user),
+              child: chat.isGroup
+                  ? Avatar(user: chat.user, showOnline: false)
+                  : PresenceAvatar(user: chat.user),
             ),
             const SizedBox(width: 14),
             Expanded(

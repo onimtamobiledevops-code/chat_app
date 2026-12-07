@@ -83,9 +83,6 @@ abstract class ChatRepository {
   Future<void> hide(String chatId);
 
   Future<void> setTyping(String chatId, bool typing);
-
-  /// For the "Active now" row.
-  Future<List<User>> fetchOnlineUsers();
 }
 
 /// Chats and messages from the ChatWBee API, end-to-end encrypted with
@@ -106,9 +103,6 @@ class ChatWBeeChatRepository implements ChatRepository {
   final AttachmentRepository _attachments;
   final Account? Function() _accountOf;
 
-  /// The last chat list, for the "Active now" row.
-  List<Chat> _chats = const [];
-
   Account get _account {
     final account = _accountOf();
     if (account == null) throw const ApiException('You are signed out.');
@@ -123,7 +117,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     for (final json in body['chats'] as List? ?? const []) {
       chats.add(await _chat((json as Map).cast(), account));
     }
-    return _chats = chats;
+    return chats;
   }
 
   Future<Chat> _chat(Map<String, dynamic> json, Account account) async {
@@ -544,12 +538,6 @@ class ChatWBeeChatRepository implements ChatRepository {
     '/chats/${pathSegment(chatId)}/typing',
     body: {'isTyping': typing},
   );
-
-  @override
-  Future<List<User>> fetchOnlineUsers() async => [
-    for (final chat in _chats)
-      if (!chat.isGroup && chat.user.isOnline) chat.user,
-  ];
 }
 
 /// Sample chats kept in memory, for tests and demos without the server.
@@ -711,10 +699,6 @@ class DummyChatRepository implements ChatRepository {
 
   @override
   Future<void> setTyping(String chatId, bool typing) async {}
-
-  @override
-  Future<List<User>> fetchOnlineUsers() async =>
-      DummyChatSource.users.where((u) => u.isOnline).toList();
 }
 
 final chatRepositoryProvider = Provider<ChatRepository>(

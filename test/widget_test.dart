@@ -30,6 +30,7 @@ import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
+import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
@@ -309,6 +310,22 @@ ApiClient _okApi() => ApiClient(
   httpClient: MockClient(
     (_) async => http.Response(jsonEncode({'success': true}), 200),
   ),
+);
+
+/// The API, saying who's online from [users] by id.
+ApiClient _presenceApi(Map<String, Map<String, Object?>> users) => ApiClient(
+  httpClient: MockClient((request) async {
+    final path = request.url.pathSegments;
+    if (request.method == 'GET' &&
+        path.length >= 2 &&
+        path[path.length - 2] == 'users') {
+      final user = users[path.last];
+      return user == null
+          ? http.Response(jsonEncode({'success': false}), 404)
+          : http.Response(jsonEncode({'success': true, 'user': user}), 200);
+    }
+    return http.Response(jsonEncode({'success': true}), 200);
+  }),
 );
 
 /// One group, kept in memory, whose admin is the signed-in user.
@@ -1674,6 +1691,65 @@ void main() {
     expect(
       chats.forwarded['c1']!.single.text,
       'Machan, match eka balanna enawada?',
+    );
+  });
+
+  testWidgets('a chat says when they were last seen, then that they are on', (
+    tester,
+  ) async {
+    final seen = DateTime.now().copyWith(hour: 0, minute: 5, second: 0);
+    final users = <String, Map<String, Object?>>{
+      '2': {
+        'userId': '2',
+        'name': 'Kasun Silva',
+        'isOnline': false,
+        'lastSeen': seen.toUtc().toIso8601String(),
+      },
+    };
+    await _pumpApp(tester, api: _presenceApi(users));
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    expect(find.text('last seen today at 12:05 AM'), findsOneWidget);
+
+    users['2'] = {...users['2']!, 'isOnline': true};
+    await tester.pump(presenceEvery);
+    await tester.pumpAndSettle();
+    expect(find.text('online'), findsOneWidget);
+  });
+
+  testWidgets('group info shows which members are online', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(
+      tester,
+      chats: chats,
+      groups: _FakeGroups(chats),
+      api: _presenceApi({
+        '1': {'userId': '1', 'name': 'Nimali Perera', 'isOnline': true},
+        '2': {'userId': '2', 'name': 'Kasun Silva', 'isOnline': false},
+      }),
+    );
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Team Ballys').last); // the header
+    await tester.pumpAndSettle();
+
+    final nimali = find.ancestor(
+      of: find.text('Nimali Perera'),
+      matching: find.byType(ListTile),
+    );
+    final kasun = find.ancestor(
+      of: find.text('Kasun Silva'),
+      matching: find.byType(ListTile),
+    );
+    expect(
+      find.descendant(of: nimali, matching: find.text('online')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: kasun, matching: find.text('online')),
+      findsNothing,
     );
   });
 

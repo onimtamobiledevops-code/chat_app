@@ -7,6 +7,9 @@ class User {
   final String id;
   final String name;
   final bool isOnline;
+
+  /// When they were last online, if the server says.
+  final DateTime? lastSeen;
   final String? about;
   final String? photoUrl;
   final Uint8List? photoBytes;
@@ -15,6 +18,7 @@ class User {
     required this.id,
     required this.name,
     this.isOnline = false,
+    this.lastSeen,
     this.about,
     this.photoUrl,
     this.photoBytes,
@@ -28,6 +32,9 @@ class User {
       id: id,
       name: name.isEmpty ? id : name,
       isOnline: json['isOnline'] == true,
+      lastSeen: json['lastSeen'] is String
+          ? DateTime.tryParse(json['lastSeen'] as String)?.toLocal()
+          : null,
       about: json['about'] as String?,
       photoUrl: json['profileImageUrl'] as String?,
     );
@@ -37,6 +44,7 @@ class User {
     'userId': id,
     'name': name,
     'isOnline': isOnline,
+    'lastSeen': lastSeen?.toUtc().toIso8601String(),
     'about': about,
     'profileImageUrl': photoUrl,
   };
@@ -46,10 +54,12 @@ class User {
     String? about,
     String? photoUrl,
     bool? isOnline,
+    DateTime? lastSeen,
   }) => User(
     id: id,
     name: name ?? this.name,
     isOnline: isOnline ?? this.isOnline,
+    lastSeen: lastSeen ?? this.lastSeen,
     about: about ?? this.about,
     photoUrl: photoUrl ?? this.photoUrl,
     photoBytes: photoBytes,

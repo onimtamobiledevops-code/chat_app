@@ -8,6 +8,7 @@ import '../../../data/repositories/groups_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../contacts/view/contacts_screen.dart';
+import '../../presence/presence.dart';
 import '../providers/groups_provider.dart';
 import 'member_picker_screen.dart';
 
@@ -360,14 +361,13 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
             ),
           for (final member in members)
             ListTile(
-              leading: Avatar(user: member.user, size: 40, showOnline: false),
+              leading: member.user.id == myId
+                  ? Avatar(user: member.user, size: 40, showOnline: false)
+                  : PresenceAvatar(user: member.user, size: 40),
               title: Text(member.user.id == myId ? 'You' : member.user.name),
-              subtitle: Text(
-                member.user.about?.trim().isNotEmpty ?? false
-                    ? member.user.about!
-                    : member.user.id,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              subtitle: _MemberStatus(
+                user: member.user,
+                isMe: member.user.id == myId,
               ),
               trailing: member.isAdmin
                   ? Container(
@@ -453,4 +453,29 @@ class _RenameDialogState extends State<_RenameDialog> {
       TextButton(onPressed: _save, child: const Text('Save')),
     ],
   );
+}
+
+/// Under a member's name: "online" while they are, or their about text,
+/// else their number.
+class _MemberStatus extends ConsumerWidget {
+  final User user;
+  final bool isMe;
+
+  const _MemberStatus({required this.user, required this.isMe});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!isMe && isOnlineNow(ref, user)) {
+      return const Text(
+        'online',
+        style: TextStyle(color: AppColors.accent, fontWeight: FontWeight.w600),
+      );
+    }
+    final about = user.about?.trim() ?? '';
+    return Text(
+      about.isNotEmpty ? about : user.id,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 }

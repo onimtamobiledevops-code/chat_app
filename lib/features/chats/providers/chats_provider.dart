@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../presence/presence.dart';
 
 /// The chat list, with each chat's last message decrypted.
 class ChatsNotifier extends AsyncNotifier<List<Chat>> {
@@ -132,8 +133,20 @@ final totalUnreadProvider = Provider<int>((ref) {
   return chats.fold(0, (sum, c) => sum + c.unreadCount);
 });
 
-/// People in 1:1 chats who are online now.
-final onlineUsersProvider = FutureProvider<List<User>>((ref) async {
-  await ref.watch(chatsProvider.future);
-  return ref.read(chatRepositoryProvider).fetchOnlineUsers();
+/// For the "Active now" row: people in the latest 1:1 chats who are
+/// online now. Only the latest few, as each is asked about in turn.
+final onlineUsersProvider = Provider.autoDispose<List<User>>((ref) {
+  final chats = ref.watch(chatsProvider).value ?? const <Chat>[];
+  final peers = [
+    for (final chat in chats)
+      if (!chat.isGroup) chat.user,
+  ].take(onlineRowChecks);
+  return [
+    for (final peer in peers)
+      if (ref.watch(presenceProvider(peer.id)).value?.isOnline ?? peer.isOnline)
+        peer.copyWith(isOnline: true),
+  ];
 });
+
+/// How many of the latest 1:1 chats "Active now" checks.
+const onlineRowChecks = 12;

@@ -460,7 +460,7 @@ class _ActiveRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final online = ref.watch(onlineUsersProvider).value ?? const <User>[];
+    final online = ref.watch(onlineUsersProvider);
 
     return SizedBox(
       height: 100,
