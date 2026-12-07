@@ -214,6 +214,63 @@ void main() {
     await tester.pump(CallController.showEndedFor);
   });
 
+  testWidgets('sharing the screen during a call, and stopping', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.video,
+    );
+    final room = phone.media.single;
+    expect(calls.canShareScreen, isTrue);
+
+    // Not before anyone answers.
+    await calls.setScreenShare(true);
+    expect(room.log, isNot(contains('screen true')));
+
+    room.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+
+    // The user says no when the phone asks: nothing changes.
+    room.shareAllowed = false;
+    await calls.setScreenShare(true);
+    expect(room.log.last, 'screen true');
+    expect(phone.call!.sharingScreen, isFalse);
+
+    room.shareAllowed = true;
+    await calls.setScreenShare(true);
+    expect(phone.call!.sharingScreen, isTrue);
+    await calls.setScreenShare(false);
+    expect(room.log.last, 'screen false');
+    expect(phone.call!.sharingScreen, isFalse);
+
+    // Stopped from the notification.
+    await calls.setScreenShare(true);
+    room.emit(const ScreenShareStopped());
+    await tester.pump();
+    expect(phone.call!.sharingScreen, isFalse);
+
+    // It can fail, e.g. the service doesn't start.
+    room.shareError = StateError('no service');
+    await expectLater(
+      calls.setScreenShare(true),
+      throwsA(isA<CallException>()),
+    );
+    expect(phone.call!.sharingScreen, isFalse);
+    room.shareError = null;
+
+    // Hanging up stops it with the rest of the call.
+    await calls.setScreenShare(true);
+    await calls.hangUp();
+    expect(room.left, isTrue);
+    expect(phone.call!.sharingScreen, isFalse);
+    await tester.pump(CallController.showEndedFor);
+  });
+
   testWidgets('nobody answers: the call stops after a minute', (tester) async {
     final phone = _Phone();
     final calls = await phone.ready();

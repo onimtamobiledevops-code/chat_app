@@ -70,6 +70,9 @@ class CallState {
   /// Telecom sees it. `null` on iOS.
   final AudioRoutes? audioRoutes;
 
+  /// Everyone on the call sees this phone's screen.
+  final bool sharingScreen;
+
   /// How many other people are on the call.
   final int others;
 
@@ -96,6 +99,7 @@ class CallState {
     this.cameraOn = false,
     this.speakerOn = false,
     this.audioRoutes,
+    this.sharingScreen = false,
     this.others = 0,
     this.waitingForPin = false,
     this.endReason,
@@ -135,6 +139,7 @@ class CallState {
     bool? cameraOn,
     bool? speakerOn,
     AudioRoutes? audioRoutes,
+    bool? sharingScreen,
     int? others,
     bool? waitingForPin,
     String? endReason,
@@ -154,6 +159,7 @@ class CallState {
     cameraOn: cameraOn ?? this.cameraOn,
     speakerOn: speakerOn ?? this.speakerOn,
     audioRoutes: audioRoutes ?? this.audioRoutes,
+    sharingScreen: sharingScreen ?? this.sharingScreen,
     others: others ?? this.others,
     waitingForPin: waitingForPin ?? this.waitingForPin,
     endReason: endReason ?? this.endReason,
@@ -230,6 +236,12 @@ class CallController extends Notifier<CallState?> {
 
   /// The LiveKit room, to show video.
   Room? get room => _media?.room;
+
+  /// The call screen offers to share the screen.
+  bool get canShareScreen => _media?.canShareScreen ?? false;
+
+  /// Asking to share the screen, or to stop.
+  bool _sharingChanging = false;
 
   bool get _busy => state?.isLive ?? false;
 
@@ -467,6 +479,8 @@ class CallController extends Notifier<CallState?> {
         _update(session, (call) => call.copyWith(reconnecting: reconnecting));
       case MediaClosed():
         hangUp();
+      case ScreenShareStopped():
+        _update(session, (call) => call.copyWith(sharingScreen: false));
     }
   }
 
@@ -635,6 +649,7 @@ class CallController extends Notifier<CallState?> {
       endReason: reason ?? 'Call ended',
       reconnecting: false,
       remoteRinging: false,
+      sharingScreen: false,
     );
     _clear = Timer(showEndedFor, () {
       if (session == _session && state?.phase == CallPhase.ended) {
@@ -738,6 +753,31 @@ class CallController extends Notifier<CallState?> {
     (call) => call.copyWith(cameraOn: on),
     (media) => media.setCamera(on),
   );
+
+  /// Shows everyone this phone's screen, as WhatsApp does, or stops. The
+  /// phone asks the user first; saying no changes nothing.
+  Future<void> setScreenShare(bool on) async {
+    final session = _session;
+    final call = state, media = _media;
+    if (call == null ||
+        media == null ||
+        call.phase != CallPhase.connected ||
+        call.sharingScreen == on ||
+        _sharingChanging) {
+      return;
+    }
+    _sharingChanging = true;
+    try {
+      final sharing = await media.setScreenShare(on);
+      _update(session, (call) => call.copyWith(sharingScreen: sharing));
+    } on Object catch (e) {
+      debugPrint('Screen sharing failed: $e');
+      _update(session, (call) => call.copyWith(sharingScreen: false));
+      if (on) throw const CallException("Couldn't share your screen.");
+    } finally {
+      _sharingChanging = false;
+    }
+  }
 
   Future<void> switchCamera() async {
     try {

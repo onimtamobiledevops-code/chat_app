@@ -69,6 +69,18 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     }
   }
 
+  /// WhatsApp's "share your screen?", then the phone's own question.
+  Future<void> _shareScreen() async {
+    final ok = await _confirmShareScreen(context);
+    if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _controller.setScreenShare(true);
+    } on CallException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final call = ref.watch(callProvider);
@@ -86,6 +98,29 @@ class _CallScreenState extends ConsumerState<CallScreen> {
       onMinimize: () => Navigator.of(context).maybePop(),
       onAddPerson: call.canInvite ? () => _addPerson(call) : null,
     );
+    final connected = call.phase == CallPhase.connected;
+    VoidCallback? share;
+    if (connected && _controller.canShareScreen) {
+      share = call.sharingScreen
+          ? () => _controller.setScreenShare(false)
+          : _shareScreen;
+    }
+    Widget column({required Widget middle, bool compact = false}) => SafeArea(
+      child: Column(
+        children: [
+          header(compact: compact),
+          Expanded(child: middle),
+          if (call.sharingScreen && connected)
+            _SharingBanner(onStop: () => _controller.setScreenShare(false)),
+          _Controls(
+            call: call,
+            controller: _controller,
+            canShareScreen: _controller.canShareScreen,
+            onShareScreen: share,
+          ),
+        ],
+      ),
+    );
 
     return Scaffold(
       backgroundColor: _background,
@@ -97,8 +132,20 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                   for (final person in people)
                     if (_cameraOf(person) case final track?) (person, track),
                 ];
+                // Someone's shared screen takes the whole call, as on
+                // WhatsApp.
+                final shared = [
+                  for (final person in people)
+                    if (_screenOf(person) case final track?)
+                      _SharedScreen(
+                        name: call.isGroup ? _nameOf(person) : call.peer.name,
+                        track: track,
+                      ),
+                ].firstOrNull;
                 final grid = call.isGroup && people.length > 1;
-                final stage = grid
+                final stage = shared != null
+                    ? null
+                    : grid
                     ? _Grid(people: people)
                     : videos.isNotEmpty
                     ? VideoTrackRenderer(
@@ -111,18 +158,13 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                   children: [
                     ?stage,
                     if (stage != null) const _Shade(),
-                    SafeArea(
-                      child: Column(
-                        children: [
-                          header(compact: stage != null),
-                          Expanded(
-                            child: stage == null
-                                ? _Portrait(call: call, status: status)
-                                : const SizedBox.shrink(),
-                          ),
-                          _Controls(call: call, controller: _controller),
-                        ],
-                      ),
+                    column(
+                      compact: stage != null || shared != null,
+                      middle:
+                          shared ??
+                          (stage == null
+                              ? _Portrait(call: call, status: status)
+                              : const SizedBox.shrink()),
                     ),
                     if (myCamera != null)
                       Positioned(
@@ -143,16 +185,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                 );
               },
             )
-          : SafeArea(
-              child: Column(
-                children: [
-                  header(),
-                  Expanded(
-                    child: _Portrait(call: call, status: status),
-                  ),
-                  _Controls(call: call, controller: _controller),
-                ],
-              ),
+          : column(
+              middle: _Portrait(call: call, status: status),
             ),
     );
   }
@@ -175,6 +209,106 @@ VideoTrack? _cameraOf(Participant person) {
     }
   }
   return null;
+}
+
+/// The screen [person] shares, if they do.
+VideoTrack? _screenOf(Participant person) {
+  for (final publication in person.videoTrackPublications) {
+    final track = publication.track;
+    if (publication.source == TrackSource.screenShareVideo &&
+        !publication.muted &&
+        track is VideoTrack) {
+      return track;
+    }
+  }
+  return null;
+}
+
+String _nameOf(Participant person) =>
+    person.name.isEmpty ? person.identity : person.name;
+
+/// Someone else's screen: all of it, not cropped to fill the phone.
+class _SharedScreen extends StatelessWidget {
+  final String name;
+  final VideoTrack track;
+
+  const _SharedScreen({required this.name, required this.track});
+
+  @override
+  Widget build(BuildContext context) => Column(
+    key: const ValueKey('shared-screen'),
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.screen_share_rounded,
+              size: 16,
+              color: Colors.white70,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                '$name is sharing their screen',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      ),
+      Expanded(child: VideoTrackRenderer(track, fit: VideoViewFit.contain)),
+    ],
+  );
+}
+
+/// While this phone's screen is shared: says so and stops it, as
+/// WhatsApp's bar does.
+class _SharingBanner extends StatelessWidget {
+  final VoidCallback onStop;
+
+  const _SharingBanner({required this.onStop});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    child: Material(
+      color: Colors.white.withValues(alpha: 0.14),
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.screen_share_rounded,
+              color: AppColors.accent,
+              size: 20,
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                "You're sharing your screen",
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton(
+              key: const ValueKey('stop-sharing'),
+              onPressed: onStop,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.redAccent.shade100,
+              ),
+              child: const Text('Stop'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// Builds again whenever anything in the room changes.
@@ -479,7 +613,18 @@ class _Controls extends StatelessWidget {
   final CallState call;
   final CallController controller;
 
-  const _Controls({required this.call, required this.controller});
+  /// The phone can share its screen: the button is there.
+  final bool canShareScreen;
+
+  /// Starts or stops sharing; `null` until the call is connected.
+  final VoidCallback? onShareScreen;
+
+  const _Controls({
+    required this.call,
+    required this.controller,
+    this.canShareScreen = false,
+    this.onShareScreen,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -515,8 +660,7 @@ class _Controls extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          _ButtonRow(
             children: [
               if (call.audioRoutes case final routes? when routes.hasBluetooth)
                 // A headset is there: pick where the audio goes.
@@ -570,6 +714,16 @@ class _Controls extends StatelessWidget {
                     ? null
                     : () => controller.setMicrophone(!call.micOn),
               ),
+              if (canShareScreen)
+                _RoundButton(
+                  key: const ValueKey('share-screen'),
+                  icon: call.sharingScreen
+                      ? Icons.stop_screen_share_rounded
+                      : Icons.screen_share_rounded,
+                  label: call.sharingScreen ? 'Sharing' : 'Share',
+                  selected: call.sharingScreen,
+                  onPressed: ended ? null : onShareScreen,
+                ),
             ],
           ),
           const SizedBox(height: 28),
@@ -584,6 +738,18 @@ class _Controls extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The call's buttons side by side, each with the same room, so they
+/// still fit a small phone.
+class _ButtonRow extends StatelessWidget {
+  final List<Widget> children;
+
+  const _ButtonRow({required this.children});
+
+  @override
+  Widget build(BuildContext context) =>
+      Row(children: [for (final child in children) Expanded(child: child)]);
 }
 
 IconData _routeIcon(AudioRoute? route) => switch (route) {
@@ -646,6 +812,63 @@ Future<AudioRoute?> _pickAudioOutput(
   ),
 );
 
+/// Asked before the phone's own question, as WhatsApp does.
+Future<bool?> _confirmShareScreen(BuildContext context) =>
+    showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: const Color(0xFF16261D),
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.screen_share_rounded,
+                color: AppColors.accent,
+                size: 44,
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Share your screen?',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Everyone on the call will see everything on your screen, '
+                'including notifications, until you stop sharing.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  key: const ValueKey('start-sharing'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.accent,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Start sharing'),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.white70),
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
 class _RoundButton extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -697,6 +920,9 @@ class _RoundButton extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
           style: const TextStyle(color: Colors.white70, fontSize: 12),
         ),
       ],

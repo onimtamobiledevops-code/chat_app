@@ -2011,6 +2011,54 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('share the screen on a call, as on WhatsApp', (tester) async {
+    final rooms = <FakeCallMedia>[];
+    await _pumpApp(tester, calls: FakeCallsRepository(), rooms: rooms);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Video call'));
+    await tester.pumpAndSettle();
+    rooms.single.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    await tester.pump(); // connected
+
+    // Asked first; "Cancel" shares nothing.
+    await tester.tap(find.byKey(const ValueKey('share-screen')));
+    await tester.pumpAndSettle();
+    expect(find.text('Share your screen?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(rooms.single.log, isNot(contains('screen true')));
+
+    await tester.tap(find.byKey(const ValueKey('share-screen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('start-sharing')));
+    await tester.pumpAndSettle();
+    expect(rooms.single.log.last, 'screen true');
+    expect(find.text("You're sharing your screen"), findsOneWidget);
+    expect(find.text('Sharing'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('stop-sharing')));
+    await tester.pumpAndSettle();
+    expect(rooms.single.log.last, 'screen false');
+    expect(find.text("You're sharing your screen"), findsNothing);
+    expect(find.text('Share'), findsOneWidget);
+
+    // When it fails, it says so.
+    rooms.single.shareError = StateError('no service');
+    await tester.tap(find.byKey(const ValueKey('share-screen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('start-sharing')));
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't share your screen."), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('the Calls tab lists recent calls and calls back', (
     tester,
   ) async {

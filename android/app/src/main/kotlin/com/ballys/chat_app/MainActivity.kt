@@ -23,6 +23,27 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Screen sharing on calls: see ScreenShareService.
+        val screenShare = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chatwbee/screen_share")
+        screenShare.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> ScreenShareService.start(applicationContext) { started ->
+                    result.success(started)
+                }
+                "stop" -> {
+                    ScreenShareService.stop(applicationContext)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        ScreenShareService.onStopAsked = { screenShare.invokeMethod("stopAsked", null) }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ScreenShareService.onStopAsked = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }
 

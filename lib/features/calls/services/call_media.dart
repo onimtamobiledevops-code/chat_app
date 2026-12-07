@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart';
 
@@ -35,6 +36,12 @@ class MediaClosed extends CallMediaEvent {
   const MediaClosed();
 }
 
+/// This phone stopped sharing its screen from outside the call screen,
+/// e.g. the notification's "Stop sharing".
+class ScreenShareStopped extends CallMediaEvent {
+  const ScreenShareStopped();
+}
+
 /// A call's audio and video, sent and received through LiveKit.
 abstract class CallMedia {
   Stream<CallMediaEvent> get events;
@@ -58,15 +65,27 @@ abstract class CallMedia {
   /// Loudspeaker, or the earpiece. A headset still wins unless [force].
   Future<void> setSpeaker(bool on, {bool force = false});
 
+  /// This phone can show the call its screen.
+  bool get canShareScreen;
+
+  /// Shows everyone on the call this phone's screen, or stops: whether
+  /// it's shared now. `false` too when the user said no to sharing.
+  Future<bool> setScreenShare(bool on);
+
   /// Leaves the room. Safe to call more than once.
   Future<void> disconnect();
 }
 
 class LiveKitCallMedia implements CallMedia {
+  /// Android: the foreground service screen capture runs in
+  /// (android/…/ScreenShareService.kt).
+  static const _screenService = MethodChannel('chatwbee/screen_share');
+
   final _events = StreamController<CallMediaEvent>.broadcast();
   Room? _room;
   EventsListener<RoomEvent>? _listener;
   bool _leaving = false;
+  bool _sharing = false;
   CameraPosition _camera = CameraPosition.front;
 
   @override
@@ -155,6 +174,65 @@ class LiveKitCallMedia implements CallMedia {
   Future<void> setSpeaker(bool on, {bool force = false}) =>
       AudioManager.instance.setSpeakerOutputPreferred(on, force: force);
 
+  /// Android only for now: iOS shares the whole screen through a
+  /// Broadcast Upload Extension, which the app doesn't have yet.
+  @override
+  bool get canShareScreen =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  @override
+  Future<bool> setScreenShare(bool on) async {
+    final me = _room?.localParticipant;
+    if (me == null || !canShareScreen) return false;
+    if (!on) {
+      _sharing = false;
+      try {
+        await me.setScreenShareEnabled(false);
+      } finally {
+        await _stopScreenService();
+      }
+      return false;
+    }
+    // Android's own "start recording or casting?" first; then the capture
+    // needs the foreground service, started after the user agreed.
+    if (!await Hardware.instance.requestCapturePermission()) return false;
+    final started = await _screenService
+        .invokeMethod<bool>('start')
+        .timeout(const Duration(seconds: 5), onTimeout: () => false);
+    if (started != true) {
+      throw StateError("The screen sharing service didn't start.");
+    }
+    try {
+      await me.setScreenShareEnabled(true);
+    } on Object {
+      await _stopScreenService();
+      rethrow;
+    }
+    _sharing = true;
+    _screenService.setMethodCallHandler(_onScreenService);
+    return true;
+  }
+
+  /// The notification's "Stop sharing".
+  Future<void> _onScreenService(MethodCall call) async {
+    if (call.method != 'stopAsked' || !_sharing) return;
+    try {
+      await setScreenShare(false);
+    } on Object catch (e) {
+      debugPrint('Stopping screen sharing failed: $e');
+    }
+    _add(const ScreenShareStopped());
+  }
+
+  Future<void> _stopScreenService() async {
+    _screenService.setMethodCallHandler(null);
+    try {
+      await _screenService.invokeMethod<void>('stop');
+    } on Object catch (e) {
+      debugPrint('Stopping the screen sharing service failed: $e');
+    }
+  }
+
   @override
   Future<void> disconnect() async {
     if (_leaving) return;
@@ -168,6 +246,10 @@ class LiveKitCallMedia implements CallMedia {
       await room?.dispose();
     } on Object catch (e) {
       debugPrint('Leaving the call room failed: $e');
+    }
+    if (_sharing) {
+      _sharing = false;
+      await _stopScreenService();
     }
     await _events.close();
   }

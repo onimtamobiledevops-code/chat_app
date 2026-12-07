@@ -106,6 +106,24 @@ class FakeCallMedia implements CallMedia {
   Future<void> setSpeaker(bool on, {bool force = false}) async =>
       log.add('speaker $on${force ? ' forced' : ''}');
 
+  /// Like Android: the screen can be shared.
+  @override
+  bool canShareScreen = true;
+
+  /// The user agrees to share the screen when the phone asks.
+  bool shareAllowed = true;
+
+  /// Sharing the screen fails, e.g. the service didn't start.
+  Object? shareError;
+
+  @override
+  Future<bool> setScreenShare(bool on) async {
+    log.add('screen $on');
+    final error = shareError;
+    if (on && error != null) throw error;
+    return on && shareAllowed;
+  }
+
   @override
   Future<void> disconnect() async => left = true;
 }
