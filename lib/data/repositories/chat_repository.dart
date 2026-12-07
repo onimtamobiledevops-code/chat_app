@@ -42,7 +42,13 @@ abstract class ChatRepository {
   Future<Message> send(String chatId, Message message);
 
   /// The sender changes the text of [message].
-  Future<void> edit(String chatId, Message message, String text);
+  /// [mentions] replace the message's own.
+  Future<void> edit(
+    String chatId,
+    Message message,
+    String text, {
+    List<Mention> mentions = const [],
+  });
 
   /// The sender deletes [messageId] for everyone. [restore] undoes it.
   Future<void> deleteForEveryone(String chatId, String messageId);
@@ -229,6 +235,9 @@ class ChatWBeeChatRepository implements ChatRepository {
             ),
       isEdited: isEdited,
       isForwarded: json['isForwarded'] == true,
+      mentions: kind == MessageKind.text
+          ? Mention.parse(payload?['mentions'], json['mentions'])
+          : const [],
       reactions: [
         for (final reaction in json['reactions'] as List? ?? const [])
           if (reaction is Map &&
@@ -377,7 +386,7 @@ class ChatWBeeChatRepository implements ChatRepository {
   ) => _attachments.upload(chatId, attachment);
 
   /// What goes inside the envelopes (MOBILE_INTEGRATION §5.4): the text,
-  /// the quoted reply and the attachment's key.
+  /// the quoted reply, the attachment's key and who is "@"-mentioned.
   static Map<String, dynamic> _payload(Message message) {
     final reply = message.replyTo;
     return {
@@ -388,6 +397,8 @@ class ChatWBeeChatRepository implements ChatRepository {
       },
       if (message.attachment != null)
         'attachment': message.attachment!.toPayload(),
+      if (message.mentions.isNotEmpty)
+        'mentions': [for (final mention in message.mentions) mention.toJson()],
     };
   }
 
@@ -409,6 +420,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       type: message.type,
       replyToMessageId: message.replyTo?.messageId,
       attachmentIds: [?attachment?.id],
+      mentions: [for (final mention in message.mentions) mention.userId],
     );
     return message.copyWith(
       status: MessageStatus.sent,
@@ -418,14 +430,24 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   @override
-  Future<void> edit(String chatId, Message message, String text) async {
+  Future<void> edit(
+    String chatId,
+    Message message,
+    String text, {
+    List<Mention> mentions = const [],
+  }) async {
     final account = _account;
     final payload = await _e2ee.payloadOf(message.id) ?? _payload(message);
     await _e2ee.edit(
       account,
       chatId: chatId,
       messageId: message.id,
-      payload: {...payload, 'text': text},
+      payload: {...payload, 'text': text}
+        ..remove('mentions')
+        ..addAll({
+          if (mentions.isNotEmpty)
+            'mentions': [for (final mention in mentions) mention.toJson()],
+        }),
     );
   }
 
@@ -469,10 +491,12 @@ class ChatWBeeChatRepository implements ChatRepository {
   ) async {
     final account = _account;
     final original = await _e2ee.payloadOf(message.id) ?? _payload(message);
-    // A new message in each chat, not a reply there.
+    // A new message in each chat, not a reply there, and the people it
+    // named may not be in it.
     final payload = {...original}
       ..remove('replyPreview')
-      ..remove('replySenderId');
+      ..remove('replySenderId')
+      ..remove('mentions');
     final failed = await _e2ee.forward(
       account,
       chatId: chatId,
@@ -597,12 +621,16 @@ class DummyChatRepository implements ChatRepository {
   }
 
   @override
-  Future<void> edit(String chatId, Message message, String text) async =>
-      _replace(
-        chatId,
-        message.id,
-        (m) => m.copyWith(text: text, isEdited: true),
-      );
+  Future<void> edit(
+    String chatId,
+    Message message,
+    String text, {
+    List<Mention> mentions = const [],
+  }) async => _replace(
+    chatId,
+    message.id,
+    (m) => m.copyWith(text: text, isEdited: true, mentions: mentions),
+  );
 
   @override
   Future<void> deleteForEveryone(String chatId, String messageId) async =>

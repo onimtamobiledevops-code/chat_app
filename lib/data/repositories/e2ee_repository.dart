@@ -641,6 +641,7 @@ class E2eeRepository {
     String type = 'text',
     String? replyToMessageId,
     List<String> attachmentIds = const [],
+    List<String> mentions = const [],
   }) => _queue.run(() async {
     print(
       'send: chatId=$chatId, messageId=$messageId, payload=$payload, type=$type',
@@ -657,6 +658,8 @@ class E2eeRepository {
           'type': type,
           'replyToMessageId': ?replyToMessageId,
           if (attachmentIds.isNotEmpty) 'attachmentIds': attachmentIds,
+          // In the clear, so the server can push "mentioned you".
+          if (mentions.isNotEmpty) 'mentions': mentions,
           ...sealed,
         },
       ),

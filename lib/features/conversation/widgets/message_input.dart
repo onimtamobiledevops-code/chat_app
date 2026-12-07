@@ -7,13 +7,18 @@ import 'package:record/record.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../data/models/models.dart';
+import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 
 /// A recorded voice message, ready to send.
 typedef VoiceNote = ({String path, int seconds});
 
+/// The text to send, and the group members "@"-mentioned in it.
+typedef SendText = void Function(String text, List<Mention> mentions);
+
 class MessageInput extends ConsumerStatefulWidget {
-  final ValueChanged<String> onSend;
+  final SendText onSend;
 
   /// `true` when the user starts typing, `false` when the box is cleared.
   final ValueChanged<bool>? onTypingChanged;
@@ -30,6 +35,9 @@ class MessageInput extends ConsumerStatefulWidget {
   /// While editing: the text being changed. The send button saves.
   final String? editingText;
 
+  /// Groups: who typing "@" offers to mention (not the user).
+  final List<ChatMember> mentionable;
+
   const MessageInput({
     super.key,
     required this.onSend,
@@ -38,6 +46,7 @@ class MessageInput extends ConsumerStatefulWidget {
     this.onVoice,
     this.banner,
     this.editingText,
+    this.mentionable = const [],
   });
 
   @override
@@ -48,6 +57,13 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   final _controller = TextEditingController();
   final _focus = FocusNode();
   bool _hasText = false;
+
+  /// Members picked from the "@" list; sent if their name is still there.
+  final _picked = <Mention>[];
+
+  /// While typing a name after "@": what's typed, and where the "@" is.
+  String? _mentionQuery;
+  int _mentionStart = 0;
 
   AudioRecorder? _recorder;
   bool _recording = false;
@@ -63,7 +79,58 @@ class _MessageInputState extends ConsumerState<MessageInput> {
         setState(() => _hasText = has);
         if (widget.editingText == null) widget.onTypingChanged?.call(has);
       }
+      _findMentionQuery();
     });
+  }
+
+  /// "@" at the start or after a space, then the start of a name, right
+  /// before the cursor.
+  static final _typingMention = RegExp(r'(^|\s)@([^\s@]*)$');
+
+  void _findMentionQuery() {
+    String? query;
+    final selection = _controller.selection;
+    if (widget.mentionable.isNotEmpty &&
+        selection.isValid &&
+        selection.isCollapsed) {
+      final before = _controller.text.substring(0, selection.baseOffset);
+      final match = _typingMention.firstMatch(before);
+      if (match != null) {
+        query = match.group(2)!;
+        _mentionStart = before.length - query.length - 1;
+      }
+    }
+    if (query != _mentionQuery) setState(() => _mentionQuery = query);
+  }
+
+  List<ChatMember> get _suggestions {
+    final query = _mentionQuery?.toLowerCase();
+    if (query == null) return const [];
+    return [
+      for (final member in widget.mentionable)
+        if (member.user.name.toLowerCase().contains(query) ||
+            member.user.id.contains(query))
+          member,
+    ];
+  }
+
+  /// Puts "@Name " in place of what was typed after the "@".
+  void _mention(ChatMember member) {
+    final name = member.user.name;
+    final text = _controller.text;
+    final end = _controller.selection.baseOffset.clamp(
+      _mentionStart,
+      text.length,
+    );
+    final inserted = '@$name ';
+    _picked.add(Mention(member.user.id, name));
+    _controller.value = TextEditingValue(
+      text: text.replaceRange(_mentionStart, end, inserted),
+      selection: TextSelection.collapsed(
+        offset: _mentionStart + inserted.length,
+      ),
+    );
+    _focus.requestFocus();
   }
 
   @override
@@ -71,6 +138,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
     super.didUpdateWidget(old);
     final editing = widget.editingText;
     if (editing != old.editingText) {
+      _picked.clear();
       _controller.text = editing ?? '';
       if (editing != null) {
         _controller.selection = TextSelection.collapsed(offset: editing.length);
@@ -95,7 +163,8 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   void _send() {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
-    widget.onSend(text);
+    widget.onSend(text, Mention.stillIn(text, _picked));
+    _picked.clear();
     _controller.clear();
   }
 
@@ -169,6 +238,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
     final primary = Theme.of(context).colorScheme.primary;
     final editing = widget.editingText != null;
     final showMic = !_hasText && !editing && widget.onVoice != null;
+    final suggestions = _recording ? const <ChatMember>[] : _suggestions;
 
     return Container(
       color: context.surface,
@@ -178,6 +248,8 @@ class _MessageInputState extends ConsumerState<MessageInput> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (suggestions.isNotEmpty)
+              _MentionList(members: suggestions, onPick: _mention),
             if (widget.banner != null && !_recording) widget.banner!,
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -275,6 +347,44 @@ class _MessageInputState extends ConsumerState<MessageInput> {
       ),
     );
   }
+}
+
+/// Group members matching what's typed after "@".
+class _MentionList extends StatelessWidget {
+  final List<ChatMember> members;
+  final ValueChanged<ChatMember> onPick;
+
+  const _MentionList({required this.members, required this.onPick});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(maxHeight: 220),
+    margin: const EdgeInsets.only(bottom: 8),
+    decoration: BoxDecoration(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      borderRadius: BorderRadius.circular(16),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      children: [
+        for (final member in members)
+          ListTile(
+            dense: true,
+            leading: Avatar(user: member.user, size: 34, showOnline: false),
+            title: Text(member.user.name),
+            subtitle: member.user.name == member.user.id
+                ? null
+                : Text(
+                    member.user.id,
+                    style: TextStyle(color: context.subtext, fontSize: 12),
+                  ),
+            onTap: () => onPick(member),
+          ),
+      ],
+    ),
+  );
 }
 
 class _RoundButton extends StatelessWidget {

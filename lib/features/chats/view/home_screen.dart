@@ -112,6 +112,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final chats = ref.watch(filteredChatsProvider);
     final query = ref.watch(searchQueryProvider);
     final unread = ref.watch(totalUnreadProvider);
+    final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
 
     return Scaffold(
       body: _tab == 3
@@ -168,6 +169,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 color: context.surface,
                                 child: ChatTile(
                                   chat: list[i],
+                                  myId: myId,
                                   onTap: () => _open(list[i]),
                                   onLongPress: () => _chatMenu(list[i]),
                                 ),

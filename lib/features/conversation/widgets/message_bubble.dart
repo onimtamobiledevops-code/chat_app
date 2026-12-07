@@ -117,6 +117,7 @@ class MessageBubble extends StatelessWidget {
         : Theme.of(context).colorScheme.onSurface;
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
+    final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -206,7 +207,34 @@ class MessageBubble extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.end,
                 spacing: 8,
                 children: [
-                  if (message.text.isNotEmpty)
+                  if (message.text.isNotEmpty && !muted && hasMentions)
+                    Text.rich(
+                      TextSpan(
+                        children: mentionSpans(
+                          message.text,
+                          message.mentions,
+                          myId: myId,
+                          mention: TextStyle(
+                            color: isMe
+                                ? const Color(0xFFB3E5FC)
+                                : AppColors.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          me: TextStyle(
+                            color: isMe ? Colors.white : primary,
+                            fontWeight: FontWeight.w700,
+                            backgroundColor: (isMe ? Colors.white : primary)
+                                .withValues(alpha: 0.16),
+                          ),
+                        ),
+                      ),
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: fontSize,
+                        height: 1.3,
+                      ),
+                    )
+                  else if (message.text.isNotEmpty)
                     Text(
                       message.text,
                       style: TextStyle(
@@ -349,4 +377,41 @@ class _ReplyQuote extends StatelessWidget {
       ),
     );
   }
+}
+
+/// [text] with each "@Name" of [mentions] in [mention] style, or [me]
+/// for the signed-in user.
+List<InlineSpan> mentionSpans(
+  String text,
+  List<Mention> mentions, {
+  required TextStyle mention,
+  required TextStyle me,
+  String? myId,
+}) {
+  final named = <String, String>{
+    for (final m in mentions)
+      if (m.name.isNotEmpty) '@${m.name}': m.userId,
+  };
+  if (named.isEmpty) return [TextSpan(text: text)];
+  // Longest first, so "@Nimal Perera" wins over "@Nimal".
+  final names = named.keys.toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  final pattern = RegExp(names.map(RegExp.escape).join('|'));
+  final spans = <InlineSpan>[];
+  var at = 0;
+  for (final match in pattern.allMatches(text)) {
+    if (match.start > at) {
+      spans.add(TextSpan(text: text.substring(at, match.start)));
+    }
+    final userId = named[match.group(0)];
+    spans.add(
+      TextSpan(
+        text: match.group(0),
+        style: userId != null && userId == myId ? me : mention,
+      ),
+    );
+    at = match.end;
+  }
+  if (at < text.length) spans.add(TextSpan(text: text.substring(at)));
+  return spans;
 }

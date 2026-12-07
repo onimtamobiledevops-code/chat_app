@@ -184,7 +184,13 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
         );
 
   /// Shows [text] as sending, then sends it end-to-end encrypted.
-  Future<void> send(String text, {Message? replyTo}) async {
+  /// [mentions]: the group members picked with "@"; only those still in
+  /// [text] are sent.
+  Future<void> send(
+    String text, {
+    Message? replyTo,
+    List<Mention> mentions = const [],
+  }) async {
     final pending = Message(
       id: newUuid(),
       text: text,
@@ -193,6 +199,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       status: MessageStatus.sending,
       senderId: _myId,
       replyTo: _quote(replyTo),
+      mentions: Mention.stillIn(text, mentions),
     );
     _put(pending);
     await _send(pending);
@@ -251,11 +258,18 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }
 
   /// Changes the text of the user's own message.
-  Future<void> edit(Message message, String text) async {
+  /// [mentions]: the message's own and any picked while editing; only
+  /// those still in [text] are kept.
+  Future<void> edit(
+    Message message,
+    String text, {
+    List<Mention> mentions = const [],
+  }) async {
     final before = _byId(message.id) ?? message;
-    _put(before.copyWith(text: text, isEdited: true));
+    final kept = Mention.stillIn(text, [...before.mentions, ...mentions]);
+    _put(before.copyWith(text: text, isEdited: true, mentions: kept));
     try {
-      await _repository.edit(chatId, before, text);
+      await _repository.edit(chatId, before, text, mentions: kept);
     } catch (_) {
       _put(before);
       rethrow;

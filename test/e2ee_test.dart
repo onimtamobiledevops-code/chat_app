@@ -169,6 +169,7 @@ class FakeServer {
           'senderSignalDeviceId': 1,
           'envelopes': envelopes,
           'history': copy,
+          'mentions': ?json['mentions'],
         });
         return (
           200,
@@ -469,8 +470,11 @@ void main() {
       chatId: FakeServer.chatId,
       messageId: id,
       payload: {'text': 'See you at 5'},
+      mentions: [bob],
     );
     expect(await _read(bobPhone, server, 0, bob), {'text': 'See you at 5'});
+    // Who's mentioned goes in the clear, for the "mentioned you" push.
+    expect(server.messages[0]['mentions'], [bob]);
 
     await alicePhone.edit(
       _account(alice),

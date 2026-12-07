@@ -471,6 +471,53 @@ class MessageAttachment {
   );
 }
 
+/// Someone named with "@" in a group message. [name] is exactly what the
+/// text says after the "@", so the bubble can highlight it.
+class Mention {
+  final String userId;
+  final String name;
+
+  const Mention(this.userId, this.name);
+
+  Map<String, dynamic> toJson() => {'userId': userId, 'name': name};
+
+  /// From a decrypted payload's `mentions` ([named]) and the server's
+  /// list of numbers ([served]), which may name people the payload
+  /// doesn't (another app).
+  static List<Mention> parse(Object? named, Object? served) {
+    final mentions = <String, Mention>{};
+    for (final entry in named is List ? named : const []) {
+      if (entry is Map && entry['userId'] is String) {
+        final id = entry['userId'] as String;
+        mentions[id] = Mention(id, entry['name'] as String? ?? '');
+      }
+    }
+    for (final id in served is List ? served : const []) {
+      if (id is String) mentions.putIfAbsent(id, () => Mention(id, ''));
+    }
+    return mentions.values.toList();
+  }
+
+  /// The ones of [picked] still in [text], once each: a name picked and
+  /// then deleted isn't a mention.
+  static List<Mention> stillIn(String text, Iterable<Mention> picked) {
+    final kept = <String, Mention>{};
+    for (final mention in picked) {
+      if (mention.name.isNotEmpty && text.contains('@${mention.name}')) {
+        kept.putIfAbsent(mention.userId, () => mention);
+      }
+    }
+    return kept.values.toList();
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is Mention && other.userId == userId && other.name == name;
+
+  @override
+  int get hashCode => Object.hash(userId, name);
+}
+
 class Message {
   /// The message's UUID (`messageId`).
   final String id;
@@ -492,6 +539,9 @@ class Message {
   final bool isForwarded;
   final List<Reaction> reactions;
 
+  /// Group members named with "@".
+  final List<Mention> mentions;
+
   const Message({
     required this.id,
     required this.text,
@@ -507,7 +557,12 @@ class Message {
     this.isEdited = false,
     this.isForwarded = false,
     this.reactions = const [],
+    this.mentions = const [],
   });
+
+  /// Whether [userId] is named with "@".
+  bool mentionsUser(String? userId) =>
+      userId != null && mentions.any((m) => m.userId == userId);
 
   static const lockedText = "🔒 This message can't be shown on this device";
   static const deletedText = '⊘ This message was deleted';
@@ -536,6 +591,7 @@ class Message {
     MessageAttachment? attachment,
     bool? isEdited,
     List<Reaction>? reactions,
+    List<Mention>? mentions,
   }) => Message(
     id: id,
     text: text ?? this.text,
@@ -551,6 +607,7 @@ class Message {
     isEdited: isEdited ?? this.isEdited,
     isForwarded: isForwarded,
     reactions: reactions ?? this.reactions,
+    mentions: mentions ?? this.mentions,
   );
 }
 

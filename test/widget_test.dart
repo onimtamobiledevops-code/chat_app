@@ -16,6 +16,7 @@ import 'package:chat_app/data/repositories/groups_repository.dart';
 import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
@@ -1380,6 +1381,92 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(groups.renamedTo, 'Team B');
+  });
+
+  testWidgets('typing @ in a group mentions a member', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+
+    final input = find.byType(TextField).last;
+    await tester.enterText(input, 'Hi @ka');
+    await tester.pumpAndSettle();
+    // Only members whose name matches.
+    expect(find.widgetWithText(ListTile, 'Kasun Silva'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Nimali Perera'), findsNothing);
+
+    await tester.tap(find.widgetWithText(ListTile, 'Kasun Silva'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'Hi @Kasun Silva ',
+    );
+    expect(find.widgetWithText(ListTile, 'Kasun Silva'), findsNothing);
+
+    await tester.enterText(input, 'Hi @Kasun Silva can you check?');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+
+    final sent = (await chats.fetchMessages('c6')).messages.last;
+    expect(sent.text, 'Hi @Kasun Silva can you check?');
+    expect(sent.mentions, [const Mention('2', 'Kasun Silva')]);
+    // The name stands out in the bubble.
+    final bubble = tester.widget<Text>(
+      find.text('Hi @Kasun Silva can you check?'),
+    );
+    expect(bubble.textSpan, isNotNull);
+  });
+
+  testWidgets('1:1 chats offer no @ list', (tester) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'mail me @');
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('an unread group message naming the user shows @', (
+    tester,
+  ) async {
+    Chat group({required bool mentionsMe}) => Chat(
+      id: 'g1',
+      user: const User(id: 'g1', name: 'Team'),
+      isGroup: true,
+      unreadCount: 1,
+      lastMessage: Message(
+        id: 'm1',
+        text: 'Look @Demo User',
+        time: DateTime(2026, 12, 7, 9),
+        isMe: false,
+        senderName: 'Kasun',
+        mentions: [
+          Mention(mentionsMe ? '+94771234567' : '+94770000000', 'Demo User'),
+        ],
+      ),
+    );
+    for (final mentionsMe in [true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: ChatTile(
+              chat: group(mentionsMe: mentionsMe),
+              myId: '+94771234567',
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('mentioned')),
+        mentionsMe ? findsOneWidget : findsNothing,
+      );
+    }
   });
 
   testWidgets('search empty state can clear the query', (tester) async {

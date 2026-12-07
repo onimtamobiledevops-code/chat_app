@@ -98,15 +98,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     return reply;
   }
 
-  Future<void> _send(String text) async {
+  Future<void> _send(String text, List<Mention> mentions) async {
     _setTyping(false);
     final editing = _editing;
     if (editing != null) {
       setState(() => _editing = null);
       if (text == editing.text) return;
-      return _run(() => _conversation.edit(editing, text));
+      return _run(() => _conversation.edit(editing, text, mentions: mentions));
     }
-    await _run(() => _conversation.send(text, replyTo: _takeReply()));
+    await _run(
+      () => _conversation.send(text, replyTo: _takeReply(), mentions: mentions),
+    );
   }
 
   Future<void> _retry(Message message) =>
@@ -533,6 +535,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               onAttach: _attach,
               onVoice: _sendVoice,
               editingText: _editing?.text,
+              mentionable: [
+                if (isGroup)
+                  for (final member in chat?.members ?? const <ChatMember>[])
+                    if (member.user.id != myId) member,
+              ],
               banner: _editing != null
                   ? InputBanner(
                       icon: Icons.edit_outlined,

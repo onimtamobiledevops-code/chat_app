@@ -11,17 +11,23 @@ class ChatTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
+  /// The signed-in user: an unread message naming them shows "@".
+  final String? myId;
+
   const ChatTile({
     super.key,
     required this.chat,
     required this.onTap,
     this.onLongPress,
+    this.myId,
   });
 
   @override
   Widget build(BuildContext context) {
     final last = chat.lastMessage;
     final hasUnread = chat.unreadCount > 0;
+    final mentioned =
+        hasUnread && chat.isGroup && (last?.mentionsUser(myId) ?? false);
     final preview = last == null
         ? ''
         : chat.isGroup && !last.isMe && last.kind == MessageKind.text
@@ -104,6 +110,26 @@ class ChatTile extends StatelessWidget {
                           Icons.push_pin_rounded,
                           size: 16,
                           color: context.subtext,
+                        ),
+                      if (mentioned)
+                        Container(
+                          key: const ValueKey('mentioned'),
+                          width: 22,
+                          height: 22,
+                          margin: const EdgeInsets.only(right: 4),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Text(
+                            '@',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       if (hasUnread)
                         Container(
