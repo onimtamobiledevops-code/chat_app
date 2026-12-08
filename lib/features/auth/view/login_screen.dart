@@ -154,12 +154,54 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ? SignUpDetails(name: _name.text, photoBytes: _photoBytes)
                 : null,
           );
+    } on AuthException catch (e) {
+      if (!mounted || request != _request) return;
+      _code.clear();
+      if (e.code == 'account_not_found') {
+        unawaited(_offerSignUp());
+      } else {
+        setState(() => _error = e.message);
+      }
     } catch (e) {
       if (!mounted || request != _request) return;
       _code.clear();
       setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  /// Logging in with a number that has no account: back to the number,
+  /// with the choice to sign up with it or fix it.
+  Future<void> _offerSignUp() async {
+    final number = _sent?.phoneNumber ?? _fullMobileNumber;
+    _changeNumber();
+    final signUp = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('No account found'),
+        content: Text(
+          "There's no ChatWBee account for $number. "
+          'Sign up to create one, or check the number.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Change number'),
+          ),
+          FilledButton(
+            key: const ValueKey('offer-sign-up'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Sign up'),
+          ),
+        ],
+      ),
+    );
+    if (signUp == true && mounted) {
+      setState(() {
+        _isSigningUp = true;
+        _error = null;
+      });
     }
   }
 

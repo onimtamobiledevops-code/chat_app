@@ -194,6 +194,46 @@ class DeviceStatus {
   );
 }
 
+/// The community an admin approved the account into (`user.location` in
+/// the API), shown as the app's branding: its name and logo.
+class Community {
+  final int? id;
+  final String name;
+
+  /// What to call it, e.g. "Colombo Club".
+  final String displayName;
+  final String? logoUrl;
+
+  const Community({
+    this.id,
+    required this.name,
+    required this.displayName,
+    this.logoUrl,
+  });
+
+  /// `null` until the account is approved into a community.
+  static Community? tryParse(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    final name = (json['name'] as String?)?.trim() ?? '';
+    final displayName = (json['displayName'] as String?)?.trim() ?? '';
+    if (name.isEmpty && displayName.isEmpty) return null;
+    final logo = (json['logoUrl'] as String?)?.trim() ?? '';
+    return Community(
+      id: (json['id'] as num?)?.toInt(),
+      name: name.isEmpty ? displayName : name,
+      displayName: displayName.isEmpty ? name : displayName,
+      logoUrl: logo.isEmpty ? null : logo,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'displayName': displayName,
+    'logoUrl': logoUrl,
+  };
+}
+
 /// The signed-in user's own profile and approval status, and this device.
 class Account {
   final User user;
@@ -204,11 +244,15 @@ class Account {
 
   final DeviceStatus device;
 
+  /// Its community's name and logo; `null` until approved into one.
+  final Community? community;
+
   const Account({
     required this.user,
     required this.status,
     this.statusReason,
     this.device = const DeviceStatus(),
+    this.community,
   });
 
   bool get isApproved => status == AccountStatus.approved;
@@ -222,16 +266,21 @@ class Account {
       !device.isBlocked;
 
   /// Reads the API's `SelfUser` object. [fallbackStatus] is used when the
-  /// user object has no `accountStatus` of its own.
+  /// user object has no `accountStatus` of its own, and [fallbackCommunity]
+  /// when it says nothing about its `location`.
   factory Account.fromJson(
     Map<String, dynamic> json, {
     Object? fallbackStatus,
     DeviceStatus? device,
+    Community? fallbackCommunity,
   }) => Account(
     user: User.fromJson(json),
     status: AccountStatus.parse(json['accountStatus'] ?? fallbackStatus),
     statusReason: json['statusReason'] as String?,
     device: device ?? DeviceStatus(role: DeviceRole.parse(json['deviceRole'])),
+    community: json.containsKey('location')
+        ? Community.tryParse(json['location'])
+        : fallbackCommunity,
   );
 
   /// Saved for offline starts. Only the role is kept of the device: the PIN
@@ -241,6 +290,7 @@ class Account {
     'accountStatus': status.name,
     'statusReason': statusReason,
     'deviceRole': device.role.name,
+    'location': community?.toJson(),
   };
 
   Account copyWith({User? user, DeviceStatus? device}) => Account(
@@ -248,6 +298,7 @@ class Account {
     status: status,
     statusReason: statusReason,
     device: device ?? this.device,
+    community: community,
   );
 }
 
@@ -803,7 +854,8 @@ class GroupInfo {
   int get adminCount => members.where((m) => m.isAdmin).length;
 }
 
-/// One of the signed-in user's devices (`GET /devices`).
+/// One of the signed-in user's devices (`GET /devices`), or one that
+/// logged out: it stays listed until it's removed.
 class DeviceInfo {
   final String deviceId;
   final int? signalDeviceId;
@@ -814,6 +866,10 @@ class DeviceInfo {
   final DateTime? lastActiveAt;
   final DateTime? linkedAt;
 
+  /// Logged out: it has no session, keys or push token any more.
+  final bool signedOut;
+  final DateTime? signedOutAt;
+
   const DeviceInfo({
     required this.deviceId,
     this.signalDeviceId,
@@ -823,6 +879,8 @@ class DeviceInfo {
     this.isCurrent = false,
     this.lastActiveAt,
     this.linkedAt,
+    this.signedOut = false,
+    this.signedOutAt,
   });
 
   factory DeviceInfo.fromJson(Map<String, dynamic> json) => DeviceInfo(
@@ -834,6 +892,8 @@ class DeviceInfo {
     isCurrent: json['isCurrent'] == true,
     lastActiveAt: _time(json['lastActiveAt']),
     linkedAt: _time(json['linkedAt']),
+    signedOut: json['signedOut'] == true,
+    signedOutAt: _time(json['signedOutAt']),
   );
 
   /// The device's name, or its platform.

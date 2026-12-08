@@ -80,6 +80,12 @@ class LinkingController {
     _ref.invalidate(devicesProvider);
     await _ref.read(e2eeProvider.notifier).check();
   }
+
+  /// Takes a device that already logged out off the list.
+  Future<void> forget(DeviceInfo device) async {
+    await _devices.remove(device.deviceId);
+    _ref.invalidate(devicesProvider);
+  }
 }
 
 class LinkingException implements Exception {

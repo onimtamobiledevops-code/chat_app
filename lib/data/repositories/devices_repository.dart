@@ -49,7 +49,8 @@ class DevicesRepository {
 
   final ApiClient _api;
 
-  /// Primary first. `isCurrent` marks this device.
+  /// Primary first. `isCurrent` marks this device. Devices that logged out
+  /// are listed too, with `signedOut`.
   Future<List<DeviceInfo>> devices() async {
     final body = await _api.get('/devices');
     return [
@@ -58,7 +59,9 @@ class DevicesRepository {
     ];
   }
 
-  /// Signs a device out. Only the primary can remove other devices.
+  /// Signs a device out; it stays listed as logged out. Called again for
+  /// a device that's logged out, takes it off the list. Only the primary
+  /// can remove other devices.
   Future<void> remove(String deviceId) =>
       _api.delete('/devices/${pathSegment(deviceId)}');
 

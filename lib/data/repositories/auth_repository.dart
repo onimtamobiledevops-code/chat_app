@@ -99,7 +99,10 @@ abstract class AuthRepository {
 
   PhoneCredential credentialFromCode(SentCode sent, String smsCode);
 
-  /// Signs in with a verified number. [signUp] fills in a new profile.
+  /// Signs in with a verified number: a log-in, or with [signUp] a new
+  /// account's profile. A log-in for a number that never signed up throws
+  /// an [AuthException] with the code `account_not_found`, and the server
+  /// saves nothing.
   Future<Account> signIn(PhoneCredential credential, {SignUpDetails? signUp});
 
   /// Logs out on the server too, which deletes this device's PIN and link.
@@ -201,6 +204,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
         body['device'] as Map<String, dynamic>?,
         previous: _account?.device ?? const DeviceStatus(),
       ),
+      fallbackCommunity: _account?.community,
     );
     await _save(account);
     return _uploadPendingAvatar(account);
@@ -304,6 +308,8 @@ class ChatWBeeAuthRepository implements AuthRepository {
           'deviceId': await _storage.deviceId(),
           'platform': _platform,
           'deviceName': ?deviceName,
+          // A log-in never registers an unknown number as a sign-up.
+          'intent': signUp == null ? 'login' : 'signup',
           if (signUp != null && signUp.name.trim().isNotEmpty)
             'name': signUp.name.trim(),
         },
@@ -312,11 +318,13 @@ class ChatWBeeAuthRepository implements AuthRepository {
       await _signOutOfFirebase();
       throw AuthException(switch (e.statusCode) {
         401 => 'Your number could not be verified. Please request a new code.',
+        404 when e.code == 'account_not_found' =>
+          'No account found for this number. Please sign up.',
         409 =>
           'Too many devices are signed in to this number. '
               'Sign out on another device and try again.',
         _ => e.message,
-      });
+      }, code: e.code);
     }
 
     final device = DeviceStatus.fromJson(
@@ -526,6 +534,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
             user,
             fallbackStatus: previous?.status.name,
             device: device,
+            fallbackCommunity: previous?.community,
           )
         : previous!.copyWith(device: device);
     await _save(account);

@@ -15,7 +15,6 @@ import 'package:chat_app/data/repositories/calls_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
-import 'package:chat_app/data/sources/dummy_chat_source.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
@@ -45,6 +44,7 @@ import 'package:http/testing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'call_fakes.dart';
+import 'fake_chats.dart';
 
 /// Stands in for Firebase Phone Auth and the ChatWBee API, including the
 /// server-side App PIN and device linking.
@@ -74,6 +74,12 @@ class FakeAuthRepository implements AuthRepository {
 
   String? codeSentTo;
   SignUpDetails? signUp;
+
+  /// `false`: the number never signed up, so a log-in finds no account.
+  bool hasAccount = true;
+
+  /// The community an admin approved the account into.
+  Community? community;
 
   /// This device's PIN on the server.
   String? pin;
@@ -109,6 +115,7 @@ class FakeAuthRepository implements AuthRepository {
       role: role,
       pinStatus: serverPinStatus,
     ),
+    community: community,
   );
 
   @override
@@ -149,6 +156,12 @@ class FakeAuthRepository implements AuthRepository {
   }) async {
     if (credential.raw != validCode) {
       throw const AuthException('That code is incorrect. Please try again.');
+    }
+    if (signUp == null && !hasAccount) {
+      throw const AuthException(
+        'No account found for this number. Please sign up.',
+        code: 'account_not_found',
+      );
     }
     this.signUp = signUp;
     _signedIn = true;
@@ -1052,6 +1065,67 @@ void main() {
     expect(find.text('771234567'), findsOneWidget);
   });
 
+  testWidgets('logging in with a number that never signed up offers sign-up', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(tester)
+      ..hasAccount = false;
+    await _signIn(tester);
+
+    // Back at the number, which can be fixed or signed up with.
+    expect(find.text('No account found'), findsOneWidget);
+    expect(find.textContaining('+94771234567'), findsOneWidget);
+    expect(auth.isSignedIn, isFalse);
+    await tester.tap(find.text('Change number'));
+    await tester.pumpAndSettle();
+    expect(find.text('Welcome back 👋'), findsOneWidget);
+    expect(find.text('771234567'), findsOneWidget);
+
+    await tester.tap(find.text('Send code'));
+    await tester.pumpAndSettle();
+    await _enterCode(tester, FakeAuthRepository.validCode);
+    await tester.tap(find.byKey(const ValueKey('offer-sign-up')));
+    await tester.pumpAndSettle();
+    expect(find.text('Join ChatWBee'), findsOneWidget);
+    expect(find.text('771234567'), findsOneWidget);
+    expect(find.text('Start face verification'), findsOneWidget);
+  });
+
+  testWidgets('signing in again after a logout goes straight to a new PIN', (
+    tester,
+  ) async {
+    // The server reuses the device that logged out: no one-time PIN.
+    final auth = await _pumpApp(tester)
+      ..serverPinStatus = PinStatus.createPin;
+    await _signIn(tester);
+    expect(find.text('Enter your one-time PIN'), findsNothing);
+    await _createPin(tester, '4821');
+    expect(auth.pin, '4821');
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
+  testWidgets("the account's community shows as its branding", (tester) async {
+    final auth = await _pumpApp(tester)
+      ..community = const Community(
+        id: 1,
+        name: 'Colombo',
+        displayName: 'Colombo Club',
+      );
+    await _login(tester);
+    expect(find.text('Messages'), findsOneWidget);
+    expect(find.text('Colombo Club'), findsOneWidget);
+    expect(find.byIcon(Icons.groups_rounded), findsOneWidget); // no logo yet
+
+    // And on the PIN screen, every time the app opens.
+    await _leaveAndComeBack(tester);
+    expect(
+      find.text('Enter your $pinLength-digit PIN to log in'),
+      findsOneWidget,
+    );
+    expect(find.text('Colombo Club'), findsOneWidget);
+    expect(auth.isSignedIn, isTrue);
+  });
+
   testWidgets('signup asks for a selfie, name and mobile number only', (
     tester,
   ) async {
@@ -1271,6 +1345,108 @@ void main() {
     expect(find.text('Messages'), findsOneWidget);
   });
 
+  testWidgets('a logged-out device stays listed until the primary removes '
+      'it', (tester) async {
+    final devices = <Map<String, Object?>>[
+      {
+        'deviceId': 'phone',
+        'platform': 'android',
+        'deviceName': 'Pixel 8',
+        'role': 'primary',
+        'isCurrent': true,
+      },
+      {
+        'deviceId': 'ipad',
+        'platform': 'ios',
+        'deviceName': 'iPad',
+        'role': 'linked',
+      },
+      {
+        'deviceId': 'old',
+        'platform': 'android',
+        'deviceName': 'Old phone',
+        'role': 'linked',
+        'signedOut': true,
+        'signedOutAt': DateTime.now()
+            .subtract(const Duration(hours: 2))
+            .toIso8601String(),
+      },
+    ];
+    final deleted = <String>[];
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        final path = request.url.pathSegments;
+        if (request.method == 'GET' && path.last == 'devices') {
+          return http.Response(
+            jsonEncode({'success': true, 'devices': devices}),
+            200,
+          );
+        }
+        if (request.method == 'DELETE' && path[path.length - 2] == 'devices') {
+          // The first DELETE logs it out, a second takes it off the list.
+          final id = path.last;
+          deleted.add(id);
+          final device = devices.firstWhere((d) => d['deviceId'] == id);
+          if (device['signedOut'] == true) {
+            devices.remove(device);
+          } else {
+            device
+              ..['signedOut'] = true
+              ..['signedOutAt'] = DateTime.now().toIso8601String();
+          }
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    await _pumpApp(tester, api: api);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Linked devices'));
+    await tester.pumpAndSettle();
+
+    Finder tile(String name) => find.widgetWithText(Card, name);
+    final loggedOut = find.text('Logged out');
+    expect(loggedOut, findsOneWidget);
+    expect(
+      tester.getTopLeft(tile('iPad')).dy,
+      lessThan(tester.getTopLeft(loggedOut).dy),
+    );
+    expect(
+      tester.getTopLeft(tile('Old phone')).dy,
+      greaterThan(tester.getTopLeft(loggedOut).dy),
+    );
+
+    // Log out the iPad: it moves down with the old phone.
+    await tester.tap(
+      find.descendant(of: tile('iPad'), matching: find.byTooltip('Log out')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
+    await tester.pumpAndSettle();
+    expect(deleted, ['ipad']);
+    expect(find.byTooltip('Log out'), findsNothing);
+    expect(
+      tester.getTopLeft(tile('iPad')).dy,
+      greaterThan(tester.getTopLeft(loggedOut).dy),
+    );
+
+    // Remove the old phone from the list.
+    await tester.tap(
+      find.descendant(
+        of: tile('Old phone'),
+        matching: find.byTooltip('Remove'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Old phone?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(deleted, ['ipad', 'old']);
+    expect(find.text('Old phone'), findsNothing);
+    expect(find.text('iPad'), findsOneWidget);
+  });
+
   testWidgets('contacts on ChatWBee open a new chat', (tester) async {
     final api = ApiClient(
       httpClient: MockClient((request) async {
@@ -1375,6 +1551,74 @@ void main() {
   group('ChatWBeeAuthRepository', () {
     setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+    test('a log-in for a number with no account signs nobody up', () async {
+      final intents = <Object?>[];
+      final api = ApiClient(
+        httpClient: MockClient((request) async {
+          final path = request.url.path.replaceFirst('/api', '');
+          final body = request.body.isEmpty
+              ? const <String, dynamic>{}
+              : jsonDecode(request.body) as Map<String, dynamic>;
+          if (path == '/auth/verify') intents.add(body['intent']);
+          final (int status, Map<String, dynamic> answer) = switch (path) {
+            '/auth/verify-code' => (
+              200,
+              {'success': true, 'firebaseIdToken': 'sms-proof'},
+            ),
+            '/auth/verify' when body['intent'] == 'login' => (
+              404,
+              {
+                'success': false,
+                'error': 'No account for this number',
+                'code': 'account_not_found',
+              },
+            ),
+            '/auth/verify' => (
+              200,
+              {
+                'success': true,
+                'token': 'session-token',
+                'isNewUser': true,
+                'accountStatus': 'pending',
+                'user': {'userId': '+94771234567', 'name': 'Kasun'},
+                'device': {'signalDeviceId': 1, 'role': 'primary'},
+              },
+            ),
+            _ => (404, {'success': false, 'error': 'Not found'}),
+          };
+          return http.Response(
+            jsonEncode(answer),
+            status,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      final repository = ChatWBeeAuthRepository(
+        api: api,
+        storage: SessionStorage(),
+        firebaseAuth: _NoFirebase(),
+      );
+      const sent = SentCode(phoneNumber: '+94771234567', method: OtpMethod.sms);
+
+      await expectLater(
+        repository.signIn(repository.credentialFromCode(sent, '482913')),
+        throwsA(
+          isA<AuthException>().having(
+            (e) => e.code,
+            'code',
+            'account_not_found',
+          ),
+        ),
+      );
+      final account = await repository.signIn(
+        repository.credentialFromCode(sent, '482913'),
+        signUp: const SignUpDetails(name: 'Kasun'),
+      );
+      expect(intents, ['login', 'signup']);
+      expect(account.status, AccountStatus.pending);
+      expect(account.community, isNull); // not approved into one yet
+    });
+
     test("signs in with the server's own SMS code, not Firebase", () async {
       final requests = <String, Map<String, dynamic>>{};
       final api = ApiClient(
@@ -1400,7 +1644,16 @@ void main() {
               'expiresAt': '2027-01-03T10:00:00Z',
               'isNewUser': false,
               'accountStatus': 'approved',
-              'user': {'userId': '+94771234567', 'name': 'Kasun'},
+              'user': {
+                'userId': '+94771234567',
+                'name': 'Kasun',
+                'location': {
+                  'id': 1,
+                  'name': 'Colombo',
+                  'displayName': 'Colombo Club',
+                  'logoUrl': 'https://cdn.test/colombo.png',
+                },
+              },
               'device': {
                 'signalDeviceId': 2,
                 'role': 'pending',
@@ -1458,6 +1711,10 @@ void main() {
       });
       expect(requests['/auth/verify']!['firebaseIdToken'], 'sms-proof');
       expect(requests['/auth/verify']!['deviceId'], isNotEmpty);
+      // From the Log in screen: an unknown number isn't signed up.
+      expect(requests['/auth/verify']!['intent'], 'login');
+      expect(account.community?.displayName, 'Colombo Club');
+      expect(account.community?.logoUrl, 'https://cdn.test/colombo.png');
       expect(account.isApproved, isTrue);
       expect(account.device.role, DeviceRole.pending);
       expect(account.device.pinStatus, PinStatus.oneTimePinRequired);

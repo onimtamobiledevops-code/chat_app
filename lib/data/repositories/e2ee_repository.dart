@@ -435,11 +435,15 @@ class E2eeRepository {
     await store.save();
   }
 
+  /// Linked devices still signed in. One that logged out stays listed,
+  /// but never gets a new keyring.
   Future<Set<int>> _linkedDeviceIds() async {
     final body = await _api.get('/devices');
     return {
       for (final device in body['devices'] as List? ?? const [])
-        if ((device as Map)['role'] == 'linked')
+        if ((device as Map)['role'] == 'linked' &&
+            device['signedOut'] != true &&
+            device['signalDeviceId'] is num)
           (device['signalDeviceId'] as num).toInt(),
     };
   }

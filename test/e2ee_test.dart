@@ -27,6 +27,9 @@ class FakeServer {
   /// Another chat with the same two people, to forward to.
   static const otherChatId = '8b2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
 
+  /// Each user's devices besides their primary phone, for `GET /devices`.
+  final otherDevices = <String, List<Map<String, dynamic>>>{};
+
   /// The next forward answers `409 device_mismatch` for its first target.
   bool forwardMismatchOnce = false;
   int forwardAttempts = 0;
@@ -88,7 +91,10 @@ class FakeServer {
           'signature': json['signature'],
           'signerSignalDeviceId': 1,
         });
-        myHistory.current = version;
+        myHistory
+          ..current = version
+          ..rotationNeeded = false
+          ..keyrings = (json['keyrings'] as List? ?? const []).cast();
         final backup = (json['backup'] as Map).cast<String, dynamic>();
         myHistory.backupBox = backup['box'] as String;
         myHistory.authKey = backup['authKey'] as String? ?? myHistory.authKey;
@@ -118,6 +124,7 @@ class FakeServer {
           {
             'devices': [
               {'deviceId': 'd-$userId', 'signalDeviceId': 1, 'role': 'primary'},
+              ...?otherDevices[userId],
             ],
           },
         );
@@ -290,6 +297,12 @@ class _History {
   String? backupBox;
   String? authKey;
 
+  /// A device that could read history was removed.
+  bool rotationNeeded = false;
+
+  /// The keyrings sent with the newest key, one per linked device.
+  List<Map<String, dynamic>> keyrings = const [];
+
   int get highest => keys.isEmpty ? 0 : keys.last['keyVersion'] as int;
 
   Map<String, dynamic>? get currentKey => current == null
@@ -300,7 +313,7 @@ class _History {
     'success': true,
     'setUp': current != null,
     'currentKeyVersion': current,
-    'rotationNeeded': false,
+    'rotationNeeded': rotationNeeded,
     'backup': {'exists': backupBox != null},
     'keys': keys,
     'device': {'role': 'primary', 'keyringUpToDate': true},
@@ -533,6 +546,42 @@ void main() {
     // As in the empty app after a wrong PIN: no history, no backup.
     server.history[alice] = _History();
     expect(await phone.bootstrap(_account(alice)), isA<E2eeReady>());
+  });
+
+  test('a new history key is sealed only to linked devices still signed '
+      'in', () async {
+    final server = FakeServer();
+    final phone = _phone(server, alice);
+    await phone.bootstrap(_account(alice));
+    await phone.setUpHistory(_account(alice), aliceCode);
+    for (final signalDeviceId in [2, 3]) {
+      await phone.rememberLinkedDevice(
+        _account(alice),
+        signalDeviceId: signalDeviceId,
+        linkPublicKey: (await X25519Keys.generate()).publicKey,
+      );
+    }
+
+    // The tablet (3) logged out: still listed, but it gets nothing new.
+    server.otherDevices[alice] = [
+      {'deviceId': 'laptop', 'signalDeviceId': 2, 'role': 'linked'},
+      {
+        'deviceId': 'tablet',
+        'signalDeviceId': 3,
+        'role': 'linked',
+        'signedOut': true,
+        'signedOutAt': DateTime.now().toIso8601String(),
+      },
+    ];
+    server.history[alice]!.rotationNeeded = true;
+
+    expect(await phone.bootstrap(_account(alice)), isA<E2eeReady>());
+    expect(server.history[alice]!.current, 2);
+    final sealedTo = [
+      for (final keyring in server.history[alice]!.keyrings)
+        keyring['signalDeviceId'],
+    ];
+    expect(sealedTo, [2]);
   });
 
   test('link QR codes carry a 32-byte key the server must echo', () {

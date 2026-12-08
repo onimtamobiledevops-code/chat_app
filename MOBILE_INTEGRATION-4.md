@@ -73,6 +73,7 @@ The app must do all of the following:
 - [ ] On the primary: scan link QR codes and approve them with the history keyring sealed to the new device.
 - [ ] Add a **history copy** to every message you send, edit or forward, and handle `409 history_key_mismatch` ([§5.4](#54-send-a-message)).
 - [ ] When a message has no `envelope`, decrypt its `history` copy instead ([§5.6](#56-receive-messages)).
+- [ ] Decrypt each envelope **once** and save the text (shared with the notification handler), never two messages from the same sender in parallel, and fall back to the `history` copy if decryption fails ([§5.6](#decrypt-each-envelope-only-once)).
 - [ ] Check `GET /keys/count` on app start. If `needsRefill` is `true`, upload more one-time prekeys.
 - [ ] Rotate the signed prekey periodically (e.g. weekly).
 - [ ] Encrypt every message once per recipient device, and handle `409 device_mismatch` ([§5](#5-end-to-end-encryption)).
@@ -81,7 +82,9 @@ The app must do all of the following:
   - Android: build the message notification yourself.
   - iOS: decrypt in a Notification Service Extension.
 - [ ] Handle incoming calls through CallKit (iOS) and ConnectionService or a full-screen notification (Android) ([§11](#11-calls)).
+- [ ] **New:** once unlocked and linked, sign in to Firebase with the token from `GET /auth/firebase-token`, and sign out of Firebase when the app signs out ([§13](#13-realtime-with-firestore)). Without it, no live updates arrive.
 - [ ] Listen to Firestore for typing indicators, presence and call signals ([§13](#13-realtime-with-firestore)).
+- [ ] Send presence: `PUT /users/me/status` on coming to the foreground, **every 60 seconds** while there, and `false` on leaving ([Presence](#presence)).
 - [ ] On any `401`, clear the session and send the user back to sign-in.
 
 ---
@@ -152,6 +155,7 @@ POST /api/auth/verify
 | `platform` | no | `android`, `ios` or `web` |
 | `deviceName` | no | Shown in the user's device list. Max 100 characters. |
 | `name` | no | Display name. Only used if the user has no name yet. |
+| `intent` | recommended | `"login"` from the Log in screen, `"signup"` from the Sign up screen. With `"login"`, a number that has no account is **not** registered: you get `404` with `code: "account_not_found"` and nothing is saved, so it never appears in the admin portal's sign-up requests. Leave it out and an unknown number is registered as a new sign-up (the old behaviour). |
 
 The phone number is read from the Firebase token. The app never sends it.
 
@@ -189,7 +193,10 @@ The phone number is read from the Firebase token. The app never sends it.
 | Status | Meaning |
 |---|---|
 | `401` | The Firebase token was rejected or has expired. Request a new code. |
+| `404` | `code: "account_not_found"`: sent with `intent: "login"` for a number that never signed up. Show "No account found, please sign up" and offer the Sign up screen. |
 | `409` | Too many devices are signed in to this number (max 127). |
+
+**`user.location`.** `GET /users/me` and the sign-in response include `user.location` once an admin has approved the account into a location: `{ "id": 1, "name": "Colombo", "displayName": "Colombo Club", "logoUrl": "https://…" }` (`null` before approval). Show `displayName` and `logoUrl` as the community's branding. Texts to the user (sign-in codes, one-time PINs) say the display name and are sent through that location's own SMS gateway.
 
 ### Account approval
 
@@ -385,6 +392,8 @@ The PIN belongs to the **device**, not the account. The user needs a new one-tim
 - they log out on this device (logout deletes the device and its PIN), or
 - an admin resets the device's PIN (e.g. the user forgot it).
 
+**Signing in again after a logout also replaces the one-time PIN.** When a device that signed out signs in again with the same `deviceId` and phone number (after the SMS code), the server reuses its record instead of creating a new device, and its `pinStatus` is `create_pin` for 15 minutes. If the account has no other primary or linked device, the device is primary again; otherwise it must be linked ([§4](#linking-a-new-device)). Its E2EE keys were wiped at logout, so upload new ones with `PUT /keys`.
+
 **Linking replaces the one-time PIN.** When the primary links a new device ([§4](#linking-a-new-device)), that device's `pinStatus` becomes `create_pin` straight away (for 15 minutes), so the user just creates their PIN. A one-time PIN from an admin is only needed when the device can't be linked, i.e. to restore with the recovery code or start over.
 
 Signing in again on the same `deviceId` keeps the PIN and the device's role, but locks the device.
@@ -404,7 +413,7 @@ Signing in again on the same `deviceId` keeps the PIN and the device's role, but
 POST /api/auth/logout
 ```
 
-This deletes the device's session, push tokens, encryption keys, undelivered messages, **its PIN** and its link. Clear local Signal state and the history keyring too. Signing in again on this phone makes it a pending device: link it from the primary again.
+This deletes the device's session, push tokens, encryption keys, undelivered messages, **its PIN** and its link. Clear local Signal state and the history keyring too. Stop the presence timer, cancel the Firestore listeners and call `FirebaseAuth.instance.signOut()` ([§13](#13-realtime-with-firestore)). Signing in again on this phone makes it a pending device: link it from the primary again.
 
 Logging out the **primary** with no other device left needs care: the next device to sign in becomes the primary, and it can only read old messages with the recovery code ([§5.9](#59-message-history-and-recovery)).
 
@@ -414,8 +423,8 @@ Logging out the **primary** with no other device left needs care: the next devic
 
 | Method | Endpoint | Body | Purpose |
 |---|---|---|---|
-| `GET` | `/devices` | | The user's signed-in devices, primary first. `isCurrent` marks this one; `role` is `primary`, `linked` or `pending`. |
-| `DELETE` | `/devices/{deviceId}` | | Sign out a device. **Only the primary** can sign out other devices; any device can sign out itself. |
+| `GET` | `/devices` | | The user's devices, primary first. `isCurrent` marks this one; `role` is `primary`, `linked` or `pending`. A device that logged out stays in the list with `signedOut: true` and `signedOutAt` (it has no session, keys or push token). |
+| `DELETE` | `/devices/{deviceId}` | | Sign out a device. The record is kept and shown as logged out. A second `DELETE` on a logged-out device removes it from the list. **Only the primary** can sign out other devices; any device can sign out itself. |
 | `POST` | `/devices/link` | `{"publicKey": "<base64>"}` | Pending device: ask to be linked. Returns the QR code. |
 | `GET` | `/devices/link/{linkId}` | | The link request: the primary reviews it, the new device polls it |
 | `POST` | `/devices/link/{linkId}/approve` | `{"publicKey": "...", "keyring": {...}}` | **Primary only:** link the device |
@@ -686,6 +695,16 @@ Open `wrappedKey` with the private key for `keyVersion` from your keyring, then 
 
 To save data, `history` is only sent when there's no envelope. Add `?includeHistory=true` to `GET …/messages` or `GET …/messages/{messageId}` to get it anyway, e.g. when decrypting an envelope fails because a Signal session broke.
 
+#### Decrypt each envelope only once
+
+A Signal envelope can be decrypted **once**. Each decryption moves the session forward and discards the key it used, so a second attempt on the same envelope fails (libsignal reports a duplicate message). If the app then shows "🔒 This message can't be shown on this device", some messages from a sender display and others don't, even though the server delivered them all correctly.
+
+- **Decrypt once and save the text locally.** Before decrypting, look the `messageId` up in your local database and use the saved text if it's there. The notification handler and the app must share that database and the Signal store (on iOS, through an App Group), because both receive the same envelope: one in the push, the other from `GET …/messages`.
+- **Never decrypt two messages from the same sender device in parallel.** Both would read and write the same session and can corrupt it. Run decryption through one queue per `(senderId, senderSignalDeviceId)`. On iOS that lock must also work across the app and the Notification Service Extension.
+- **If decryption fails, use the history copy.** Fetch the message again with `GET /chats/{chatId}/messages/{messageId}?includeHistory=true` and decrypt `history` instead. Show the "can't be shown" text only when that fails too, or `history` is `null`.
+
+An edited message is the exception: it keeps its `messageId` but carries new envelopes, so decrypt those and replace the saved text (`message_edited`, [§12](#12-push-notifications)).
+
 ### 5.7 When devices change
 
 You'll get silent pushes ([§12](#12-push-notifications)). React to them like this:
@@ -945,7 +964,7 @@ A reference implementation in Go is in the server repository at `internal/histor
 | `GET` | `/users/me` | | My profile and current device, including `device.pinStatus` ([App PIN](#app-pin)) and `device.role`. Works while locked and on pending devices. |
 | `PUT` | `/users/me` | `{"name": "...", "about": "..."}` | Either field. Name max 50, about max 140. `""` clears about. |
 | `POST` | `/users/me/avatar` | multipart `avatar` | jpeg/png/gif/webp, max 5 MB. Returns `profileImageUrl`. |
-| `PUT` | `/users/me/status` | `{"isOnline": true}` | Call on foreground (`true`) and background (`false`) |
+| `PUT` | `/users/me/status` | `{"isOnline": true}` | **Presence.** `true` when the app comes to the foreground **and again every 60 seconds while it stays there**; `false` when it goes to the background. See below. |
 | `GET` | `/users/{userId}` | | Another user's public profile |
 | `POST` | `/users/contacts/match` | `{"phoneNumbers": [...]}` | Contact discovery (see below) |
 
@@ -954,6 +973,49 @@ A user object looks like this:
 ```json
 { "userId": "+94771234567", "name": "Kasun", "about": "Hey there", "profileImageUrl": "https://…",
   "isOnline": true, "lastSeen": "…" }
+```
+
+### Presence
+
+**Presence is a lease.** The server treats a user as online only if they said so **and** it heard from them under 3 minutes ago. If the app is killed, crashes or loses its network it can't say `false`, so without the 60-second `true` heartbeat the user shows as offline after about 3 minutes, even while the app is open. A server sweep (every 15 seconds) then also sets the Firestore `users/{phone}` document offline.
+
+| When | Send |
+|---|---|
+| App comes to the foreground (after unlock) | `{"isOnline": true}`, and start a 60-second timer |
+| Every 60 seconds in the foreground, including on a call | `{"isOnline": true}` |
+| Network comes back while in the foreground | `{"isOnline": true}` straight away |
+| App goes to the background | stop the timer, send `{"isOnline": false}`, **then** `POST /auth/lock` (a locked device can't send it) |
+| Push handlers and other background work | **nothing**. They would show someone online who isn't. |
+
+**Online is tracked per device.** `false` from one device doesn't make the user offline while another of their devices is in the foreground. So the `isOnline` in the response is the **user's** state and can be `true` after you sent `false`. That's correct: don't retry.
+
+```dart
+class Presence with WidgetsBindingObserver {
+  Timer? _beat;
+
+  void start() {          // after unlock; also call WidgetsBinding.instance.addObserver(this)
+    _send(true);
+    _beat?.cancel();
+    _beat = Timer.periodic(const Duration(seconds: 60), (_) => _send(true));
+  }
+
+  Future<void> stop() async {   // going to the background, and before logout
+    _beat?.cancel();
+    await _send(false);
+  }
+
+  Future<void> _send(bool online) async {
+    try {
+      await api.put('/users/me/status', {'isOnline': online});
+    } catch (_) {/* the next beat tries again */}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) stop().then((_) => api.post('/auth/lock'));
+    // On resume the PIN screen shows first; call start() once unlocked.
+  }
+}
 ```
 
 If a user has no name, show their phone number.
@@ -1163,6 +1225,7 @@ Calls use **LiveKit**. Add the LiveKit client SDK to the app. The API returns a 
 | `POST` | `/calls/{callId}/join` | | Answer, or join a group call that's already running |
 | `POST` | `/calls/{callId}/decline` | | Decline |
 | `POST` | `/calls/{callId}/end` | `{"reason": "hangup"}` (optional) | Leave or hang up |
+| `POST` | `/calls/{callId}/activity` | `{"event": "mic_muted"}` | Report `mic_muted`, `mic_unmuted`, `camera_on` or `camera_off` while on the call (for the admin call log). Fire and forget. Screen sharing is picked up from LiveKit, so don't report it: just publish the track with the screen-share source. Turning an audio call into video needs no extra call either: publishing a camera track (or `camera_on`) in an `audio` call is logged as the switch. |
 | `POST` | `/calls/{callId}/invite` | `{"userId": "+94…"}` | Ring someone else into a running call |
 | `GET` | `/calls/{callId}` | | Status and participants |
 | `GET` | `/calls/history` | Query: `limit`, `before` | Recents list. `status` is `completed`, `missed`, `declined`, `ringing` or `ongoing`. `direction` is `incoming` or `outgoing`. |
@@ -1176,6 +1239,14 @@ Calls use **LiveKit**. Add the LiveKit client SDK to the app. The API returns a 
 ```
 
 Connect with `room.connect(livekitUrl, token)`.
+
+### What the call log records by itself
+The server asks LiveKit every few seconds during a call who is connected and what they publish, so the app doesn't report connections or screen sharing. For that to be right:
+
+- Publish screen sharing as a track with the **screen-share source** (`setScreenShareEnabled(true)` does). A screen sent as a camera track is logged as the camera.
+- When sharing stops, **unpublish** the track (`setScreenShareEnabled(false)`). A muted or frozen track still counts as sharing.
+- Disconnect from the room when you hang up, as well as calling `/calls/{callId}/end`.
+- Mute and camera off/on aren't visible this way: report them with `/calls/{callId}/activity`.
 
 ### Caller flow
 
@@ -1263,6 +1334,8 @@ All values are strings. `silent` is only present on silent pushes. Extra fields,
 | `group_deleted` | The group was deleted. Remove it. |
 | `device_linked` | One of your own devices was linked (or a new primary signed in). Refresh device lists. |
 | `device_removed` | One of your own devices signed out. `role` says whether it was the `primary`, `linked` or `pending`. |
+| `device_signed_out` | **This device** was signed out by someone else: the primary (`reason: primary`), an admin (`admin`), or another device that restored the account (`recovery`). Clear local data, stop using the session token and show the sign-in screen. The server has already ended the session, so every call now returns 401. Not sent when the device logs itself out. |
+| `pin_status_changed` | An admin reset this device's PIN (`reason: reset`) or sent a one-time PIN (`one_time_pin_sent`). Call `GET /users/me` and show the screen for the new `pinStatus`. |
 | `device_identity_changed` | One of your own devices reset its keys |
 | `device_link_approved` | **Pending device:** the primary linked you. Collect your keyring from `GET /devices/link/{linkId}` (`linkId` is in the push). |
 | `device_link_rejected` | **Pending device:** the primary declined (`linkId` in the push) |
@@ -1300,7 +1373,52 @@ Devices that registered a VoIP token also get a PushKit push for incoming calls.
 
 ## 13. Realtime with Firestore
 
-For instant updates while the app is open, listen to these Firestore documents. They're in the same Firebase project the app signs in with. The server writes them; the app only reads.
+For instant updates while the app is open, listen to these Firestore documents in the app's Firebase project. The server writes them; the app only reads.
+
+### Sign in to Firebase first
+
+**This is required whichever way the number was verified.** With own-SMS codes the app has no Firebase sign-in at all, and with Firebase Phone Auth the phone sign-in isn't enough: the rules accept only the server's token.
+
+```
+GET /api/auth/firebase-token      → { "success": true, "token": "<Firebase custom token>" }
+```
+
+```dart
+Future<void> startRealtime() async {
+  final auth = FirebaseAuth.instance;
+  final claims = (await auth.currentUser?.getIdTokenResult())?.claims;
+  if (claims?['chatPhone'] != myPhone) {
+    final res = await api.get('/auth/firebase-token');
+    if (res['token'] == null) return;        // no data (wrong PIN)
+    await auth.signInWithCustomToken(res['token']);
+  }
+  listenToFirestore();                       // only after sign-in has finished
+}
+```
+
+- **When:** after the device is unlocked and linked. A pending device gets `403 device_link_required`.
+- The token must be used within an hour. The Firebase session it creates lasts, so you don't need a new one on every launch.
+- On `503` or `502`, carry on with pushes and try again later.
+- If a listener fails with `permission-denied`, call `signOut()`, run `startRealtime()` again once, and re-attach the listeners.
+- On logout, on `401`, and on a `device_signed_out` push: cancel the listeners and call `FirebaseAuth.instance.signOut()`.
+- If the app still needs a Firebase **phone** ID token later (to sign in again), run Phone Auth again; don't reuse the current Firebase user.
+
+### Showing presence
+
+Listen to `users/{phone}` for the people on screen. Show **online** only if `isOnline` is `true` **and** `lastSeen` is under 3 minutes old; otherwise show "last seen" from `lastSeen`. Re-check about once a minute, because the time limit can pass without the document changing. Don't keep your own copy of the status.
+
+```dart
+FirebaseFirestore.instance.doc('users/$phone').snapshots().listen((snap) {
+  final data = snap.data();
+  final seen = (data?['lastSeen'] as Timestamp?)?.toDate();
+  final online = data?['isOnline'] == true &&
+      seen != null && DateTime.now().difference(seen) < const Duration(minutes: 3);
+});
+```
+
+### Documents
+
+You can read one `users/{phone}` document at a time (not list the collection), the typing entries of a chat, and only your own `callSignals`.
 
 | Document | Contents | Use |
 |---|---|---|

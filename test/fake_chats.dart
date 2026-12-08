@@ -1,0 +1,350 @@
+import 'package:chat_app/core/utils/ids.dart';
+import 'package:chat_app/data/models/models.dart';
+import 'package:chat_app/data/repositories/chat_repository.dart';
+
+/// A sample chat with all its messages.
+class DummyChat {
+  final String id;
+  final User user;
+  final List<Message> messages;
+  final int unreadCount;
+  final bool isPinned;
+  final bool isTyping;
+
+  /// Groups: everyone in it; the signed-in user is its admin.
+  final List<User>? members;
+
+  const DummyChat({
+    required this.id,
+    required this.user,
+    required this.messages,
+    this.unreadCount = 0,
+    this.isPinned = false,
+    this.isTyping = false,
+    this.members,
+  });
+
+  Chat toChat() => Chat(
+    id: id,
+    user: user,
+    isGroup: members != null,
+    lastMessage: messages.isEmpty ? null : messages.last,
+    unreadCount: unreadCount,
+    isPinned: isPinned,
+    isTyping: isTyping,
+    members: [
+      for (final member in members ?? const <User>[]) ChatMember(member),
+    ],
+    role: GroupRole.admin,
+  );
+}
+
+/// Hardcoded sample data for the tests.
+class DummyChatSource {
+  final _now = DateTime.now();
+
+  DateTime _ago({int days = 0, int hours = 0, int minutes = 0}) =>
+      _now.subtract(Duration(days: days, hours: hours, minutes: minutes));
+
+  static const users = [
+    User(id: '1', name: 'Nimali Perera', isOnline: true),
+    User(id: '2', name: 'Kasun Silva', isOnline: true),
+    User(id: '3', name: 'Dilini Fernando'),
+    User(id: '4', name: 'Ruwan Jayasinghe', isOnline: true),
+    User(id: '5', name: 'Sachini Wickrama'),
+    User(id: '6', name: 'Team Ballys', isOnline: true),
+    User(id: '7', name: 'Amila Bandara'),
+  ];
+
+  List<DummyChat> chats() => [
+    DummyChat(
+      id: 'c1',
+      user: users[0],
+      unreadCount: 2,
+      isPinned: true,
+      messages: [
+        Message(
+          id: 'm1',
+          text: 'Hi! Oyata kohomada? 😊',
+          time: _ago(minutes: 42),
+          isMe: false,
+        ),
+        Message(
+          id: 'm2',
+          text: 'Mama hondin, oyata?',
+          time: _ago(minutes: 40),
+          isMe: true,
+        ),
+        Message(
+          id: 'm3',
+          text: 'Hondai. Ada meeting eka 3.00 ta neda?',
+          time: _ago(minutes: 38),
+          isMe: false,
+        ),
+        Message(
+          id: 'm4',
+          text: 'Ow, 3.00 ta. Mama slides tika ready karannam.',
+          time: _ago(minutes: 30),
+          isMe: true,
+        ),
+        Message(
+          id: 'm5',
+          text: 'Supiri! Design eka balala feedback ekak denna puluwanda?',
+          time: _ago(minutes: 5),
+          isMe: false,
+        ),
+        Message(
+          id: 'm6',
+          text: 'Thanks 🙏',
+          time: _ago(minutes: 4),
+          isMe: false,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c6',
+      user: users[5],
+      isPinned: true,
+      isTyping: true,
+      members: [users[0], users[1], users[3]],
+      messages: [
+        Message(
+          id: 'm7',
+          text: 'New release eka deploy kala 🚀',
+          time: _ago(minutes: 20),
+          isMe: false,
+        ),
+        Message(
+          id: 'm8',
+          text: 'Great work everyone!',
+          time: _ago(minutes: 18),
+          isMe: true,
+          status: MessageStatus.delivered,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c2',
+      user: users[1],
+      unreadCount: 5,
+      messages: [
+        Message(
+          id: 'm9',
+          text: 'Machan, match eka balanna enawada?',
+          time: _ago(hours: 1),
+          isMe: false,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c3',
+      user: users[2],
+      messages: [
+        Message(
+          id: 'm10',
+          text: 'Photos tika email kala.',
+          time: _ago(hours: 3),
+          isMe: true,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c4',
+      user: users[3],
+      messages: [
+        Message(
+          id: 'm11',
+          text: 'Ok, heta kathaa karamu.',
+          time: _ago(days: 1),
+          isMe: false,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c5',
+      user: users[4],
+      messages: [
+        Message(
+          id: 'm12',
+          text: 'Happy birthday! 🎉🎂',
+          time: _ago(days: 2),
+          isMe: true,
+          status: MessageStatus.sent,
+        ),
+      ],
+    ),
+    DummyChat(
+      id: 'c7',
+      user: users[6],
+      messages: [
+        Message(
+          id: 'm13',
+          text: 'Invoice eka attach kara thiyenawa.',
+          time: _ago(days: 5),
+          isMe: false,
+        ),
+      ],
+    ),
+  ];
+}
+
+/// [DummyChatSource]'s chats kept in memory, standing in for the server.
+class DummyChatRepository implements ChatRepository {
+  DummyChatRepository(DummyChatSource source, {this.myId = 'me'})
+    : _chats = {for (final chat in source.chats()) chat.id: chat.toChat()},
+      _messages = {
+        for (final chat in source.chats()) chat.id: [...chat.messages],
+      };
+
+  /// The signed-in user, for reactions.
+  final String myId;
+  final Map<String, Chat> _chats;
+  final Map<String, List<Message>> _messages;
+
+  /// What [forward] sent where, for tests.
+  final forwarded = <String, List<Message>>{};
+
+  static const _latency = Duration(milliseconds: 300);
+
+  @override
+  Future<List<Chat>> fetchChats() async {
+    await Future.delayed(_latency);
+    return _chats.values.toList();
+  }
+
+  @override
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) async =>
+      MessagePage([...?_messages[chatId]]);
+
+  @override
+  Future<List<Message>> fetchNewer(String chatId, int after) async => const [];
+
+  @override
+  Future<Message?> fetchMessage(String chatId, String messageId) async =>
+      _find(chatId, messageId);
+
+  Message? _find(String chatId, String messageId) {
+    for (final message in _messages[chatId] ?? const <Message>[]) {
+      if (message.id == messageId) return message;
+    }
+    return null;
+  }
+
+  void _replace(String chatId, String messageId, Message Function(Message) f) {
+    final messages = _messages[chatId];
+    if (messages == null) return;
+    final index = messages.indexWhere((m) => m.id == messageId);
+    if (index != -1) messages[index] = f(messages[index]);
+  }
+
+  @override
+  Future<MessageAttachment> upload(
+    String chatId,
+    MessageAttachment attachment,
+  ) async => attachment.copyWith(id: newUuid(), key: '', digest: '');
+
+  @override
+  Future<Message> send(String chatId, Message message) async {
+    await Future.delayed(_latency);
+    final sent = message.copyWith(
+      status: MessageStatus.sent,
+      time: DateTime.now(),
+    );
+    _messages.putIfAbsent(chatId, () => []).add(sent);
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.copyWith(lastMessage: sent);
+    return sent;
+  }
+
+  @override
+  Future<void> edit(
+    String chatId,
+    Message message,
+    String text, {
+    List<Mention> mentions = const [],
+  }) async => _replace(
+    chatId,
+    message.id,
+    (m) => m.copyWith(text: text, isEdited: true, mentions: mentions),
+  );
+
+  @override
+  Future<void> deleteForEveryone(String chatId, String messageId) async =>
+      _replace(
+        chatId,
+        messageId,
+        (m) => m.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+      );
+
+  @override
+  Future<void> restore(String chatId, String messageId) async {}
+
+  @override
+  Future<void> deleteForMe(String chatId, String messageId) async =>
+      _messages[chatId]?.removeWhere((m) => m.id == messageId);
+
+  @override
+  Future<bool> react(String chatId, String messageId, String emoji) async {
+    var reacted = true;
+    _replace(chatId, messageId, (m) {
+      reacted = !m.reactions.any((r) => r.userId == myId && r.emoji == emoji);
+      return m.copyWith(
+        reactions: [
+          for (final r in m.reactions)
+            if (r.userId != myId) r,
+          if (reacted) Reaction(myId, emoji),
+        ],
+      );
+    });
+    return reacted;
+  }
+
+  @override
+  Future<List<String>> forward(
+    String chatId,
+    Message message,
+    List<String> toChatIds,
+  ) async {
+    for (final target in toChatIds) {
+      forwarded.putIfAbsent(target, () => []).add(message);
+    }
+    return const [];
+  }
+
+  @override
+  Future<List<ReadReceipt>> seenBy(String chatId, String messageId) async =>
+      const [];
+
+  @override
+  Future<void> markRead(String chatId, List<String> messageIds) async {
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.copyWith(unreadCount: 0);
+  }
+
+  @override
+  Future<String> openChat(String userId) async {
+    for (final chat in _chats.values) {
+      if (chat.user.id == userId) return chat.id;
+    }
+    final user = DummyChatSource.users.firstWhere(
+      (user) => user.id == userId,
+      orElse: () => User(id: userId, name: userId),
+    );
+    final id = 'chat-$userId';
+    _chats[id] = Chat(id: id, user: user);
+    _messages[id] = [];
+    return id;
+  }
+
+  @override
+  Future<void> setPinned(String chatId, bool pinned) async {
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.copyWith(isPinned: pinned);
+  }
+
+  @override
+  Future<void> hide(String chatId) async => _chats.remove(chatId);
+
+  @override
+  Future<void> setTyping(String chatId, bool typing) async {}
+}

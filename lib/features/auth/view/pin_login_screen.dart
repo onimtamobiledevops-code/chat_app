@@ -5,6 +5,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
+import '../../../shared/widgets/community_badge.dart';
 import '../providers/auth_provider.dart';
 import '../widgets/auth_layout.dart';
 import '../widgets/code_input.dart';
@@ -108,7 +109,9 @@ class _PinLoginScreenState extends ConsumerState<PinLoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = ref.watch(authProvider).value?.user;
+    final account = ref.watch(authProvider).value;
+    final user = account?.user;
+    final community = account?.community;
 
     return AuthLayout(
       children: [
@@ -125,6 +128,10 @@ class _PinLoginScreenState extends ConsumerState<PinLoginScreen> {
             textAlign: TextAlign.center,
             style: TextStyle(color: context.subtext, fontSize: 13),
           ),
+        ],
+        if (community != null) ...[
+          const SizedBox(height: 12),
+          Center(child: CommunityBadge(community, logoSize: 22)),
         ],
         const SizedBox(height: 36),
         CodeInput(

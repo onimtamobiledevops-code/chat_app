@@ -8,8 +8,9 @@ import '../../auth/providers/auth_provider.dart';
 import '../providers/devices_provider.dart';
 import 'scan_link_screen.dart';
 
-/// Settings → Linked devices: every device signed in to this number. The
-/// primary can link new ones and sign others out (MOBILE_INTEGRATION §4).
+/// Settings → Linked devices: every device signed in to this number, then
+/// the ones that logged out. The primary can link new ones, sign others out
+/// and take logged-out ones off the list (MOBILE_INTEGRATION §4).
 class LinkedDevicesScreen extends ConsumerWidget {
   const LinkedDevicesScreen({super.key});
 
@@ -67,6 +68,42 @@ class LinkedDevicesScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _forget(
+    BuildContext context,
+    WidgetRef ref,
+    DeviceInfo device,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${device.label}?'),
+        content: const Text(
+          "It's already logged out. This takes it off the list.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref.read(linkingControllerProvider).forget(device);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final devices = ref.watch(devicesProvider);
@@ -104,12 +141,35 @@ class LinkedDevicesScreen extends ConsumerWidget {
             ...devices.when(
               data: (list) => [
                 for (final device in list)
-                  _DeviceTile(
-                    device: device,
-                    onRemove: isPrimary && !device.isCurrent
-                        ? () => _remove(context, ref, device)
-                        : null,
+                  if (!device.signedOut)
+                    _DeviceTile(
+                      device: device,
+                      onRemove: isPrimary && !device.isCurrent
+                          ? () => _remove(context, ref, device)
+                          : null,
+                    ),
+                if (list.any((device) => device.signedOut)) ...[
+                  const SizedBox(height: 14),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 10),
+                    child: Text(
+                      'Logged out',
+                      style: TextStyle(
+                        color: context.subtext,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
+                  for (final device in list)
+                    if (device.signedOut)
+                      _DeviceTile(
+                        device: device,
+                        onRemove: isPrimary
+                            ? () => _forget(context, ref, device)
+                            : null,
+                      ),
+                ],
               ],
               loading: () => const [
                 Padding(
@@ -141,17 +201,24 @@ class _DeviceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final lastActive = device.lastActiveAt;
-    final details = [
-      switch (device.role) {
-        DeviceRole.primary => 'Primary',
-        DeviceRole.linked => 'Linked',
-        DeviceRole.pending => 'Waiting to be linked',
-      },
-      if (device.isCurrent)
-        'This device'
-      else if (lastActive != null)
-        'Active ${formatChatTime(lastActive)}',
-    ].join(' · ');
+    final signedOutAt = device.signedOutAt;
+    final details = device.signedOut
+        ? [
+            'Logged out',
+            if (signedOutAt != null) formatChatTime(signedOutAt),
+          ].join(' ')
+        : [
+            switch (device.role) {
+              DeviceRole.primary => 'Primary',
+              DeviceRole.linked => 'Linked',
+              DeviceRole.pending => 'Waiting to be linked',
+            },
+            if (device.isCurrent)
+              'This device'
+            else if (lastActive != null)
+              'Active ${formatChatTime(lastActive)}',
+          ].join(' · ');
+    final faded = device.signedOut ? context.subtext : null;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -161,11 +228,17 @@ class _DeviceTile extends StatelessWidget {
           'ios' => Icons.phone_iphone_rounded,
           'web' => Icons.language_rounded,
           _ => Icons.devices_other_rounded,
-        }),
-        title: Text(device.label),
+        }, color: faded),
+        title: Text(device.label, style: TextStyle(color: faded)),
         subtitle: Text(details),
         trailing: onRemove == null
             ? null
+            : device.signedOut
+            ? IconButton(
+                tooltip: 'Remove',
+                onPressed: onRemove,
+                icon: const Icon(Icons.delete_outline_rounded),
+              )
             : IconButton(
                 tooltip: 'Log out',
                 onPressed: onRemove,

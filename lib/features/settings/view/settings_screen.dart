@@ -6,6 +6,7 @@ import '../../../core/theme/theme_mode_provider.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
+import '../../../shared/widgets/community_badge.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/widgets/auth_layout.dart';
 import '../../devices/view/linked_devices_screen.dart';
@@ -20,6 +21,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final account = ref.watch(authProvider).value;
     final user = account?.user;
+    final community = account?.community;
     final isPrimary = account?.device.role == DeviceRole.primary;
     void open(Widget screen) => Navigator.of(
       context,
@@ -56,7 +58,16 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 subtitle: Padding(
                   padding: const EdgeInsets.only(top: 4),
-                  child: Text(user.id),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(user.id),
+                      if (community != null) ...[
+                        const SizedBox(height: 6),
+                        CommunityBadge(community),
+                      ],
+                    ],
+                  ),
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => open(const ProfileScreen()),
