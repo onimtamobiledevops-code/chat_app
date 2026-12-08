@@ -4,6 +4,8 @@ import 'package:chat_app/core/crypto/history_crypto.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/models.dart';
+import 'package:chat_app/data/repositories/attachment_repository.dart';
+import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/devices_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
@@ -26,6 +28,9 @@ class FakeServer {
 
   /// Another chat with the same two people, to forward to.
   static const otherChatId = '8b2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+
+  /// How many times a message was asked for with its history copy.
+  int historyFetches = 0;
 
   /// Each user's devices besides their primary phone, for `GET /devices`.
   final otherDevices = <String, List<Map<String, dynamic>>>{};
@@ -187,6 +192,28 @@ class FakeServer {
             'timestamp': DateTime.now().toIso8601String(),
           },
         );
+    }
+    // One message, as the server sends it: the history copy only when
+    // there's no envelope, or when asked for.
+    final one = RegExp(r'^/chats/[^/]+/messages/([^/]+)$').firstMatch(path);
+    if (method == 'GET' && one != null) {
+      final index = messages.indexWhere((m) => m['messageId'] == one.group(1));
+      if (index == -1) return (404, {'success': false, 'error': 'Not found'});
+      final withHistory = url.queryParameters['includeHistory'] == 'true';
+      if (withHistory) historyFetches++;
+      final message = received(index, userId);
+      return (
+        200,
+        {
+          'success': true,
+          'message': {
+            ...message,
+            'history': message['envelope'] == null || withHistory
+                ? message['history']
+                : null,
+          },
+        },
+      );
     }
     final edit = RegExp(
       r'^/chats/[^/]+/messages/([^/]+)/edit$',
@@ -535,6 +562,101 @@ void main() {
     expect(await _read(aliceAgain, server, last, alice, envelope: false), {
       'text': 'See you at 6',
     });
+  });
+
+  test('an envelope that no longer opens is read from the history copy, '
+      'fetched only then', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    await alicePhone.bootstrap(_account(alice));
+    await alicePhone.setUpHistory(_account(alice), aliceCode);
+    await bobPhone.bootstrap(_account(bob));
+    await bobPhone.setUpHistory(_account(bob), bobCode);
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: 'e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b',
+      payload: {'text': 'Are you coming?'},
+    );
+
+    // As the server sends it: an envelope, so no history copy.
+    final message = server.received(0, bob);
+    var fetches = 0;
+    Future<Map<String, dynamic>?> read() => bobPhone.decrypt(
+      _account(bob),
+      chatId: FakeServer.chatId,
+      messageId: message['messageId'] as String,
+      senderId: alice,
+      senderSignalDeviceId: 1,
+      envelope: (message['envelope'] as Map).cast(),
+      fetchHistory: () async {
+        fetches++;
+        return (message['history'] as Map).cast();
+      },
+    );
+
+    expect(await read(), {'text': 'Are you coming?'});
+    expect(fetches, 0);
+
+    // The text was lost (e.g. the app was killed before saving it): the
+    // envelope has been used up, so the history copy is fetched instead.
+    await bobPhone.forgetMessage(message['messageId'] as String);
+    expect(await read(), {'text': 'Are you coming?'});
+    expect(fetches, 1);
+
+    // ...and remembered: it isn't fetched again.
+    expect(await read(), {'text': 'Are you coming?'});
+    expect(fetches, 1);
+
+    // Without a history copy it can't be shown.
+    await bobPhone.forgetMessage(message['messageId'] as String);
+    final locked = await bobPhone.decrypt(
+      _account(bob),
+      chatId: FakeServer.chatId,
+      messageId: message['messageId'] as String,
+      senderId: alice,
+      senderSignalDeviceId: 1,
+      envelope: (message['envelope'] as Map).cast(),
+      fetchHistory: () async => null,
+    );
+    expect(locked, isNull);
+  });
+
+  test('the chat asks for the history copy when an envelope fails', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    await alicePhone.bootstrap(_account(alice));
+    await alicePhone.setUpHistory(_account(alice), aliceCode);
+    await bobPhone.bootstrap(_account(bob));
+    await bobPhone.setUpHistory(_account(bob), bobCode);
+    const messageId = 'f2a3b4c5-d6e7-4f8a-9b0c-1d2e3f4a5b6c';
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: messageId,
+      payload: {'text': 'Match at 4'},
+    );
+    final api = server.clientFor(bob);
+    final chats = ChatWBeeChatRepository(
+      api: api,
+      e2ee: bobPhone,
+      attachments: AttachmentRepository(api),
+      account: () => _account(bob),
+    );
+
+    final first = await chats.fetchMessage(FakeServer.chatId, messageId);
+    expect(first?.text, 'Match at 4');
+    expect(server.historyFetches, 0);
+
+    // The envelope is used up and the text lost: it comes from the
+    // history copy, not "can't be shown".
+    await bobPhone.forgetMessage(messageId);
+    final again = await chats.fetchMessage(FakeServer.chatId, messageId);
+    expect(again?.text, 'Match at 4');
+    expect(again?.kind, MessageKind.text);
+    expect(server.historyFetches, 1);
   });
 
   test('a phone with history never sets it up again over it', () async {

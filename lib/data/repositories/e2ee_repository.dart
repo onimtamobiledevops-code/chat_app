@@ -1012,14 +1012,23 @@ class E2eeRepository {
   }
 
   /// The payload of a message from the server, or `null` if it can't be
-  /// read on this device. Uses this device's envelope, else the history
-  /// copy, and remembers the result (an envelope opens only once).
+  /// read on this device (MOBILE_INTEGRATION §5.6). Uses this device's
+  /// envelope, else the history copy, and remembers the result: an
+  /// envelope opens only once, so the next time the remembered payload is
+  /// used instead.
+  ///
+  /// The server leaves the history copy out when there's an envelope. If
+  /// the envelope can't be opened (e.g. a broken Signal session),
+  /// [fetchHistory] asks for it, and that is read instead.
   ///
   /// [editedAt] is the server's `editedAt` of an edited message: an edit
   /// brings new envelopes, so a payload remembered from before it is read
   /// again. If the new one can't be opened, the remembered one is kept.
   /// With [anyVersion] (chat list previews, which have no `editedAt`), any
   /// remembered payload will do.
+  ///
+  /// Every message is read on one queue, so no two ever use a Signal
+  /// session (or the store it's saved in) at the same time.
   Future<Map<String, dynamic>?> decrypt(
     Account account, {
     required String chatId,
@@ -1030,15 +1039,69 @@ class E2eeRepository {
     Map<String, dynamic>? history,
     String? editedAt,
     bool anyVersion = false,
-  }) => _queue.run(() async {
+    Future<Map<String, dynamic>?> Function()? fetchHistory,
+  }) async {
+    Future<_Opened> open(
+      Map<String, dynamic>? envelope,
+      Map<String, dynamic>? history,
+    ) => _queue.run(
+      () => _open(
+        account,
+        chatId: chatId,
+        messageId: messageId,
+        senderId: senderId,
+        senderSignalDeviceId: senderSignalDeviceId,
+        envelope: envelope,
+        history: history,
+        editedAt: editedAt,
+        anyVersion: anyVersion,
+      ),
+    );
+
+    final opened = await open(envelope, history);
+    if (opened.payload != null ||
+        !opened.envelopeFailed ||
+        history != null ||
+        fetchHistory == null) {
+      return opened.payload ?? opened.fallback;
+    }
+    // Off the queue: the other messages needn't wait for the network.
+    Map<String, dynamic>? copy;
+    try {
+      copy = await fetchHistory();
+    } on Object catch (e) {
+      debugPrint('History copy of $messageId could not be fetched: $e');
+    }
+    if (copy == null) return opened.fallback;
+    final again = await open(null, copy);
+    return again.payload ?? again.fallback;
+  }
+
+  Future<_Opened> _open(
+    Account account, {
+    required String chatId,
+    required String messageId,
+    required String senderId,
+    required int? senderSignalDeviceId,
+    required Map<String, dynamic>? envelope,
+    required Map<String, dynamic>? history,
+    required String? editedAt,
+    required bool anyVersion,
+  }) async {
     final cache = await _openCache();
     final cached = cache[messageId];
     if (cached != null && (anyVersion || cached[_editedAtKey] == editedAt)) {
-      return _withoutVersion(cached);
+      return (
+        payload: _withoutVersion(cached),
+        fallback: null,
+        envelopeFailed: false,
+      );
     }
+    final fallback = cached == null ? null : _withoutVersion(cached);
     final store = await _storeFor(account.user.id);
 
     Uint8List? plain;
+    var envelopeFailed = false;
     if (envelope != null && senderSignalDeviceId != null) {
       try {
         plain = await _openEnvelope(
@@ -1049,6 +1112,7 @@ class E2eeRepository {
       } on Object catch (e) {
         debugPrint('Envelope $messageId could not be opened: $e');
       }
+      envelopeFailed = plain == null;
     }
     if (plain == null && history != null) {
       try {
@@ -1069,17 +1133,24 @@ class E2eeRepository {
         debugPrint('History copy $messageId could not be opened: $e');
       }
     }
-    final fallback = cached == null ? null : _withoutVersion(cached);
-    if (plain == null) return fallback;
-    try {
-      final payload = jsonDecode(utf8.decode(plain));
-      if (payload is! Map<String, dynamic>) return fallback;
-      cache[messageId] = {...payload, _editedAtKey: ?editedAt};
-      return payload;
-    } on FormatException {
-      return fallback;
+    Map<String, dynamic>? payload;
+    if (plain != null) {
+      try {
+        final json = jsonDecode(utf8.decode(plain));
+        if (json is Map<String, dynamic>) {
+          payload = json;
+          cache[messageId] = {...json, _editedAtKey: ?editedAt};
+        }
+      } on FormatException {
+        // Not a payload this app wrote.
+      }
     }
-  });
+    return (
+      payload: payload,
+      fallback: fallback,
+      envelopeFailed: envelopeFailed && payload == null,
+    );
+  }
 
   /// The decrypted payload this device has for [messageId], e.g. to
   /// forward it.
@@ -1125,3 +1196,11 @@ final e2eeRepositoryProvider = Provider<E2eeRepository>(
     sessionStorage: ref.watch(sessionStorageProvider),
   ),
 );
+
+/// One try at reading a message: its payload, else the one remembered from
+/// before an edit, and whether this device's envelope couldn't be opened.
+typedef _Opened = ({
+  Map<String, dynamic>? payload,
+  Map<String, dynamic>? fallback,
+  bool envelopeFailed,
+});

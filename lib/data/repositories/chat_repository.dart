@@ -264,6 +264,7 @@ class ChatWBeeChatRepository implements ChatRepository {
                 ? null
                 : json['editedAt'] as String? ?? 'edited',
             anyVersion: isPreview,
+            fetchHistory: () => _historyCopy(chatId, id),
           );
     if (payload == null) {
       return fallback != null && fallback.isNotEmpty
@@ -355,6 +356,21 @@ class ChatWBeeChatRepository implements ChatRepository {
     for (final json in body['messages'] as List? ?? const [])
       await _message((json as Map).cast(), chatId, account),
   ];
+
+  /// The history copy of a message, which the server only sends when asked
+  /// once there's an envelope: for when the envelope can't be opened
+  /// (MOBILE_INTEGRATION §5.6).
+  Future<Map<String, dynamic>?> _historyCopy(
+    String chatId,
+    String messageId,
+  ) async {
+    final body = await _api.get(
+      '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}'
+      '?includeHistory=true',
+    );
+    final message = (body['message'] as Map?)?.cast<String, dynamic>();
+    return (message?['history'] as Map?)?.cast();
+  }
 
   @override
   Future<Message?> fetchMessage(String chatId, String messageId) async {
