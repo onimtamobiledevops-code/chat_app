@@ -10,6 +10,25 @@ enum CallType {
   bool get isVideo => this == video;
 }
 
+/// What `POST /calls/{callId}/activity` tells the admin call log. The
+/// server sees connections and screen sharing in LiveKit itself, but not
+/// these.
+enum CallActivity {
+  micMuted('mic_muted'),
+  micUnmuted('mic_unmuted'),
+  cameraOn('camera_on'),
+  cameraOff('camera_off');
+
+  const CallActivity(this.event);
+
+  /// As the API spells it.
+  final String event;
+
+  static CallActivity mic({required bool on}) => on ? micUnmuted : micMuted;
+
+  static CallActivity camera({required bool on}) => on ? cameraOn : cameraOff;
+}
+
 DateTime? _time(Object? value) =>
     value is String ? DateTime.tryParse(value)?.toLocal() : null;
 

@@ -1,10 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
-import '../../../data/repositories/profile_repository.dart';
 import '../../encryption/view/e2ee_gate.dart';
 import '../../encryption/view/recovery_code_entry_screen.dart';
+import '../../presence/presence_heartbeat.dart';
 import '../../push/push_handler.dart';
 import '../providers/auth_provider.dart';
 import 'account_status_screen.dart';
@@ -28,8 +30,9 @@ import 'start_over_screen.dart';
 /// 6. unlocked: [E2eeGate] (encryption keys and history, then the chats);
 ///    for a pending device, [RecoveryCodeEntryScreen] or [StartOverScreen]
 ///
-/// Also locks the app (and shows the user offline) whenever it goes to the
-/// background, and keeps the push token registered while signed in.
+/// Also shows the user online while the app is unlocked in the foreground
+/// ([PresenceHeartbeat]), locks it whenever it goes to the background, and
+/// keeps the push token registered while signed in.
 class AuthGate extends ConsumerStatefulWidget {
   const AuthGate({super.key});
 
@@ -49,6 +52,15 @@ class _AuthGateState extends ConsumerState<AuthGate> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onHide: _onHide, onShow: _onShow);
+    // Online from unlocking until locked or logged out.
+    ref.listenManual(
+      authProvider.select((auth) => auth.value?.canUseApp ?? false),
+      (_, open) {
+        final heartbeat = ref.read(presenceHeartbeatProvider);
+        open ? heartbeat.start() : heartbeat.cancel();
+      },
+      fireImmediately: true,
+    );
   }
 
   /// Back from a picker or another app showing a file, the app may still
@@ -58,19 +70,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (!mounted || !(ref.read(authProvider).value?.canUseApp ?? false)) {
       return;
     }
-    ref
-        .read(profileRepositoryProvider)
-        .setOnline(true)
-        .catchError((Object e) => debugPrint('Presence update failed: $e'));
+    ref.read(presenceHeartbeatProvider).start();
   }
 
+  /// Offline even when the app stays unlocked, e.g. behind the photo
+  /// picker or during a call.
   void _onHide() {
-    if (ref.read(authProvider).value?.canUseApp ?? false) {
-      ref
-          .read(profileRepositoryProvider)
-          .setOnline(false)
-          .catchError((Object e) => debugPrint('Presence update failed: $e'));
-    }
+    unawaited(ref.read(presenceHeartbeatProvider).stop());
     ref.read(authProvider.notifier).lock();
   }
 

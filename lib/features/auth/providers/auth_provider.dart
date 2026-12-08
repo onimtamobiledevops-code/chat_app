@@ -7,6 +7,7 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
+import '../../presence/presence_heartbeat.dart';
 
 /// The App PIN is 4 digits, for the one-time PIN and the device's own PIN.
 const pinLength = 4;
@@ -128,6 +129,7 @@ class AuthNotifier extends AsyncNotifier<Account?> {
   /// Logs out on the server, which also unlinks this device, then
   /// forgets this phone's encryption keys and decrypted messages.
   Future<void> signOut() async {
+    ref.read(presenceHeartbeatProvider).cancel();
     await _repository.signOut();
     state = const AsyncData(null);
     try {
@@ -191,8 +193,11 @@ class AuthNotifier extends AsyncNotifier<Account?> {
       _awaySince = clock.now();
       return;
     }
+    // Offline before the server locks: a locked device can't say it.
+    final offline = ref.read(presenceHeartbeatProvider).stop();
     // Locally first, so the app switcher shows the PIN screen.
     _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
+    await offline;
     await _repository.lock();
   }
 

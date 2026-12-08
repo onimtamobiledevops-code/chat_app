@@ -64,6 +64,13 @@ class CallsRepository {
     return body['ended'] == true || body['alreadyEnded'] == true;
   }
 
+  /// For the admin call log: this phone muted or unmuted its microphone,
+  /// or turned its camera on or off.
+  Future<void> activity(String callId, CallActivity event) => _api.post(
+    '/calls/${pathSegment(callId)}/activity',
+    body: {'event': event.event},
+  );
+
   /// Rings [userId] into the call, which becomes a group call.
   Future<void> invite(String callId, String userId) => _guard(
     () => _api.post(

@@ -155,6 +155,63 @@ void main() {
     expect(phone.call, isNull);
   });
 
+  testWidgets('mute and camera changes go to the call log', (tester) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    await calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    final room = phone.media.single;
+    room.emit(const RemoteJoined('+94771234568'));
+    await tester.pump();
+    List<String> reported() => [
+      for (final entry in phone.calls.log)
+        if (entry.startsWith('activity ')) entry,
+    ];
+    expect(reported(), isEmpty);
+
+    await calls.setMicrophone(false);
+    await calls.setMicrophone(false); // No change: nothing to say.
+    await calls.setMicrophone(true);
+    // An audio call becomes a video call.
+    await calls.setCamera(true);
+    await calls.setCamera(false);
+    expect(reported(), [
+      'activity call-1 mic_muted',
+      'activity call-1 mic_unmuted',
+      'activity call-1 camera_on',
+      'activity call-1 camera_off',
+    ]);
+
+    // Screen sharing is seen in LiveKit: not reported.
+    await calls.setScreenShare(true);
+    expect(reported(), hasLength(4));
+  });
+
+  testWidgets('muted before answering is reported once connected', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    final calls = await phone.ready();
+    phone.ring();
+    await tester.pump();
+    await calls.setMicrophone(false);
+    await calls.setCamera(true);
+    expect(phone.calls.log, ['ringing c2']); // Not on the call yet.
+
+    await calls.answer();
+    await tester.pump();
+    expect(phone.calls.log, [
+      'ringing c2',
+      'join c2',
+      'activity c2 camera_on',
+      'activity c2 mic_muted',
+    ]);
+  });
+
   testWidgets('Android: Telecom routes the call, and a Bluetooth headset '
       'gives a choice of outputs', (tester) async {
     final phone = _Phone();
@@ -572,6 +629,23 @@ void main() {
       expect(requests, [
         'POST /api/calls/start',
         'POST /api/calls/running/join',
+      ]);
+    });
+
+    test('mute and camera changes are posted as call activity', () async {
+      final requests = <String>[];
+      final calls = repository((request) async {
+        requests.add('${request.method} ${request.url.path} ${request.body}');
+        return json({'success': true});
+      });
+      for (final event in CallActivity.values) {
+        await calls.activity('c 1', event);
+      }
+      expect(requests, [
+        'POST /api/calls/c%201/activity {"event":"mic_muted"}',
+        'POST /api/calls/c%201/activity {"event":"mic_unmuted"}',
+        'POST /api/calls/c%201/activity {"event":"camera_on"}',
+        'POST /api/calls/c%201/activity {"event":"camera_off"}',
       ]);
     });
 

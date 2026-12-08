@@ -192,6 +192,10 @@ class FakeCallsRepository extends CallsRepository {
       log.add('invite $callId $userId');
 
   @override
+  Future<void> activity(String callId, CallActivity event) async =>
+      log.add('activity $callId ${event.event}');
+
+  @override
   Future<CallHistoryPage> history({int limit = 30, int? before}) async =>
       CallHistoryPage(recent);
 

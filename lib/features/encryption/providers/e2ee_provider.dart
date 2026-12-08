@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/e2ee_repository.dart';
-import '../../../data/repositories/profile_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 
 /// Whether this device's encryption keys and message history are in order
@@ -46,7 +45,6 @@ class E2eeNotifier extends AsyncNotifier<E2eeState?> {
       final next = await _repository.bootstrap(account);
       if (_account?.user.id != account.user.id) return;
       state = AsyncData(next);
-      if (next is E2eeReady) _setOnline();
     } on Object catch (e, stack) {
       debugPrint('Encryption check failed: $e');
       if (_account?.user.id != account.user.id || wasReady) return;
@@ -64,13 +62,6 @@ class E2eeNotifier extends AsyncNotifier<E2eeState?> {
     } finally {
       _checking = false;
     }
-  }
-
-  void _setOnline() {
-    ref
-        .read(profileRepositoryProvider)
-        .setOnline(true)
-        .catchError((Object e) => debugPrint('Presence update failed: $e'));
   }
 
   /// First setup on a primary: [code] is the recovery code the user just

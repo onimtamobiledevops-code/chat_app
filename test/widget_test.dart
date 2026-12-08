@@ -31,10 +31,12 @@ import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/presence/presence.dart';
+import 'package:chat_app/features/presence/presence_heartbeat.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
 import 'package:flutter_face_liveness/flutter_face_liveness.dart'
@@ -427,6 +429,7 @@ Future<FakeAuthRepository> _pumpApp(
   List<FakeCallMedia>? rooms,
   FakeCallAlerts? alerts,
   List<FakeFaceCheck>? faceChecks,
+  Stream<List<ConnectivityResult>>? network,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -446,6 +449,9 @@ Future<FakeAuthRepository> _pumpApp(
         if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
         pushHandlerProvider.overrideWith((ref) {}),
+        networkChangesProvider.overrideWithValue(
+          () => network ?? const Stream.empty(),
+        ),
         callAlertsProvider.overrideWithValue(alerts ?? FakeCallAlerts()),
         ringbackProvider.overrideWithValue(FakeRingback()),
         if (calls != null) callsRepositoryProvider.overrideWithValue(calls),
@@ -871,6 +877,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Enter your one-time PIN'), findsOneWidget);
     expect(auth.isSignedIn, isTrue);
+  });
+
+  testWidgets('online every minute while the app is open, offline before '
+      'it locks', (tester) async {
+    late FakeAuthRepository auth;
+    final said = <String>[];
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        if (request.method == 'PUT' && request.url.path.endsWith('/status')) {
+          final online = jsonDecode(request.body)['isOnline'] as bool;
+          // A locked device can't say it went offline.
+          said.add(online ? 'online' : 'offline, ${auth.locks} locks');
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    final network = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(network.close);
+    auth = await _pumpApp(tester, api: api, network: network.stream);
+    await _signIn(tester);
+    await _enterCode(tester, FakeAuthRepository.oneTimePin);
+    expect(said, isEmpty); // Not before the app is unlocked.
+    await _createPin(tester, '4821');
+    expect(said, ['online']);
+
+    // The server counts a phone online for 3 minutes after it last heard.
+    await tester.pump(const Duration(seconds: 59));
+    expect(said, ['online']);
+    await tester.pump(const Duration(seconds: 1));
+    expect(said, ['online', 'online']);
+    await tester.pump(const Duration(seconds: 60));
+    expect(said, hasLength(3));
+
+    // The network drops and comes back: online straight away.
+    network.add([ConnectivityResult.none]);
+    await tester.pump();
+    expect(said, hasLength(3));
+    network.add([ConnectivityResult.wifi]);
+    await tester.pump();
+    expect(said, hasLength(4));
+    network.add([ConnectivityResult.wifi, ConnectivityResult.mobile]);
+    await tester.pump();
+    expect(said, hasLength(4));
+
+    // To the background: offline, then locked; nothing while away.
+    said.clear();
+    await _leaveAndComeBack(tester, away: const Duration(minutes: 5));
+    expect(said, ['offline, 0 locks']);
+    expect(auth.locks, 1);
+
+    // Online again once unlocked.
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+    await _enterCode(tester, '4821');
+    expect(said, ['offline, 0 locks', 'online']);
+
+    // Logged out: no more beats.
+    final container = ProviderScope.containerOf(
+      tester.element(find.text('Messages')),
+    );
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Logout'));
+    await tester.pumpAndSettle();
+    expect(find.text('Welcome back 👋'), findsOneWidget);
+    await tester.pump(const Duration(minutes: 3));
+    expect(said, ['offline, 0 locks', 'online']);
+    expect(container.read(presenceHeartbeatProvider).isRunning, isFalse);
+  });
+
+  testWidgets('offline behind the photo picker, which keeps the app open', (
+    tester,
+  ) async {
+    final said = <bool>[];
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        if (request.method == 'PUT' && request.url.path.endsWith('/status')) {
+          said.add(jsonDecode(request.body)['isOnline'] as bool);
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    final auth = await _pumpApp(tester, api: api);
+    await _login(tester);
+    final notifier = ProviderScope.containerOf(
+      tester.element(find.text('Messages')),
+    ).read(authProvider.notifier);
+
+    final picking = Completer<void>();
+    final picked = notifier.keepUnlockedWhile(() => picking.future);
+    await _leaveAndComeBack(tester, away: const Duration(minutes: 2));
+    picking.complete();
+    await picked;
+    expect(auth.locks, 0);
+    expect(said, [true, false, true]);
   });
 
   testWidgets('coming back from a file in another app keeps the app open', (

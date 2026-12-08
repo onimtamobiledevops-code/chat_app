@@ -445,16 +445,20 @@ class CallController extends Notifier<CallState?> {
     _media = media;
     _mediaEvents = media.events.listen((event) => _onMedia(session, event));
     final call = state;
-    await media.connect(
-      join.livekitUrl,
-      join.token,
-      camera: call?.cameraOn ?? false,
-    );
+    final camera = call?.cameraOn ?? false;
+    await media.connect(join.livekitUrl, join.token, camera: camera);
     if (!_isCurrent(session)) return;
+    // Changed before the call connected.
+    if (call != null && camera != call.type.isVideo) {
+      _report(join.callId, CallActivity.camera(on: camera));
+    }
     await _startRoute(session, media, join.callId)
         .catchError((Object e) => debugPrint('Call audio: $e'));
     final micOn = state?.micOn ?? true;
-    if (!micOn) await media.setMicrophone(false);
+    if (!micOn) {
+      await media.setMicrophone(false);
+      _report(join.callId, CallActivity.micMuted);
+    }
   }
 
   void _onMedia(int session, CallMediaEvent event) {
@@ -675,6 +679,7 @@ class CallController extends Notifier<CallState?> {
   Future<void> setMicrophone(bool on) => _toggle(
     (call) => call.copyWith(micOn: on),
     (media) => media.setMicrophone(on),
+    report: state?.micOn == on ? null : CallActivity.mic(on: on),
   );
 
   /// The speaker button without a Bluetooth headset: the loudspeaker, or
@@ -749,9 +754,12 @@ class CallController extends Notifier<CallState?> {
     );
   }
 
+  /// Turning the camera on in a voice call makes it a video call; the
+  /// server logs that from the camera_on.
   Future<void> setCamera(bool on) => _toggle(
     (call) => call.copyWith(cameraOn: on),
     (media) => media.setCamera(on),
+    report: state?.cameraOn == on ? null : CallActivity.camera(on: on),
   );
 
   /// Shows everyone this phone's screen, as WhatsApp does, or stops. The
@@ -788,10 +796,12 @@ class CallController extends Notifier<CallState?> {
     }
   }
 
+  /// [report] is for the call log, once [apply] has worked.
   Future<void> _toggle(
     CallState Function(CallState call) change,
-    Future<void> Function(CallMedia media) apply,
-  ) async {
+    Future<void> Function(CallMedia media) apply, {
+    CallActivity? report,
+  }) async {
     final session = _session;
     final before = state;
     if (before == null || !before.isLive) return;
@@ -800,6 +810,9 @@ class CallController extends Notifier<CallState?> {
     if (media == null) return; // Applied once connected.
     try {
       await apply(media);
+      if (report != null && _isCurrent(session)) {
+        _report(state?.callId, report);
+      }
     } on Object catch (e) {
       debugPrint('Call setting failed: $e');
       _update(
@@ -811,6 +824,17 @@ class CallController extends Notifier<CallState?> {
         ),
       );
     }
+  }
+
+  /// Mute and camera changes, which LiveKit doesn't show the server. Fire
+  /// and forget: the call goes on without them.
+  void _report(String? callId, CallActivity event) {
+    if (callId == null) return;
+    unawaited(
+      _calls
+          .activity(callId, event)
+          .catchError((Object e) => debugPrint('Call activity not sent: $e')),
+    );
   }
 
   /// Rings someone else into the call, which becomes a group call.
