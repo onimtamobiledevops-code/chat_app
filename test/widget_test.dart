@@ -17,6 +17,7 @@ import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/auth/providers/face_check.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
 import 'package:chat_app/features/calls/services/call_media.dart';
 import 'package:chat_app/features/calls/services/ringback.dart';
@@ -36,6 +37,8 @@ import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
+import 'package:flutter_face_liveness/flutter_face_liveness.dart'
+    show DetectionStatus, LivenessAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -423,6 +426,7 @@ Future<FakeAuthRepository> _pumpApp(
   FakeCallsRepository? calls,
   List<FakeCallMedia>? rooms,
   FakeCallAlerts? alerts,
+  List<FakeFaceCheck>? faceChecks,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -449,6 +453,19 @@ Future<FakeAuthRepository> _pumpApp(
           final room = FakeCallMedia();
           rooms?.add(room);
           return room;
+        }),
+        faceCheckFactoryProvider.overrideWithValue(({
+          required actions,
+          required onPhoto,
+          required onFailed,
+        }) {
+          final check = FakeFaceCheck(
+            actions: actions,
+            onPhoto: onPhoto,
+            onFailed: onFailed,
+          );
+          faceChecks?.add(check);
+          return check;
         }),
       ],
       child: const ChatApp(),
@@ -620,6 +637,80 @@ class _FakeAttachments extends AttachmentRepository {
   Future<File> open(String messageId, MessageAttachment attachment) async {
     opened.add(messageId);
     return File('/attachments/$messageId/${attachment.fileName}');
+  }
+}
+
+/// Face verification without a camera: the test says when a face is in
+/// the circle and when each challenge is done.
+class FakeFaceCheck extends FaceCheck {
+  FakeFaceCheck({
+    required this.actions,
+    required this.onPhoto,
+    required this.onFailed,
+  });
+
+  final List<LivenessAction> actions;
+  final void Function(Uint8List photo) onPhoto;
+  final void Function(String reason) onFailed;
+  var restarts = 0;
+
+  @override
+  bool started = false;
+
+  @override
+  String? error;
+
+  @override
+  DetectionStatus status = DetectionStatus.initializing;
+
+  @override
+  final completedActions = <LivenessAction>[];
+
+  @override
+  LivenessAction? get currentAction => completedActions.length < actions.length
+      ? actions[completedActions.length]
+      : null;
+
+  @override
+  Widget preview() => const ColoredBox(color: Colors.black);
+
+  @override
+  Future<void> start() async {
+    started = true;
+    status = DetectionStatus.noFace;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> restart() async {
+    restarts++;
+    completedActions.clear();
+    status = DetectionStatus.noFace;
+    notifyListeners();
+  }
+
+  /// A face is in the circle: the challenges start.
+  void faceIn() {
+    status = DetectionStatus.actionInProgress;
+    notifyListeners();
+  }
+
+  /// The current challenge is done; after the last one, [photo] is taken.
+  void pass(Uint8List photo) {
+    completedActions.add(currentAction!);
+    if (currentAction == null) {
+      status = DetectionStatus.completed;
+      notifyListeners();
+      onPhoto(photo);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void fail(String reason) {
+    status = DetectionStatus.failed;
+    notifyListeners();
+    onFailed(reason);
   }
 }
 
@@ -1154,6 +1245,92 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Please take a selfie to continue.'), findsOneWidget);
     expect(auth.codeSentTo, isNull);
+  });
+
+  testWidgets('face verification asks for a blink, then a turn left, and '
+      'the photo is reviewed before sign-up uses it', (tester) async {
+    final checks = <FakeFaceCheck>[];
+    final auth = await _pumpApp(tester, faceChecks: checks);
+    await tester.tap(find.text('Sign up'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start face verification'));
+    await tester.pumpAndSettle();
+
+    final check = checks.single;
+    expect(check.actions, [LivenessAction.blink, LivenessAction.turnLeft]);
+    expect(find.text('Face Verification'), findsOneWidget);
+    expect(find.text('Fit your face in the circle'), findsOneWidget);
+    expect(find.text('Blink'), findsOneWidget);
+    expect(find.text('Turn left'), findsOneWidget);
+
+    check.faceIn();
+    await tester.pump();
+    expect(find.text('Blink your eyes'), findsOneWidget);
+    expect(find.text('Step 1 of 2'), findsOneWidget);
+
+    final first = base64Decode(_tinyPng);
+    check.pass(first);
+    await tester.pumpAndSettle();
+    expect(find.text('Slowly turn your head left'), findsOneWidget);
+    expect(find.text('Step 2 of 2'), findsOneWidget);
+
+    check.pass(first);
+    await tester.pumpAndSettle();
+    expect(find.text('Photo captured!'), findsOneWidget);
+
+    // Not good enough: take it again.
+    await tester.tap(find.text('Review photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Liveness verified'), findsOneWidget);
+    await tester.tap(find.text('Retake'));
+    await tester.pumpAndSettle();
+    expect(check.restarts, 1);
+    expect(find.text('Fit your face in the circle'), findsOneWidget);
+
+    // A failed try can be tried again too.
+    check.fail('Session timed out');
+    await tester.pumpAndSettle();
+    expect(find.text('Verification failed'), findsOneWidget);
+    expect(find.textContaining('Session timed out. Use good light'), findsOne);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(check.restarts, 2);
+
+    final second = Uint8List.fromList([...first]);
+    check
+      ..faceIn()
+      ..pass(second)
+      ..pass(second);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply photo'));
+    await tester.pumpAndSettle();
+
+    // Back on sign-up, with the photo.
+    expect(find.text('Join ChatWBee'), findsOneWidget);
+    expect(find.text('Verify again'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).at(0), 'Member Test');
+    await tester.enterText(find.byType(TextFormField).at(1), '771234567');
+    await tester.ensureVisible(find.text('Send code'));
+    await tester.tap(find.text('Send code'));
+    await tester.pumpAndSettle();
+    await _enterCode(tester, FakeAuthRepository.validCode);
+    expect(auth.signUp?.photoBytes, same(second));
+  });
+
+  testWidgets('cancelling face verification leaves sign-up without a photo', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await tester.tap(find.text('Sign up'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start face verification'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join ChatWBee'), findsOneWidget);
+    expect(find.text('Start face verification'), findsOneWidget);
   });
 
   testWidgets('a pending account waits for approval, then the PIN', (
