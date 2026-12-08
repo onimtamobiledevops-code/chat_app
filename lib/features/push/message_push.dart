@@ -1,0 +1,144 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../../core/crypto/background_crypto_lock.dart';
+import '../../core/network/api_client.dart';
+import '../../core/notifications/message_notifications.dart';
+import '../../core/notifications/push_notification_service.dart';
+import '../../data/models/models.dart';
+import '../../data/repositories/chat_repository.dart';
+import '../../data/repositories/e2ee_repository.dart';
+import '../../data/sources/session_storage.dart';
+import 'push_relay.dart';
+
+/// A push about a new message to alert the user to (MOBILE_INTEGRATION
+/// §12): `new_message` or `mention`, not the silent copy of a message sent
+/// from the user's own other device.
+class MessagePush {
+  final String chatId;
+  final String messageId;
+  final String senderId;
+  final String senderName;
+  final int? senderSignalDeviceId;
+  final String? messageType;
+  final bool isGroup;
+  final DateTime time;
+
+  /// This device's ciphertext, when it fitted in the push.
+  final Map<String, dynamic>? envelope;
+
+  const MessagePush({
+    required this.chatId,
+    required this.messageId,
+    required this.senderId,
+    required this.senderName,
+    required this.time,
+    this.senderSignalDeviceId,
+    this.messageType,
+    this.isGroup = false,
+    this.envelope,
+  });
+
+  static MessagePush? from(PushEvent event) {
+    final data = event.data;
+    if (!event.isChatEvent ||
+        !const {'new_message', 'mention'}.contains(event.action) ||
+        data['silent'] == 'true') {
+      return null;
+    }
+    final chatId = data['chatId'], messageId = data['messageId'];
+    final senderId = data['senderId'];
+    if (chatId == null || messageId == null || senderId == null) return null;
+    final content = data['envelope'], type = data['envelopeType'];
+    final sentAt = int.tryParse(data['timestamp'] ?? '');
+    final name = data['senderName']?.trim() ?? '';
+    return MessagePush(
+      chatId: chatId,
+      messageId: messageId,
+      senderId: senderId,
+      senderName: name.isEmpty ? senderId : name,
+      senderSignalDeviceId: int.tryParse(data['senderSignalDeviceId'] ?? ''),
+      messageType: data['messageType'],
+      isGroup: data['isGroup'] == 'true',
+      time: sentAt == null
+          ? DateTime.now()
+          : DateTime.fromMillisecondsSinceEpoch(sentAt),
+      envelope: content == null || content.isEmpty || type == null
+          ? null
+          : {'type': type, 'content': content},
+    );
+  }
+
+  /// Decrypts the message for its notification. A message that can't be
+  /// read here (no envelope in the push, or a broken session) still says
+  /// who it's from.
+  ///
+  /// [text] is the message already read some other way, e.g. fetched from
+  /// the server because it didn't fit in the push.
+  Future<MessageNotice> notice(
+    E2eeRepository e2ee,
+    Account account, {
+    String? chatTitle,
+    String? text,
+  }) async {
+    Map<String, dynamic>? payload;
+    if (text == null) {
+      try {
+        payload = await e2ee.decrypt(
+          account,
+          chatId: chatId,
+          messageId: messageId,
+          senderId: senderId,
+          senderSignalDeviceId: senderSignalDeviceId,
+          envelope: envelope,
+          anyVersion: true,
+        );
+      } on Object catch (e) {
+        debugPrint('Message $messageId not decrypted for its notification: $e');
+      }
+    }
+    return MessageNotice(
+      chatId: chatId,
+      senderId: senderId,
+      senderName: senderName,
+      text:
+          text ??
+          (payload == null
+              ? 'New message'
+              : ChatWBeeChatRepository.previewOf(payload, messageType)),
+      chatTitle: chatTitle,
+      isGroup: isGroup,
+      time: time,
+    );
+  }
+}
+
+/// Android, in FCM's isolate: a new message while the app is in the
+/// background or closed. The app's isolate shows it if it's alive;
+/// otherwise this isolate decrypts it and shows it.
+Future<void> handleBackgroundMessagePush(PushEvent event) async {
+  if (!Platform.isAndroid) return;
+  final push = MessagePush.from(event);
+  if (push == null) return;
+  if (await PushRelay.forward(event.data)) return;
+
+  final storage = SessionStorage();
+  final session = await storage.readSession();
+  final account = session?.account;
+  if (session == null || account == null || account.user.id == push.senderId) {
+    return;
+  }
+  final notice = await BackgroundCryptoLock.hold(() async {
+    final e2ee = E2eeRepository(
+      api: ApiClient()..token = session.token,
+      sessionStorage: storage,
+    );
+    // The server takes no requests from a locked app, so nothing is
+    // fetched: what the push carries is all there is.
+    final notice = await push.notice(e2ee, account);
+    await e2ee.flush();
+    return notice;
+  });
+  await MessageNotifications().show(notice);
+}

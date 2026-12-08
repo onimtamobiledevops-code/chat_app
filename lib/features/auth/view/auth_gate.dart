@@ -100,6 +100,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     });
 
     ref.watch(pushHandlerProvider);
+    ref.watch(callSignalsProvider);
     final auth = ref.watch(authProvider);
     final choice = ref.watch(pendingChoiceProvider);
 

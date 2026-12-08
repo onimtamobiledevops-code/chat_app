@@ -1,6 +1,7 @@
 import Flutter
 import PushKit
 import UIKit
+import UserNotifications
 import flutter_callkit_incoming
 
 @main
@@ -9,6 +10,9 @@ import flutter_callkit_incoming
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Message notifications the app shows itself go through the plugins
+    // (flutter_local_notifications), with FCM's own (MOBILE_INTEGRATION §12).
+    UNUserNotificationCenter.current().delegate = self
     GeneratedPluginRegistrant.register(with: self)
     if let registrar = registrar(forPlugin: "ChatWBeeScreenShare") {
       Self.listenForScreenShare(on: registrar.messenger())

@@ -141,6 +141,22 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     }
   }
 
+  /// Another device or an admin signed this device out (the
+  /// `device_signed_out` push): the server has ended the session and
+  /// deleted this device's keys, so everything local goes too.
+  Future<void> signedOutElsewhere() async {
+    ref.read(presenceHeartbeatProvider).cancel();
+    await _repository.clearLocalSession();
+    state = const AsyncData(null);
+    try {
+      await ref.read(sessionStorageProvider).forgetLinkKey();
+      await ref.read(e2eeRepositoryProvider).wipe();
+      await ref.read(attachmentRepositoryProvider).wipe();
+    } on Object catch (e) {
+      debugPrint('Could not clear encryption state: $e');
+    }
+  }
+
   /// After a profile change.
   void updateUser(User user) {
     final account = state.value;

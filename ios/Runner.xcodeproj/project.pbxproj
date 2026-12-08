@@ -12,12 +12,14 @@
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		3D57CB40CD8862AD1FE07B92 /* FrameSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40F255BC742AC9DC76F9DE23 /* FrameSender.swift */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
+		772FB1E9DFFCB805A11D7733 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 90CC0D02CFA286E8F9B81D27 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		86BAC7E5A3FCDE34D2A0B114 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = D335FB6E11AA0CAE9E60446D /* SampleHandler.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		B6C428FA3099B0BD00185589 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = B6C428F93099B0BD00185589 /* GoogleService-Info.plist */; };
 		BBBDFF8AF3372E4FCE0919BF /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C6AD8BF79566F543C8977F9 /* Pods_RunnerTests.framework */; };
+		BDD4048DD9CD21450BAA3995 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46EA5F4344AF5467695F0389 /* NotificationService.swift */; };
 		CBAAC0B7919AFF9118C30520 /* ScreenShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = EDEBAACDCBF3F2B172F9A352 /* ScreenShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E7368946179E00953AE7431E /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9E49E0D544EAB93AC7DC2AF3 /* Pods_Runner.framework */; };
 /* End PBXBuildFile section */
@@ -36,6 +38,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 71C446D7DA8B6CCA09891A81;
 			remoteInfo = ScreenShare;
+		};
+		DF08F4342386B240E081B202 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 83CE1C27D8FB0D24F5FD0EE3;
+			remoteInfo = NotificationService;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -57,6 +66,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				CBAAC0B7919AFF9118C30520 /* ScreenShare.appex in Embed Foundation Extensions */,
+				772FB1E9DFFCB805A11D7733 /* NotificationService.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -69,17 +79,21 @@
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		1625A4ACD152F3B3A242718E /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
+		26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = NotificationService.xcconfig; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		40F255BC742AC9DC76F9DE23 /* FrameSender.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FrameSender.swift; sourceTree = "<group>"; };
+		46EA5F4344AF5467695F0389 /* NotificationService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		5B7654AF77AA0179D2750E61 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		7FF84704A94F9B779EF854BD /* ScreenShare.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = ScreenShare.xcconfig; sourceTree = "<group>"; };
 		813B5F66C7C7DFEB415E9445 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
+		830B17D812768D6B20BF73ED /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		8C6AD8BF79566F543C8977F9 /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		90CC0D02CFA286E8F9B81D27 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -110,6 +124,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				E7368946179E00953AE7431E /* Pods_Runner.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9B8421C61C36227AE8F4247F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -175,6 +196,7 @@
 				B23A964C328D5CBDDB6A4774 /* Pods */,
 				024E42CB1AABC731DFFABCF5 /* Frameworks */,
 				50E75267D7F31340F37ACC77 /* ScreenShare */,
+				F446DB680EFCE0AC6B43FB3B /* NotificationService */,
 			);
 			sourceTree = "<group>";
 		};
@@ -184,6 +206,7 @@
 				97C146EE1CF9000F007C117D /* Runner.app */,
 				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
 				EDEBAACDCBF3F2B172F9A352 /* ScreenShare.appex */,
+				90CC0D02CFA286E8F9B81D27 /* NotificationService.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -216,6 +239,17 @@
 				D600D2F867E5182B0EE1B52F /* Pods-RunnerTests.profile.xcconfig */,
 			);
 			path = Pods;
+			sourceTree = "<group>";
+		};
+		F446DB680EFCE0AC6B43FB3B /* NotificationService */ = {
+			isa = PBXGroup;
+			children = (
+				46EA5F4344AF5467695F0389 /* NotificationService.swift */,
+				830B17D812768D6B20BF73ED /* Info.plist */,
+				26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */,
+			);
+			name = NotificationService;
+			path = NotificationService;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -257,6 +291,23 @@
 			productReference = EDEBAACDCBF3F2B172F9A352 /* ScreenShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		83CE1C27D8FB0D24F5FD0EE3 /* NotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 37F7E7403F9D7CCF5F73CF19 /* Build configuration list for PBXNativeTarget "NotificationService" */;
+			buildPhases = (
+				AE375EB76D24E096A9F5A4B2 /* Sources */,
+				9B8421C61C36227AE8F4247F /* Frameworks */,
+				80B0DCE35219AA342976FB13 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NotificationService;
+			productName = NotificationService;
+			productReference = 90CC0D02CFA286E8F9B81D27 /* NotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		97C146ED1CF9000F007C117D /* Runner */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
@@ -276,6 +327,7 @@
 			);
 			dependencies = (
 				71235A344AB8BE940F2E9F1E /* PBXTargetDependency */,
+				5B9E5AEC745D530602A49E37 /* PBXTargetDependency */,
 			);
 			name = Runner;
 			productName = Runner;
@@ -323,6 +375,7 @@
 				97C146ED1CF9000F007C117D /* Runner */,
 				331C8080294A63A400263BE5 /* RunnerTests */,
 				71C446D7DA8B6CCA09891A81 /* ScreenShare */,
+				83CE1C27D8FB0D24F5FD0EE3 /* NotificationService */,
 			);
 		};
 /* End PBXProject section */
@@ -336,6 +389,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		5F335320368D28DB1C5A25B0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		80B0DCE35219AA342976FB13 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -486,6 +546,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE375EB76D24E096A9F5A4B2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BDD4048DD9CD21450BAA3995 /* NotificationService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		C0138D5C7D91BFFBB31C841F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -502,6 +570,12 @@
 			isa = PBXTargetDependency;
 			target = 97C146ED1CF9000F007C117D /* Runner */;
 			targetProxy = 331C8085294A63A400263BE5 /* PBXContainerItemProxy */;
+		};
+		5B9E5AEC745D530602A49E37 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = NotificationService;
+			target = 83CE1C27D8FB0D24F5FD0EE3 /* NotificationService */;
+			targetProxy = DF08F4342386B240E081B202 /* PBXContainerItemProxy */;
 		};
 		71235A344AB8BE940F2E9F1E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -531,6 +605,35 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		1FF2CFC24CAFBDA0C60BAC99 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 5DJARB69NA;
+				ENABLE_BITCODE = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NotificationService/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ballys.chatApp.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		249021D3217E4FDB00AE95B9 /* Profile */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -653,6 +756,35 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
+			};
+			name = Profile;
+		};
+		6700263F85D68311461BA705 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 5DJARB69NA;
+				ENABLE_BITCODE = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NotificationService/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ballys.chatApp.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
 			};
 			name = Profile;
 		};
@@ -873,6 +1005,34 @@
 			};
 			name = Release;
 		};
+		BD1B76405EB04B0A1E11D645 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 5DJARB69NA;
+				ENABLE_BITCODE = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NotificationService/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ballys.chatApp.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		ED46EDDFF9195A9F1BF103DF /* Profile */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7FF84704A94F9B779EF854BD /* ScreenShare.xcconfig */;
@@ -912,6 +1072,16 @@
 				331C8088294A63A400263BE5 /* Debug */,
 				331C8089294A63A400263BE5 /* Release */,
 				331C808A294A63A400263BE5 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		37F7E7403F9D7CCF5F73CF19 /* Build configuration list for PBXNativeTarget "NotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FF2CFC24CAFBDA0C60BAC99 /* Release */,
+				BD1B76405EB04B0A1E11D645 /* Debug */,
+				6700263F85D68311461BA705 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

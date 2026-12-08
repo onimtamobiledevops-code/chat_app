@@ -24,6 +24,7 @@ import 'package:chat_app/features/calls/services/ringback.dart';
 import 'package:chat_app/features/calls/view/call_screen.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
+import 'package:chat_app/features/conversation/view/chat_screen.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/core/media/voice_recorder.dart';
 import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
@@ -32,10 +33,14 @@ import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
+import 'package:chat_app/features/realtime/realtime.dart';
+import 'package:chat_app/core/notifications/message_notifications.dart';
+import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
+import 'package:clock/clock.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
@@ -50,6 +55,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'call_fakes.dart';
 import 'fake_chats.dart';
+import 'fake_realtime.dart';
 
 /// Stands in for Firebase Phone Auth and the ChatWBee API, including the
 /// server-side App PIN and device linking.
@@ -346,6 +352,20 @@ ApiClient _presenceApi(Map<String, Map<String, Object?>> users) => ApiClient(
   }),
 );
 
+/// The API, with a Firebase custom token for realtime updates (§13).
+ApiClient _realtimeApi() => ApiClient(
+  httpClient: MockClient(
+    (request) async => http.Response(
+      jsonEncode({
+        'success': true,
+        if (request.url.path.endsWith('/auth/firebase-token'))
+          'token': 'custom-token',
+      }),
+      200,
+    ),
+  ),
+);
+
 /// One group, kept in memory, whose admin is the signed-in user.
 class _FakeGroups extends GroupsRepository {
   _FakeGroups(this.chats) : super(ApiClient());
@@ -430,6 +450,9 @@ Future<FakeAuthRepository> _pumpApp(
   FakeCallAlerts? alerts,
   List<FakeFaceCheck>? faceChecks,
   Stream<List<ConnectivityResult>>? network,
+  FakeRealtimeSource? realtime,
+  FakeMessageNotifications? notifications,
+  FakePushService? push,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -448,9 +471,18 @@ Future<FakeAuthRepository> _pumpApp(
         ),
         if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
-        pushHandlerProvider.overrideWith((ref) {}),
+        if (push == null)
+          pushHandlerProvider.overrideWith((ref) {})
+        else
+          pushNotificationServiceProvider.overrideWithValue(push),
         networkChangesProvider.overrideWithValue(
           () => network ?? const Stream.empty(),
+        ),
+        realtimeSourceProvider.overrideWithValue(
+          realtime ?? FakeRealtimeSource(),
+        ),
+        messageNotificationsProvider.overrideWithValue(
+          notifications ?? FakeMessageNotifications(),
         ),
         callAlertsProvider.overrideWithValue(alerts ?? FakeCallAlerts()),
         ringbackProvider.overrideWithValue(FakeRingback()),
@@ -2433,13 +2465,18 @@ void main() {
     );
     for (final mentionsMe in [true, false]) {
       await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light(),
-          home: Scaffold(
-            body: ChatTile(
-              chat: group(mentionsMe: mentionsMe),
-              myId: '+94771234567',
-              onTap: () {},
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ChatTile(
+                chat: group(mentionsMe: mentionsMe),
+                myId: '+94771234567',
+                onTap: () {},
+              ),
             ),
           ),
         ),
@@ -2622,6 +2659,192 @@ void main() {
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
+  });
+
+  group('realtime updates (Firestore)', () {
+    testWidgets('once unlocked, who is typing and online comes live', (
+      tester,
+    ) async {
+      final source = FakeRealtimeSource();
+      // Firestore's changes reach the screen in the frame after.
+      Future<void> settle([Duration after = Duration.zero]) async {
+        await tester.pump(after);
+        await tester.pump();
+      }
+
+      await _pumpApp(tester, api: _realtimeApi(), realtime: source);
+      await _signIn(tester);
+      // Not before the PIN: the server gives no token to a locked device.
+      expect(source.tokens, isEmpty);
+      await _enterCode(tester, FakeAuthRepository.oneTimePin);
+      await _createPin(tester, '4821');
+      expect(source.tokens, ['custom-token']);
+      expect(source.signedInAs, '+94771234567');
+
+      final kasunsTile = find.ancestor(
+        of: find.text('Kasun Silva'),
+        matching: find.byType(ChatTile),
+      );
+      final typingThere = find.descendant(
+        of: kasunsTile,
+        matching: find.text('typing…'),
+      );
+      source.setCollection('chats/c2/typing', [
+        {'userId': '2', 'userName': 'Kasun Silva', 'updatedAt': clock.now()},
+      ]);
+      await settle();
+      expect(typingThere, findsOneWidget);
+      // Over unless it's updated again.
+      await settle(Realtime.typingFresh + const Duration(seconds: 1));
+      expect(typingThere, findsNothing);
+
+      source.setDocument('users/2', {
+        'name': 'Kasun Silva',
+        'isOnline': true,
+        'lastSeen': clock.now(),
+      });
+      await tester.tap(find.text('Kasun Silva').last);
+      await tester.pumpAndSettle();
+      expect(find.text('online'), findsOneWidget);
+
+      source.setCollection('chats/c2/typing', [
+        {'userId': '2', 'userName': 'Kasun Silva', 'updatedAt': clock.now()},
+      ]);
+      await settle();
+      expect(find.text('typing…'), findsOneWidget);
+      expect(find.text('online'), findsNothing);
+
+      source.setDocument('users/2', {
+        'name': 'Kasun Silva',
+        'isOnline': false,
+        'lastSeen': clock.now(),
+      });
+      await settle(Realtime.typingFresh + const Duration(seconds: 1));
+      expect(find.textContaining('last seen today'), findsOneWidget);
+    });
+
+    testWidgets('a call rings from Firestore, and once only when its push '
+        'follows', (tester) async {
+      final source = FakeRealtimeSource();
+      final alerts = FakeCallAlerts();
+      final push = FakePushService();
+      await _pumpApp(
+        tester,
+        api: _realtimeApi(),
+        realtime: source,
+        alerts: alerts,
+        push: push,
+        calls: FakeCallsRepository(),
+      );
+      await _login(tester);
+
+      final call = {
+        'msg_type': '20',
+        'action': 'call_incoming',
+        'callId': 'call-9',
+        'chatId': 'c2',
+        'callType': 'audio',
+        'isGroupCall': 'false',
+        'callerId': '2',
+        'callerName': 'Kasun Silva',
+        'senderId': '2',
+      };
+      source.setDocument('callSignals/+94771234567', {
+        ...call,
+        'sentAt': clock.now().millisecondsSinceEpoch,
+      });
+      await tester.pump();
+      expect(alerts.log, ['ring call-9']);
+
+      push.arrive(call);
+      await tester.pump();
+      expect(alerts.log, ['ring call-9']);
+      // Lets the chat list reload.
+      await tester.pump(const Duration(seconds: 1));
+    });
+  });
+
+  group('message notifications', () {
+    const fromNimali = {
+      'msg_type': '11',
+      'action': 'new_message',
+      'chatId': 'c1',
+      'messageId': 'm6',
+      'senderId': '1',
+      'senderName': 'Nimali Perera',
+    };
+
+    testWidgets('a new message shows a notification, but not in its open '
+        'chat', (tester) async {
+      final push = FakePushService();
+      final notifications = FakeMessageNotifications();
+      await _pumpApp(tester, push: push, notifications: notifications);
+      await _login(tester);
+
+      push.arrive(fromNimali);
+      await tester.pumpAndSettle();
+      final notice = notifications.shown.single;
+      expect(notice.chatId, 'c1');
+      expect(notice.senderName, 'Nimali Perera');
+      // Too big for the push: read from the server.
+      expect(notice.text, 'Thanks 🙏');
+
+      await tester.tap(find.text('Nimali Perera').last);
+      await tester.pumpAndSettle();
+      expect(notifications.cancelled, ['c1']);
+      push.arrive({...fromNimali, 'messageId': 'm5'});
+      await tester.pumpAndSettle();
+      expect(notifications.shown, hasLength(1));
+
+      // Sent from another of the user's own phones.
+      push.arrive({
+        ...fromNimali,
+        'chatId': 'c2',
+        'senderId': '+94771234567',
+        'senderName': 'Demo User',
+      });
+      await tester.pumpAndSettle();
+      expect(notifications.shown, hasLength(1));
+      // Lets the chat list reload.
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a tapped notification opens its chat, even one that '
+        'started the app before the PIN', (tester) async {
+      final push = FakePushService();
+      final notifications = FakeMessageNotifications()..launchChat = 'c2';
+      await _pumpApp(tester, push: push, notifications: notifications);
+      await _login(tester);
+      String openChat() =>
+          tester.widget<ChatScreen>(find.byType(ChatScreen)).chatId;
+      expect(openChat(), 'c2');
+
+      // Another chat's, while one is open.
+      notifications.onOpen!('c1');
+      await tester.pumpAndSettle();
+      expect(openChat(), 'c1');
+
+      // iOS: the push's own alert.
+      push.tap({...fromNimali, 'chatId': 'c2'});
+      await tester.pumpAndSettle();
+      expect(openChat(), 'c2');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsNothing);
+    });
+
+    testWidgets('signed out by another device, the phone forgets its keys '
+        'and asks to sign in', (tester) async {
+      final push = FakePushService();
+      final e2ee = FakeE2eeRepository();
+      await _pumpApp(tester, push: push, e2ee: e2ee);
+      await _login(tester);
+
+      push.arrive({'msg_type': '11', 'action': 'device_signed_out'});
+      await tester.pumpAndSettle();
+      expect(e2ee.wiped, isTrue);
+      expect(find.text('Send code'), findsOneWidget);
+    });
   });
 
   testWidgets('a group with a call on offers to join it', (tester) async {

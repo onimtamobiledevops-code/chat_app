@@ -7,23 +7,70 @@ import '../../core/utils/format.dart';
 import '../../data/models/models.dart';
 import '../../data/repositories/profile_repository.dart';
 import '../../shared/widgets/avatar.dart';
+import '../realtime/realtime.dart';
 
-/// How often to ask whether someone on screen is online. Presence has no
-/// push without Firestore (MOBILE_INTEGRATION §13), and the app signs in
-/// with the server's own code, not Firebase, so it asks the API.
+/// How often to ask the API whether someone on screen is online, while
+/// there are no realtime updates (MOBILE_INTEGRATION §13).
 const presenceEvery = Duration(seconds: 20);
 
 /// [userId] as the server last saw them: online, or when they were last.
-/// Checked again every [presenceEvery] while anything shows it.
-final presenceProvider = FutureProvider.autoDispose.family<User, String>(
-  (ref, userId) async {
-    final again = Timer(presenceEvery, ref.invalidateSelf);
-    ref.onDispose(again.cancel);
-    return ref.watch(profileRepositoryProvider).user(userId);
-  },
-  // Not straight away when it fails: on the next check.
-  retry: (_, _) => null,
-);
+/// Live from Firestore's `users/{phone}` while the app has a realtime
+/// session; otherwise asked again every [presenceEvery] while anything
+/// shows it.
+final presenceProvider = StreamProvider.autoDispose.family<User, String>((
+  ref,
+  userId,
+) {
+  final realtime = ref.watch(realtimeProvider).value;
+  final profiles = ref.watch(profileRepositoryProvider);
+  if (realtime == null) return _polled(profiles, userId);
+  return _orPolled(realtime.user(userId), () => _polled(profiles, userId));
+});
+
+/// [live]'s users; if it fails (e.g. the rules turn it away), [polled]'s.
+Stream<User> _orPolled(Stream<User> live, Stream<User> Function() polled) {
+  StreamSubscription<User>? listening;
+  late final StreamController<User> users;
+  users = StreamController<User>(
+    onListen: () {
+      listening = live.listen(
+        users.add,
+        onError: (Object e) {
+          debugPrint('Live presence failed, asking instead: $e');
+          unawaited(listening?.cancel());
+          listening = polled().listen(users.add);
+        },
+      );
+    },
+    onCancel: () => listening?.cancel(),
+  );
+  return users.stream;
+}
+
+Stream<User> _polled(ProfileRepository profiles, String userId) {
+  var live = true;
+  Timer? next;
+  late final StreamController<User> users;
+  Future<void> check() async {
+    try {
+      final user = await profiles.user(userId);
+      if (live) users.add(user);
+    } on Object catch (e) {
+      // The next check may work.
+      debugPrint('Presence of $userId not read: $e');
+    }
+    if (live) next = Timer(presenceEvery, check);
+  }
+
+  users = StreamController<User>(
+    onListen: check,
+    onCancel: () {
+      live = false;
+      next?.cancel();
+    },
+  );
+  return users.stream;
+}
 
 /// Whether [user] is online: the latest check, or what came with them.
 bool isOnlineNow(WidgetRef ref, User user) =>

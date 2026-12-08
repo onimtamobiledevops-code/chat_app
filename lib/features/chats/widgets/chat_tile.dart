@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
@@ -6,8 +7,9 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import '../../presence/presence.dart';
+import '../../realtime/realtime.dart';
 
-class ChatTile extends StatelessWidget {
+class ChatTile extends ConsumerWidget {
   final Chat chat;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -24,7 +26,11 @@ class ChatTile extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Live from Firestore while the tile is on screen (MOBILE_INTEGRATION
+    // §13).
+    final typists = ref.watch(typingProvider(chat.id)).value ?? const [];
+    final typing = typists.isNotEmpty || chat.isTyping;
     final last = chat.lastMessage;
     final hasUnread = chat.unreadCount > 0;
     final mentioned =
@@ -83,21 +89,23 @@ class ChatTile extends StatelessWidget {
                       if (last != null &&
                           last.isMe &&
                           last.kind == MessageKind.text &&
-                          !chat.isTyping) ...[
+                          !typing) ...[
                         StatusTicks(status: last.status),
                         const SizedBox(width: 4),
                       ],
                       Expanded(
                         child: Text(
-                          chat.isTyping ? 'typing…' : preview,
+                          typing
+                              ? typingLabel(typists, isGroup: chat.isGroup)
+                              : preview,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14,
-                            fontStyle: chat.isTyping
+                            fontStyle: typing
                                 ? FontStyle.italic
                                 : FontStyle.normal,
-                            color: chat.isTyping
+                            color: typing
                                 ? Theme.of(context).colorScheme.primary
                                 : hasUnread
                                 ? Theme.of(context).colorScheme.onSurface

@@ -47,6 +47,7 @@ class PushNotificationService {
   PushNotificationService(this._messaging);
 
   final FirebaseMessaging _messaging;
+  bool _openedTaken = false;
 
   /// Asks for permission and returns the FCM registration token, or `null`
   /// when the user denies notifications.
@@ -59,11 +60,13 @@ class PushNotificationService {
     if (settings.authorizationStatus == AuthorizationStatus.denied) {
       return null;
     }
-    // iOS hides notifications while the app is open unless told otherwise.
+    // iOS: while the app is open it shows messages itself, decrypted, and
+    // not for the chat on screen; the server's alert only says "New
+    // message".
     await _messaging.setForegroundNotificationPresentationOptions(
-      alert: true,
+      alert: false,
       badge: true,
-      sound: true,
+      sound: false,
     );
     // ignore: deprecated_member_use
     return _messaging.getToken();
@@ -72,6 +75,19 @@ class PushNotificationService {
   /// A new token after FCM rotated it.
   // ignore: deprecated_member_use
   Stream<String> get tokenRefreshes => _messaging.onTokenRefresh;
+
+  /// iOS: the push alert that started the app, if one did.
+  Future<PushEvent?> openedFrom() async {
+    if (_openedTaken) return null;
+    _openedTaken = true;
+    final message = await _messaging.getInitialMessage();
+    return message == null ? null : PushEvent.fromData(message.data);
+  }
+
+  /// iOS: push alerts tapped while the app runs in the background.
+  Stream<PushEvent> get opened => FirebaseMessaging.onMessageOpenedApp.map(
+    (message) => PushEvent.fromData(message.data),
+  );
 
   /// Pushes that arrive while the app is in the foreground.
   Stream<PushEvent> get foregroundEvents =>

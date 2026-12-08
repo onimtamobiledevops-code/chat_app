@@ -308,6 +308,18 @@ class ChatWBeeChatRepository implements ChatRepository {
     return served.length == 1 ? served.first : null;
   }
 
+  /// A message in a line, e.g. for its notification: "Hi!", "📷 Photo" or
+  /// "📷 Look!".
+  static String previewOf(Map<String, dynamic>? payload, String? type) {
+    final text = payload?['text'] is String
+        ? (payload!['text'] as String).trim()
+        : '';
+    final label = _typeLabel(type);
+    if (text.isEmpty) return label;
+    if (type == null || type == 'text' || !label.contains(' ')) return text;
+    return '${label.split(' ').first} $text';
+  }
+
   static String _typeLabel(String? type) => switch (type) {
     'image' => '📷 Photo',
     'video' => '🎥 Video',

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
+import '../../core/crypto/background_crypto_lock.dart';
 import '../../core/crypto/e2ee_store.dart';
 import '../../core/crypto/history_crypto.dart';
 import '../../core/crypto/vault.dart';
@@ -131,15 +132,21 @@ class E2eeRepository {
     required SessionStorage sessionStorage,
     JsonVault? storeVault,
     JsonVault? cacheVault,
+    Future<void> Function()? waitForOtherIsolate,
   }) : _api = api,
        _sessionStorage = sessionStorage,
        _storeVault = storeVault ?? EncryptedFileVault('e2ee'),
-       _cacheVault = cacheVault ?? EncryptedFileVault('messages');
+       _cacheVault = cacheVault ?? EncryptedFileVault('messages'),
+       _waitForOtherIsolate = waitForOtherIsolate;
 
   final ApiClient _api;
   final SessionStorage _sessionStorage;
   final JsonVault _storeVault;
   final JsonVault _cacheVault;
+
+  /// Before the first read: e.g. while FCM's isolate decrypts a push
+  /// (BackgroundCryptoLock).
+  final Future<void> Function()? _waitForOtherIsolate;
 
   /// Signal sessions must never be used by two jobs at once.
   final _queue = SerialQueue();
@@ -152,10 +159,18 @@ class E2eeRepository {
   static const _signedPreKeyMaxAge = Duration(days: 7);
   static const _keepSignedPreKeys = 3;
 
-  Future<E2eeStore> _openStore() => _store ??= E2eeStore.open(_storeVault);
+  Future<E2eeStore> _openStore() => _store ??= () async {
+    await _waitForOtherIsolate?.call();
+    return E2eeStore.open(_storeVault);
+  }();
 
-  Future<MessageCache> _openCache() =>
-      _cache ??= MessageCache.open(_cacheVault);
+  Future<MessageCache> _openCache() => _cache ??= () async {
+    await _waitForOtherIsolate?.call();
+    return MessageCache.open(_cacheVault);
+  }();
+
+  /// Saves the decrypted messages now, e.g. before a push's isolate ends.
+  Future<void> flush() => _queue.run(() async => (await _openCache()).flush());
 
   /// The store for [userId]'s account, wiping another account's.
   Future<E2eeStore> _storeFor(String userId) async {
@@ -1194,6 +1209,7 @@ final e2eeRepositoryProvider = Provider<E2eeRepository>(
   (ref) => E2eeRepository(
     api: ref.watch(apiClientProvider),
     sessionStorage: ref.watch(sessionStorageProvider),
+    waitForOtherIsolate: BackgroundCryptoLock.waitUntilFree,
   ),
 );
 

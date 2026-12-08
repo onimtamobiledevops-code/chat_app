@@ -346,6 +346,9 @@ class MessageCache {
     await _writes.run(_vault.delete);
   }
 
+  /// Saves now, e.g. before a push's isolate ends.
+  Future<void> flush() => _writes.run(() => _vault.write(_payloads));
+
   /// Batches the many writes of loading a chat into one.
   void _scheduleSave() {
     if (_saveScheduled) return;

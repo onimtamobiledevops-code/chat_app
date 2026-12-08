@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/media/media_info.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/notifications/message_notifications.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
 import '../../../core/utils/format.dart';
@@ -25,6 +26,7 @@ import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../../presence/presence.dart';
+import '../../realtime/realtime.dart';
 import '../providers/conversation_provider.dart';
 import '../widgets/attach_sheet.dart';
 import '../widgets/chat_doodle_pattern.dart';
@@ -103,6 +105,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   ConversationNotifier get _conversation =>
       ref.read(conversationProvider(widget.chatId).notifier);
+
+  @override
+  void initState() {
+    super.initState();
+    // Its messages are read here now.
+    unawaited(ref.read(messageNotificationsProvider).cancel(widget.chatId));
+  }
 
   @override
   void dispose() {
@@ -669,14 +678,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return id == null ? null : User(id: id, name: message.senderName ?? id);
     }
 
-    final typing = chat?.isTyping ?? false;
+    // Who's typing, live from Firestore (MOBILE_INTEGRATION §13).
+    final typists = ref.watch(typingProvider(widget.chatId)).value ?? const [];
+    final typing = typists.isNotEmpty || (chat?.isTyping ?? false);
     // 1:1: "online" or "last seen …", checked while the chat is open.
     final presence = isGroup || user == null
         ? null
         : presenceLabel(ref, header);
     final online = presence == 'online';
     final subtitle = typing
-        ? 'typing…'
+        ? typingLabel(typists, isGroup: isGroup)
         : isGroup
         ? _memberNames(chat, nameOf)
         : presence ?? 'End-to-end encrypted';

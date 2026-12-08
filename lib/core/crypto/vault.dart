@@ -68,8 +68,12 @@ class EncryptedFileVault implements JsonVault {
     );
     final file = await _file;
     await file.parent.create(recursive: true);
-    // Write then rename, so a crash never leaves half a file.
-    final temp = File('${file.path}.tmp');
+    // Write then rename, so a crash never leaves half a file. A name of
+    // its own, so a write from another isolate (a push that arrived while
+    // the app was closed) can't mix into this one.
+    final temp = File(
+      '${file.path}.${base64Url.encode(randomBytes(6)).replaceAll('=', '')}.tmp',
+    );
     await temp.writeAsBytes(box.concatenation(), flush: true);
     await temp.rename(file.path);
   }

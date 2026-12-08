@@ -11,6 +11,7 @@ import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
 import '../../groups/view/new_group_screen.dart';
+import '../../push/open_chat.dart';
 import '../../settings/view/settings_screen.dart';
 import '../providers/chats_provider.dart';
 import '../widgets/chat_tile.dart';
@@ -34,7 +35,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // the first frame, as providers can't change while widgets build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(chatsProvider.notifier).refresh();
+      _openRequested();
     });
+  }
+
+  /// The chat of a notification the user tapped, maybe before unlocking.
+  void _openRequested() {
+    if (!mounted) return;
+    final chatId = ref.read(openChatRequestProvider.notifier).take();
+    if (chatId == null) return;
+    // From wherever the user was, e.g. another chat.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    final chat = ref
+        .read(chatsProvider)
+        .value
+        ?.where((chat) => chat.id == chatId)
+        .firstOrNull;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatScreen(chatId: chatId, peer: chat?.user),
+      ),
+    );
   }
 
   @override
@@ -111,6 +132,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(openChatRequestProvider, (_, chatId) {
+      if (chatId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _openRequested());
+      }
+    });
     final chats = ref.watch(filteredChatsProvider);
     final query = ref.watch(searchQueryProvider);
     final unread = ref.watch(totalUnreadProvider);

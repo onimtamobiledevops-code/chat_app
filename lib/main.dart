@@ -9,13 +9,21 @@ import 'core/theme/theme_mode_provider.dart';
 import 'features/auth/view/auth_gate.dart';
 import 'features/calls/services/call_alerts.dart';
 import 'features/calls/view/call_overlay.dart';
+import 'features/push/message_push.dart';
+import 'features/push/push_relay.dart';
 
 /// Pushes that arrive while the app is in the background or closed. Runs
-/// in its own isolate: rings for incoming calls on Android.
+/// in its own isolate. Android: rings for incoming calls, and shows new
+/// messages, decrypted (MOBILE_INTEGRATION §12).
 @pragma('vm:entry-point')
 Future<void> onBackgroundPush(RemoteMessage message) async {
   try {
-    await handleBackgroundCallPush(PushEvent.fromData(message.data));
+    final event = PushEvent.fromData(message.data);
+    if (event.isChatEvent) {
+      await handleBackgroundMessagePush(event);
+    } else {
+      await handleBackgroundCallPush(event);
+    }
   } on Object catch (e) {
     debugPrint('Background push failed: $e');
   }
@@ -24,6 +32,7 @@ Future<void> onBackgroundPush(RemoteMessage message) async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  PushRelay.listen();
   FirebaseMessaging.onBackgroundMessage(onBackgroundPush);
   runApp(const ProviderScope(child: ChatApp()));
 }

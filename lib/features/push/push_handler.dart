@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/notifications/message_notifications.dart';
 import '../../core/notifications/push_notification_service.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/devices_repository.dart';
@@ -16,11 +17,16 @@ import '../conversation/providers/conversation_provider.dart';
 import '../devices/providers/devices_provider.dart';
 import '../encryption/providers/e2ee_provider.dart';
 import '../groups/providers/groups_provider.dart';
+import '../realtime/realtime.dart';
+import 'message_push.dart';
+import 'open_chat.dart';
+import 'push_relay.dart';
 
 /// While someone is signed in (pending devices and accounts waiting for
 /// approval too): sends this device's FCM token to ChatWBee, again
-/// whenever FCM rotates it (MOBILE_INTEGRATION §4), and acts on pushes
-/// that arrive while the app is open (§12).
+/// whenever FCM rotates it (MOBILE_INTEGRATION §4), acts on pushes that
+/// arrive while the app is open (§12), shows new messages as
+/// notifications, and opens the chat of one the user taps.
 ///
 /// Watched by AuthGate, so it lives as long as the app. Sends the token
 /// again after each unlock, in case the server refused it while locked.
@@ -63,7 +69,28 @@ final pushHandlerProvider = Provider<void>((ref) {
   }
 
   sendVoipToken();
+
+  // A tapped notification opens its chat, once the chats are on screen.
+  final notifications = ref.watch(messageNotificationsProvider);
+  void open(String? chatId) {
+    if (active && chatId != null && chatId.isNotEmpty) {
+      ref.read(openChatRequestProvider.notifier).request(chatId);
+    }
+  }
+
+  notifications.onOpen = open;
+  notifications.launchedFrom().then(open).catchError((Object e) {
+    debugPrint('Notification launch not read: $e');
+  });
+  push.openedFrom().then((event) => open(event?.chatId)).catchError((Object e) {
+    debugPrint('Push launch not read: $e');
+  });
+
   final subscriptions = <StreamSubscription<Object?>>[
+    push.opened.listen((event) => open(event.chatId), onError: (_) {}),
+    // Android: new messages FCM's isolate passed over while the app is in
+    // the background.
+    PushRelay.events.listen((event) => _notify(ref, event), onError: (_) {}),
     push.tokenRefreshes.listen(send, onError: (_) {}),
     alerts.voipTokenChanges.listen((_) => sendVoipToken(), onError: (_) {}),
     push.foregroundEvents.listen(
@@ -78,9 +105,31 @@ final pushHandlerProvider = Provider<void>((ref) {
   });
 });
 
+/// Call events from Firestore while the app is open: sooner than FCM's
+/// (MOBILE_INTEGRATION §13). Watched by AuthGate.
+final callSignalsProvider = Provider<void>((ref) {
+  final realtime = ref.watch(realtimeProvider).value;
+  if (realtime == null) return;
+  final subscription = realtime.callSignals().listen(
+    (event) => _handle(ref, event),
+    onError: (Object e) => debugPrint('Call signals stopped: $e'),
+  );
+  ref.onDispose(subscription.cancel);
+});
+
+/// Call events already handled: FCM and Firestore both bring each one.
+final _handledCallEventsProvider = Provider<Set<String>>((ref) => {});
+
 void _handle(Ref ref, PushEvent event) {
   final chatId = event.chatId;
   if (!event.isChatEvent) {
+    final handled = ref.read(_handledCallEventsProvider);
+    final data = event.data;
+    // Who: a group call has one "left" for each person.
+    final who = data['senderId'] ?? data['userId'] ?? '';
+    final key = '${data['callId']} ${data['msg_type']} ${event.action} $who';
+    if (!handled.add(key)) return;
+    if (handled.length > 100) handled.remove(handled.first);
     ref.read(callProvider.notifier).onPush(event);
     // The chat's "Join" banner, and the call's line in the chat.
     if (chatId != null) ref.invalidate(activeCallProvider(chatId));
@@ -98,6 +147,7 @@ void _handle(Ref ref, PushEvent event) {
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).catchUp();
       }
+      _notify(ref, event);
     case 'message_edited' ||
         'message_restored' ||
         'message_deleted' ||
@@ -123,6 +173,12 @@ void _handle(Ref ref, PushEvent event) {
       ref.read(e2eeProvider.notifier).check();
     case 'account_deleted':
       ref.read(authProvider.notifier).signOut();
+    case 'device_signed_out':
+      // The primary, an admin or a recovery signed this device out.
+      ref.read(authProvider.notifier).signedOutElsewhere();
+    case 'pin_status_changed':
+      // An admin reset the PIN or sent a one-time PIN: show its screen.
+      ref.read(authProvider.notifier).refresh();
     case 'group_removed' || 'group_left' || 'group_deleted':
       // No longer in the group: it leaves the chat list.
       if (chatId != null) {
@@ -139,6 +195,48 @@ void _handle(Ref ref, PushEvent event) {
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).catchUp();
       }
+  }
+}
+
+/// A new message's notification, unless its chat is on screen.
+Future<void> _notify(Ref ref, PushEvent event) async {
+  final push = MessagePush.from(event);
+  final account = ref.read(authProvider).value;
+  if (push == null || account == null || push.senderId == account.user.id) {
+    return;
+  }
+  // Not "resumed" alone: with the notification shade pulled down the chat
+  // is still on screen.
+  final inForeground = switch (WidgetsBinding.instance.lifecycleState) {
+    AppLifecycleState.hidden ||
+    AppLifecycleState.paused ||
+    AppLifecycleState.detached => false,
+    _ => true,
+  };
+  if (inForeground && ref.exists(conversationProvider(push.chatId))) return;
+  try {
+    final chat = ref
+        .read(chatsProvider)
+        .value
+        ?.where((chat) => chat.id == push.chatId)
+        .firstOrNull;
+    String? text;
+    if (push.envelope == null && account.canUseApp) {
+      // Too big for the push: read it from the server.
+      final message = await ref
+          .read(chatRepositoryProvider)
+          .fetchMessage(push.chatId, push.messageId);
+      if (message != null && message.isReadable) text = message.preview;
+    }
+    final notice = await push.notice(
+      ref.read(e2eeRepositoryProvider),
+      account,
+      chatTitle: push.isGroup ? chat?.user.name : null,
+      text: text,
+    );
+    await ref.read(messageNotificationsProvider).show(notice);
+  } on Object catch (e) {
+    debugPrint('Message notification not shown: $e');
   }
 }
 
