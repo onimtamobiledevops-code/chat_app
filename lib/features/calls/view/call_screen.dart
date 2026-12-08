@@ -12,6 +12,7 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../groups/view/member_picker_screen.dart';
 import '../providers/call_provider.dart';
+import 'floating_tile.dart';
 
 const _background = Color(0xFF0B1B12);
 
@@ -27,6 +28,10 @@ class CallScreen extends ConsumerStatefulWidget {
 
 class _CallScreenState extends ConsumerState<CallScreen> {
   Timer? _tick;
+
+  /// This phone's camera fills the screen and the other person is in the
+  /// small picture: a tap on it swaps them, as on WhatsApp.
+  bool _swapped = false;
 
   CallController get _controller => ref.read(callProvider.notifier);
 
@@ -143,15 +148,21 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                       ),
                 ].firstOrNull;
                 final grid = call.isGroup && people.length > 1;
+                final theirs = videos.firstOrNull?.$2;
+                final canSwap =
+                    shared == null &&
+                    !grid &&
+                    theirs != null &&
+                    myCamera != null;
+                final swapped = _swapped && canSwap;
+                final big = swapped ? myCamera : theirs;
+                final small = swapped ? theirs : myCamera;
                 final stage = shared != null
                     ? null
                     : grid
                     ? _Grid(people: people)
-                    : videos.isNotEmpty
-                    ? VideoTrackRenderer(
-                        videos.first.$2,
-                        fit: VideoViewFit.cover,
-                      )
+                    : big != null
+                    ? _Video(big)
                     : null;
                 return Stack(
                   fit: StackFit.expand,
@@ -160,27 +171,25 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                     if (stage != null) const _Shade(),
                     column(
                       compact: stage != null || shared != null,
-                      middle:
+                      // The small picture moves between the header and
+                      // the buttons.
+                      middle: Stack(
+                        fit: StackFit.expand,
+                        children: [
                           shared ??
-                          (stage == null
-                              ? _Portrait(call: call, status: status)
-                              : const SizedBox.shrink()),
-                    ),
-                    if (myCamera != null)
-                      Positioned(
-                        right: 16,
-                        top: MediaQuery.paddingOf(context).top + 64,
-                        width: 112,
-                        height: 160,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: VideoTrackRenderer(
-                            myCamera,
-                            fit: VideoViewFit.cover,
-                            mirrorMode: VideoViewMirrorMode.mirror,
-                          ),
-                        ),
+                              (stage == null
+                                  ? _Portrait(call: call, status: status)
+                                  : const SizedBox.shrink()),
+                          if (small != null)
+                            FloatingTile(
+                              onTap: canSwap
+                                  ? () => setState(() => _swapped = !swapped)
+                                  : null,
+                              child: _Video(small),
+                            ),
+                        ],
                       ),
+                    ),
                   ],
                 );
               },
@@ -196,6 +205,21 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     if (since == null) return 'Connected';
     return formatDuration(clock.now().difference(since));
   }
+}
+
+/// A camera filling its box. This phone's own front camera is mirrored,
+/// as in a mirror; its back camera (after Flip) and others' aren't.
+class _Video extends StatelessWidget {
+  final VideoTrack track;
+
+  const _Video(this.track);
+
+  @override
+  Widget build(BuildContext context) => VideoTrackRenderer(
+    track,
+    key: ValueKey(track.sid ?? track.mediaStreamTrack.id),
+    fit: VideoViewFit.cover,
+  );
 }
 
 /// The other side's camera, if it's on.

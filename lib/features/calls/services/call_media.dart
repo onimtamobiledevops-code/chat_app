@@ -181,10 +181,11 @@ class LiveKitCallMedia implements CallMedia {
 
   @override
   Future<void> switchCamera() async {
-    final publications = _room?.localParticipant?.videoTrackPublications;
-    final track = publications == null || publications.isEmpty
-        ? null
-        : publications.first.track;
+    // The camera's, not the shared screen's.
+    final track = _room?.localParticipant?.videoTrackPublications
+        .where((publication) => publication.source == TrackSource.camera)
+        .firstOrNull
+        ?.track;
     if (track == null) return;
     final next = _camera == CameraPosition.front
         ? CameraPosition.back
