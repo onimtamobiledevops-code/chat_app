@@ -128,7 +128,7 @@ class DummyChatSource {
       messages: [
         Message(
           id: 'm9',
-          text: 'Machan, match eka balanna enawada?',
+          text: 'Mchan, match eka balanna enawada?',
           time: _ago(hours: 1),
           isMe: false,
         ),
