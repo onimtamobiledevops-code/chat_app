@@ -108,6 +108,13 @@ class CallInfo {
 
   /// Ringing or ongoing: it can still be answered or joined.
   bool get isLive => status == 'ringing' || status == 'ongoing';
+
+  /// Still worth ringing for: a 1:1 call nobody has picked up (on another
+  /// of the user's phones, say), or a group call that goes on.
+  bool get canAnswer => isGroup ? isLive : isRinging;
+
+  /// Over without anyone answering or the user declining.
+  bool get wasMissed => answeredAt == null && status != 'declined';
 }
 
 /// Someone on a call, and where they are with it.

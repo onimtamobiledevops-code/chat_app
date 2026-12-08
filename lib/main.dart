@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -12,13 +14,17 @@ import 'features/calls/view/call_overlay.dart';
 import 'features/push/message_push.dart';
 import 'features/push/push_relay.dart';
 
-/// Pushes that arrive while the app is in the background or closed. Runs
-/// in its own isolate. Android: rings for incoming calls, and shows new
-/// messages, decrypted (MOBILE_INTEGRATION §12).
+/// Pushes that arrive while the app is in the background or closed. On
+/// Android it runs in its own isolate: rings for incoming calls, and shows
+/// new messages, decrypted (MOBILE_INTEGRATION §12). On iOS it runs in the
+/// app's: call events go to the app, so a call that's over stops ringing.
 @pragma('vm:entry-point')
 Future<void> onBackgroundPush(RemoteMessage message) async {
   try {
     final event = PushEvent.fromData(message.data);
+    if (Platform.isIOS && !event.isChatEvent && PushRelay.deliver(event)) {
+      return;
+    }
     if (event.isChatEvent) {
       await handleBackgroundMessagePush(event);
     } else {

@@ -35,6 +35,15 @@ class PushRelay {
     });
   }
 
+  /// iOS, where FCM's background handler runs in the app's own isolate:
+  /// hands [event] to the app as is. `false` while nothing takes it, e.g.
+  /// before the app has signed in again.
+  static bool deliver(PushEvent event) {
+    if (!_events.hasListener) return false;
+    _events.add(event);
+    return true;
+  }
+
   /// In FCM's isolate: whether the app's isolate took the push. A port left
   /// behind by an app that has since closed never answers.
   static Future<bool> forward(

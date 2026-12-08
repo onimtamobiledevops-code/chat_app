@@ -88,9 +88,12 @@ final pushHandlerProvider = Provider<void>((ref) {
 
   final subscriptions = <StreamSubscription<Object?>>[
     push.opened.listen((event) => open(event.chatId), onError: (_) {}),
-    // Android: new messages FCM's isolate passed over while the app is in
-    // the background.
-    PushRelay.events.listen((event) => _notify(ref, event), onError: (_) {}),
+    // Pushes that came while the app was in the background: new messages
+    // FCM's isolate passed over (Android), call events (iOS).
+    PushRelay.events.listen(
+      (event) => event.isChatEvent ? _notify(ref, event) : _handle(ref, event),
+      onError: (_) {},
+    ),
     push.tokenRefreshes.listen(send, onError: (_) {}),
     alerts.voipTokenChanges.listen((_) => sendVoipToken(), onError: (_) {}),
     push.foregroundEvents.listen(

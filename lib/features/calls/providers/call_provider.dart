@@ -195,6 +195,9 @@ class CallController extends Notifier<CallState?> {
   /// Android: checks where the audio goes, e.g. after a headset connects.
   Timer? _routesCheck;
 
+  /// While a call rings here: asks the server whether it still does.
+  Timer? _ringCheck;
+
   /// The route chosen for this call, put back when it connects.
   AudioRoute? _wantedRoute;
 
@@ -223,6 +226,7 @@ class CallController extends Notifier<CallState?> {
     ref.onDispose(() {
       actions.cancel();
       _noAnswer?.cancel();
+      _ringCheck?.cancel();
       _clear?.cancel();
       _routesCheck?.cancel();
       _mediaEvents?.cancel();
@@ -364,6 +368,10 @@ class CallController extends Notifier<CallState?> {
     if (_busy) return;
     final session = _show(call, phase: CallPhase.incoming);
     if (!ringing) unawaited(_alerts.ring(call));
+    _ringCheck = Timer.periodic(
+      CallKitAlerts.checkEvery,
+      (_) => _checkRinging(session, call.callId),
+    );
     try {
       final live = await _calls.ringing(call.callId);
       if (!live && state?.phase == CallPhase.incoming) {
@@ -372,6 +380,31 @@ class CallController extends Notifier<CallState?> {
     } on Object catch (e) {
       // E.g. while the app is locked.
       debugPrint('Could not say the phone is ringing: $e');
+    }
+  }
+
+  /// The push saying the call is over may come late or not at all, e.g. to
+  /// an app in the background: the server is asked too.
+  Future<void> _checkRinging(int session, String callId) async {
+    bool ringing() => _isCurrent(session) && state?.phase == CallPhase.incoming;
+    if (!ringing()) {
+      _ringCheck?.cancel();
+      return;
+    }
+    try {
+      final (call, _) = await _calls.details(callId);
+      if (ringing() && !call.canAnswer) {
+        _finish(session, quiet: true, missed: call.wasMissed);
+      }
+    } on ApiException catch (e) {
+      // Gone, e.g. long over.
+      if (e.statusCode == 404 && ringing()) {
+        _finish(session, quiet: true, missed: true);
+      } else {
+        debugPrint('Call $callId not checked: $e');
+      }
+    } on Object catch (e) {
+      debugPrint('Call $callId not checked: $e');
     }
   }
 
@@ -403,6 +436,7 @@ class CallController extends Notifier<CallState?> {
   Future<void> _join(IncomingCall call) async {
     final session = _session;
     if (!_isCurrent(session)) return;
+    _ringCheck?.cancel();
     _stayUnlocked();
     if (!_canUseApp) {
       // The server takes no calls from a locked app.
@@ -552,8 +586,16 @@ class CallController extends Notifier<CallState?> {
       if (call != null) incoming(call);
       return;
     }
+    final callId = data['callId'];
     final call = state;
-    if (call == null || !call.isLive || call.callId != data['callId']) return;
+    if (call == null || !call.isLive || call.callId != callId) {
+      // Not the app's call, but the phone may ring for it: the system UI
+      // did, from a push while the app was in the background.
+      if (callId != null && const {'22', '23', '25', '27'}.contains(type)) {
+        unawaited(_alerts.end(callId, missed: type == '23' || type == '25'));
+      }
+      return;
+    }
     final session = _session;
     switch (type) {
       case '21' when call.outgoing:
@@ -561,11 +603,9 @@ class CallController extends Notifier<CallState?> {
       case '22' when call.outgoing && !call.isGroup:
         _finish(session, reason: 'Call declined');
       case '23':
-        _finish(
-          session,
-          reason: 'Call ended',
-          quiet: call.phase == CallPhase.incoming,
-        );
+        // Ringing here, it's a missed call: the caller gave up.
+        final ringing = call.phase == CallPhase.incoming;
+        _finish(session, reason: 'Call ended', quiet: ringing, missed: ringing);
       case '25':
         _finish(
           session,
@@ -597,6 +637,11 @@ class CallController extends Notifier<CallState?> {
         if (ours) decline();
       case CallHungUp():
         if (ours) hangUp();
+      case CallRinging(call: final details):
+        // E.g. iOS's VoIP push woke the app in the background.
+        if (!ours && details != null) {
+          unawaited(incoming(details, ringing: true));
+        }
       case CallTimedOut():
         if (ours && call.phase == CallPhase.incoming) {
           _finish(_session, quiet: true);
@@ -629,6 +674,7 @@ class CallController extends Notifier<CallState?> {
     final call = state;
     if (call == null || !_isCurrent(session)) return;
     _noAnswer?.cancel();
+    _ringCheck?.cancel();
     _routesCheck?.cancel();
     unawaited(_ringback.stop());
     _mediaEvents?.cancel();

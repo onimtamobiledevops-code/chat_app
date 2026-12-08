@@ -7,8 +7,11 @@ import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/notifications/push_notification_service.dart';
 import '../../../data/models/call_models.dart';
+import '../../../data/repositories/calls_repository.dart';
+import '../../../data/sources/session_storage.dart';
 
 /// What the user did in the phone's own call UI: CallKit on iOS, the
 /// incoming call notification and screen on Android.
@@ -33,6 +36,16 @@ class CallDeclined extends CallAction {
 /// Hung up from the system UI, e.g. the ongoing call notification.
 class CallHungUp extends CallAction {
   const CallHungUp(super.callId);
+}
+
+/// iOS: CallKit started ringing, e.g. for a VoIP push that woke the app in
+/// the background: the app may not know the call yet. (On Android FCM's
+/// isolate rings and also stops the ringing: the app's leaves it be, or
+/// its decline would reach the server as the user's.)
+class CallRinging extends CallAction {
+  final IncomingCall? call;
+
+  const CallRinging(super.callId, {this.call});
 }
 
 /// Rang out in the system UI.
@@ -139,6 +152,14 @@ class CallKitAlerts implements CallAlerts {
         if (!_restarting.contains(callKitParams.id)) {
           _actions.add(CallHungUp(callKitParams.id));
         }
+      case CallEventActionCallIncoming(:final callKitParams)
+          when Platform.isIOS:
+        _actions.add(
+          CallRinging(
+            callKitParams.id,
+            call: IncomingCall.fromPush({...?callKitParams.extra}),
+          ),
+        );
       case CallEventActionCallStart(:final callKitParams):
         _restarting.remove(callKitParams.id);
       case CallEventActionCallTimeout(:final id):
@@ -273,6 +294,11 @@ class CallKitAlerts implements CallAlerts {
   /// (~45 s), whose `call_missed` push then ends it.
   static const ringFor = Duration(seconds: 50);
 
+  /// While a call rings, how often the server is asked whether it still
+  /// does: the push saying it's over may come late or not at all (a dozing
+  /// Android, iOS holding back background pushes).
+  static const checkEvery = Duration(seconds: 4);
+
   /// The system UI's entry for [call].
   static CallKitParams params(IncomingCall call) => _params(
     call.callId,
@@ -350,16 +376,16 @@ final callAlertsProvider = Provider<CallAlerts>((ref) {
   return alerts;
 });
 
-/// Android, app in the background or closed: FCM runs this in its own
-/// isolate (see `onBackgroundPush` in main.dart). Rings for an incoming
-/// call and stops ringing when the call is over or answered elsewhere.
-/// iOS rings from the VoIP push in AppDelegate instead.
+/// App in the background or closed (see `onBackgroundPush` in main.dart):
+/// stops ringing when the call is over or answered elsewhere. Android,
+/// where FCM runs this in its own isolate, also rings for an incoming
+/// call; iOS rings from the VoIP push in AppDelegate instead.
 Future<void> handleBackgroundCallPush(PushEvent event) async {
-  if (!Platform.isAndroid) return;
   final callId = event.data['callId'];
   if (callId == null || callId.isEmpty) return;
   switch (event.data['msg_type']) {
     case '20':
+      if (!Platform.isAndroid) return;
       final call = IncomingCall.fromPush(event.data);
       if (call == null) return;
       for (final shown in await FlutterCallkitIncoming.activeCalls()) {
@@ -368,14 +394,54 @@ Future<void> handleBackgroundCallPush(PushEvent event) async {
       await FlutterCallkitIncoming.showCallkitIncoming(
         CallKitAlerts.params(call),
       );
-    case '22' || '23' || '27':
-      await FlutterCallkitIncoming.endCall(callId);
-    case '25':
-      final calls = await FlutterCallkitIncoming.activeCalls();
-      final shown = calls.where((call) => call.id == callId).firstOrNull;
-      await FlutterCallkitIncoming.endCall(callId);
-      if (shown != null && !shown.isAccepted) {
-        await FlutterCallkitIncoming.showMissCallNotification(shown);
+      // Not awaited: FCM holds back the next push until this returns.
+      unawaited(_ringWhileLive(callId));
+    case '22' || '27':
+      await _ringOut(callId, missed: false);
+    case '23' || '25':
+      await _ringOut(callId, missed: true);
+  }
+}
+
+/// Stops ringing for [callId]. A [missed] call that wasn't answered here
+/// leaves a missed call notification (Android).
+Future<void> _ringOut(String callId, {required bool missed}) async {
+  final calls = await FlutterCallkitIncoming.activeCalls();
+  final shown = calls.where((call) => call.id == callId).firstOrNull;
+  await FlutterCallkitIncoming.endCall(callId);
+  if (missed && Platform.isAndroid && shown != null && !shown.isAccepted) {
+    await FlutterCallkitIncoming.showMissCallNotification(shown);
+  }
+}
+
+/// Android, app closed: asks the server every [CallKitAlerts.checkEvery]
+/// whether [callId] still rings, until it's answered or rings out. The
+/// server takes this from a locked app.
+Future<void> _ringWhileLive(String callId) async {
+  try {
+    final session = await SessionStorage().readSession();
+    if (session == null) return;
+    final calls = CallsRepository(ApiClient()..token = session.token);
+    final checks =
+        CallKitAlerts.ringFor.inSeconds ~/ CallKitAlerts.checkEvery.inSeconds;
+    for (var i = 0; i < checks; i++) {
+      await Future<void>.delayed(CallKitAlerts.checkEvery);
+      final shown = (await FlutterCallkitIncoming.activeCalls())
+          .where((call) => call.id == callId)
+          .firstOrNull;
+      if (shown == null || shown.isAccepted) return;
+      try {
+        final (call, _) = await calls.details(callId);
+        if (!call.canAnswer) {
+          return await _ringOut(callId, missed: call.wasMissed);
+        }
+      } on ApiException catch (e) {
+        // Gone, e.g. long over.
+        if (e.statusCode == 404) return await _ringOut(callId, missed: true);
+        debugPrint('Call $callId not checked: $e');
       }
+    }
+  } on Object catch (e) {
+    debugPrint('Ringing call not checked: $e');
   }
 }

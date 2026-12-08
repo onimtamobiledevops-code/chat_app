@@ -201,4 +201,14 @@ class FakeCallsRepository extends CallsRepository {
 
   @override
   Future<CallInfo?> activeCall(String chatId) async => running;
+
+  /// What `GET /calls/{callId}` says: a 1:1 call ringing, unless set.
+  final callInfo = <String, CallInfo>{};
+
+  @override
+  Future<(CallInfo, List<CallParticipantInfo>)> details(String callId) async =>
+      (
+        callInfo[callId] ?? CallInfo(callId: callId, status: 'ringing'),
+        const <CallParticipantInfo>[],
+      );
 }

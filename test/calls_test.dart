@@ -476,6 +476,102 @@ void main() {
     expect(phone.alerts.log.last, 'missed c2');
   });
 
+  group('the caller hangs up before it is answered', () {
+    final fromKasun = IncomingCall.fromPush({
+      'callId': 'c4',
+      'chatId': 'chat-2',
+      'callType': 'audio',
+      'isGroupCall': false,
+      'callerId': '+94771234568',
+      'callerName': 'Kasun Silva',
+    });
+
+    testWidgets('rung by the phone in the background, it stops with the '
+        'push', (tester) async {
+      final phone = _Phone(unlocked: false);
+      await phone.ready();
+      // iOS's VoIP push, or Android's FCM isolate, rang it.
+      phone.alerts.act(CallRinging('c4', call: fromKasun));
+      await tester.pump();
+      expect(phone.call!.phase, CallPhase.incoming);
+      expect(phone.calls.log, ['ringing c4']);
+      expect(phone.alerts.log, isEmpty); // It rings already.
+
+      phone.push('23', {'action': 'call_ended', 'callId': 'c4'});
+      expect(phone.call, isNull);
+      expect(phone.alerts.log, ['missed c4']);
+    });
+
+    testWidgets("a call the app never heard of still stops ringing", (
+      tester,
+    ) async {
+      final phone = _Phone();
+      await phone.ready();
+      phone.push('23', {'action': 'call_ended', 'callId': 'c5'});
+      phone.push('27', {'action': 'call_answered_elsewhere', 'callId': 'c6'});
+      phone.push('24', {'action': 'call_participant_left', 'callId': 'c7'});
+      await tester.pump();
+      expect(phone.alerts.log, ['missed c5', 'end c6']);
+    });
+
+    testWidgets('without the push, the server says so within seconds', (
+      tester,
+    ) async {
+      final phone = _Phone(unlocked: false);
+      await phone.ready();
+      phone.alerts.act(CallRinging('c4', call: fromKasun));
+      await tester.pump(CallKitAlerts.checkEvery);
+      expect(phone.call!.phase, CallPhase.incoming);
+
+      phone.calls.callInfo['c4'] = const CallInfo(
+        callId: 'c4',
+        status: 'ended',
+      );
+      await tester.pump(CallKitAlerts.checkEvery);
+      expect(phone.call, isNull);
+      expect(phone.alerts.log, ['missed c4']);
+    });
+
+    testWidgets('answered on another phone and no push: no missed call', (
+      tester,
+    ) async {
+      final phone = _Phone(unlocked: false);
+      await phone.ready();
+      phone.alerts.act(CallRinging('c4', call: fromKasun));
+      phone.calls.callInfo['c4'] = CallInfo(
+        callId: 'c4',
+        status: 'ongoing',
+        answeredAt: DateTime(2026, 12, 8, 9),
+      );
+      await tester.pump(CallKitAlerts.checkEvery);
+      expect(phone.call, isNull);
+      expect(phone.alerts.log, ['end c4']);
+    });
+
+    testWidgets('a group call others answered rings on', (tester) async {
+      final phone = _Phone();
+      await phone.ready();
+      phone.push('20', {
+        'action': 'call_incoming',
+        'callId': 'g1',
+        'chatId': 'group-1',
+        'callType': 'audio',
+        'isGroupCall': 'true',
+        'callerId': '+94771234568',
+        'callerName': 'Kasun Silva',
+      });
+      phone.calls.callInfo['g1'] = const CallInfo(
+        callId: 'g1',
+        isGroup: true,
+        status: 'ongoing',
+      );
+      await tester.pump(CallKitAlerts.checkEvery * 2);
+      expect(phone.call!.phase, CallPhase.incoming);
+      phone.push('23', {'action': 'call_ended', 'callId': 'g1'});
+      expect(phone.call, isNull);
+    });
+  });
+
   testWidgets('answered from the lock screen, it joins after the PIN', (
     tester,
   ) async {
@@ -591,6 +687,8 @@ void main() {
     expect(phone.calls.log, ['ringing c5']);
     // Already ringing in the system UI: not rung again.
     expect(phone.alerts.log, isEmpty);
+    phone.push('25', {'action': 'call_missed', 'callId': 'c5'});
+    expect(phone.call, isNull);
   });
 
   group('CallsRepository', () {
