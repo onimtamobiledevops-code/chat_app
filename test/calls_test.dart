@@ -214,9 +214,7 @@ void main() {
     await tester.pump(CallController.showEndedFor);
   });
 
-  testWidgets('sharing the screen during a call, and stopping', (
-    tester,
-  ) async {
+  testWidgets('sharing the screen during a call, and stopping', (tester) async {
     final phone = _Phone();
     final calls = await phone.ready();
     await calls.start(
@@ -250,9 +248,19 @@ void main() {
 
     // Stopped from the notification.
     await calls.setScreenShare(true);
-    room.emit(const ScreenShareStopped());
+    room.emit(const ScreenShareChanged(false));
     await tester.pump();
     expect(phone.call!.sharingScreen, isFalse);
+
+    // iOS: shared once the user starts the broadcast in iOS's sheet.
+    room.shareAllowed = false;
+    await calls.setScreenShare(true);
+    expect(phone.call!.sharingScreen, isFalse);
+    room.emit(const ScreenShareChanged(true));
+    await tester.pump();
+    expect(phone.call!.sharingScreen, isTrue);
+    await calls.setScreenShare(false);
+    room.shareAllowed = true;
 
     // It can fail, e.g. the service doesn't start.
     room.shareError = StateError('no service');

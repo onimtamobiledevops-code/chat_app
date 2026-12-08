@@ -71,5 +71,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>RTCAppGroupIdentifier</key>
+	<string>group.com.ballys.chatApp</string>
+	<key>RTCScreenSharingExtension</key>
+	<string>com.ballys.chatApp.ScreenShare</string>
 </dict>
 </plist>

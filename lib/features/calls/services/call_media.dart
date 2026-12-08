@@ -36,10 +36,13 @@ class MediaClosed extends CallMediaEvent {
   const MediaClosed();
 }
 
-/// This phone stopped sharing its screen from outside the call screen,
-/// e.g. the notification's "Stop sharing".
-class ScreenShareStopped extends CallMediaEvent {
-  const ScreenShareStopped();
+/// This phone started or stopped sharing its screen away from the call
+/// screen: iOS's broadcast started, or was stopped from the status bar or
+/// Android's notification.
+class ScreenShareChanged extends CallMediaEvent {
+  final bool sharing;
+
+  const ScreenShareChanged(this.sharing);
 }
 
 /// A call's audio and video, sent and received through LiveKit.
@@ -78,8 +81,14 @@ abstract class CallMedia {
 
 class LiveKitCallMedia implements CallMedia {
   /// Android: the foreground service screen capture runs in
-  /// (android/…/ScreenShareService.kt).
+  /// (android/…/ScreenShareService.kt). iOS: asks the Broadcast Upload
+  /// Extension (ios/ScreenShare) to stop.
   static const _screenService = MethodChannel('chatwbee/screen_share');
+
+  static bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get _isIOS =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   final _events = StreamController<CallMediaEvent>.broadcast();
   Room? _room;
@@ -110,6 +119,10 @@ class LiveKitCallMedia implements CallMedia {
         defaultCameraCaptureOptions: CameraCaptureOptions(
           cameraPosition: CameraPosition.front,
         ),
+        // iOS: the whole screen, through the Broadcast Upload Extension.
+        defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
+          useiOSBroadcastExtension: true,
+        ),
       ),
     );
     _room = room;
@@ -120,6 +133,16 @@ class LiveKitCallMedia implements CallMedia {
       ..on<ParticipantDisconnectedEvent>(
         (event) => _add(RemoteLeft(event.participant.identity)),
       )
+      ..on<LocalTrackPublishedEvent>((event) {
+        if (event.publication.source == TrackSource.screenShareVideo) {
+          _add(const ScreenShareChanged(true));
+        }
+      })
+      ..on<LocalTrackUnpublishedEvent>((event) {
+        if (event.publication.source == TrackSource.screenShareVideo) {
+          _add(const ScreenShareChanged(false));
+        }
+      })
       ..on<RoomReconnectingEvent>((_) => _add(const MediaReconnecting(true)))
       ..on<RoomReconnectedEvent>((_) => _add(const MediaReconnecting(false)))
       ..on<RoomDisconnectedEvent>((event) {
@@ -174,11 +197,8 @@ class LiveKitCallMedia implements CallMedia {
   Future<void> setSpeaker(bool on, {bool force = false}) =>
       AudioManager.instance.setSpeakerOutputPreferred(on, force: force);
 
-  /// Android only for now: iOS shares the whole screen through a
-  /// Broadcast Upload Extension, which the app doesn't have yet.
   @override
-  bool get canShareScreen =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get canShareScreen => _isAndroid || _isIOS;
 
   @override
   Future<bool> setScreenShare(bool on) async {
@@ -192,6 +212,13 @@ class LiveKitCallMedia implements CallMedia {
         await _stopScreenService();
       }
       return false;
+    }
+    if (_isIOS) {
+      // iOS's broadcast sheet. The screen is shared once the user starts
+      // the broadcast there, which ScreenShareChanged tells.
+      _sharing = true;
+      await me.setScreenShareEnabled(true);
+      return me.isScreenShareEnabled();
     }
     // Android's own "start recording or casting?" first; then the capture
     // needs the foreground service, started after the user agreed.
@@ -221,11 +248,12 @@ class LiveKitCallMedia implements CallMedia {
     } on Object catch (e) {
       debugPrint('Stopping screen sharing failed: $e');
     }
-    _add(const ScreenShareStopped());
+    _add(const ScreenShareChanged(false));
   }
 
+  /// Android: stops the service. iOS: ends the broadcast.
   Future<void> _stopScreenService() async {
-    _screenService.setMethodCallHandler(null);
+    if (_isAndroid) _screenService.setMethodCallHandler(null);
     try {
       await _screenService.invokeMethod<void>('stop');
     } on Object catch (e) {

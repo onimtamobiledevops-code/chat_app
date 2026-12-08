@@ -479,8 +479,8 @@ class CallController extends Notifier<CallState?> {
         _update(session, (call) => call.copyWith(reconnecting: reconnecting));
       case MediaClosed():
         hangUp();
-      case ScreenShareStopped():
-        _update(session, (call) => call.copyWith(sharingScreen: false));
+      case ScreenShareChanged(:final sharing):
+        _update(session, (call) => call.copyWith(sharingScreen: sharing));
     }
   }
 
@@ -755,7 +755,8 @@ class CallController extends Notifier<CallState?> {
   );
 
   /// Shows everyone this phone's screen, as WhatsApp does, or stops. The
-  /// phone asks the user first; saying no changes nothing.
+  /// phone asks the user first; saying no changes nothing. On iOS the
+  /// screen is shared once the broadcast starts (ScreenShareChanged).
   Future<void> setScreenShare(bool on) async {
     final session = _session;
     final call = state, media = _media;

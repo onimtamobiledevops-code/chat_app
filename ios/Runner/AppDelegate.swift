@@ -10,6 +10,9 @@ import flutter_callkit_incoming
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
+    if let registrar = registrar(forPlugin: "ChatWBeeScreenShare") {
+      Self.listenForScreenShare(on: registrar.messenger())
+    }
 
     // Incoming calls ring through CallKit from PushKit (VoIP) pushes, even
     // when the app is closed (MOBILE_INTEGRATION §11–12).
@@ -18,6 +21,23 @@ import flutter_callkit_incoming
     voipRegistry.desiredPushTypes = [.voIP]
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// Screen sharing on calls: the Broadcast Upload Extension (ios/ScreenShare)
+  /// shares the screen, and "stop" asks it to end when the call stops sharing.
+  private static func listenForScreenShare(on messenger: FlutterBinaryMessenger) {
+    FlutterMethodChannel(name: "chatwbee/screen_share", binaryMessenger: messenger)
+      .setMethodCallHandler { call, result in
+        guard call.method == "stop" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        // The extension's SampleHandler listens for this (LiveKit's name).
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(),
+          CFNotificationName("iOS_BroadcastRequestStop" as CFString), nil, nil, true)
+        result(nil)
+      }
   }
 
   // The app sends this token with PUT /devices/me/voip-token.
