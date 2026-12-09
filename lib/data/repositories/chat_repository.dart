@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/utils/ids.dart';
+import '../../core/utils/text_format.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../models/models.dart';
 import 'attachment_repository.dart';
@@ -323,7 +324,7 @@ class ChatWBeeChatRepository implements ChatRepository {
   /// "📷 Look!".
   static String previewOf(Map<String, dynamic>? payload, String? type) {
     final text = payload?['text'] is String
-        ? (payload!['text'] as String).trim()
+        ? plainText(payload!['text'] as String).trim()
         : '';
     final label = _typeLabel(type);
     if (text.isEmpty) return label;

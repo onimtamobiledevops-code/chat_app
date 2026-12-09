@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/utils/text_format.dart';
 import '../../../data/models/models.dart';
 
 /// Where [query] is in [text], ignoring case.
@@ -13,7 +14,7 @@ Iterable<Match> searchMatches(String text, String query) {
 /// Messages that can't be shown (deleted, locked, system) never match.
 bool messageMatches(Message message, String query) {
   if (message.kind != MessageKind.text || query.trim().isEmpty) return false;
-  if (searchMatches(message.text, query).isNotEmpty) return true;
+  if (searchMatches(plainText(message.text), query).isNotEmpty) return true;
   final file = message.attachment;
   return file != null &&
       (file.kind == AttachmentKind.file || file.kind == AttachmentKind.audio) &&

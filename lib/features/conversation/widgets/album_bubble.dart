@@ -7,6 +7,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import 'attachment_view.dart';
+import 'formatted_text.dart';
 import 'forward_button.dart';
 import 'message_actions.dart';
 
@@ -273,7 +274,7 @@ class AlbumBubble extends StatelessWidget {
                       Expanded(
                         child: captions.isEmpty
                             ? const SizedBox.shrink()
-                            : Text(
+                            : formattedText(
                                 captions.join('\n'),
                                 style: TextStyle(
                                   color: textColor,

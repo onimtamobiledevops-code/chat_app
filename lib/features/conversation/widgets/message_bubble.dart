@@ -5,6 +5,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import 'attachment_view.dart';
+import 'formatted_text.dart';
 import 'forward_button.dart';
 import 'message_actions.dart';
 import 'message_search.dart';
@@ -157,7 +158,10 @@ class MessageBubble extends StatelessWidget {
     final hasFile = message.attachment != null && !muted;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
     final query = muted ? '' : searchQuery ?? '';
-    final found = searchMatches(message.text, query).isNotEmpty;
+    final (:shown, :styles) = muted
+        ? (shown: message.text, styles: const <StyledRange>[])
+        : formatForBubble(message.text);
+    final found = searchMatches(shown, query).isNotEmpty;
 
     final isVoice =
         hasFile &&
@@ -281,29 +285,32 @@ class MessageBubble extends StatelessWidget {
                     children: [
                       if (message.text.isNotEmpty &&
                           !muted &&
-                          (hasMentions || found))
+                          (hasMentions || found || styles.isNotEmpty))
                         Text.rich(
                           TextSpan(
                             children: highlightSpans(
-                              mentionSpans(
-                                message.text,
-                                message.mentions,
-                                myId: myId,
-                                mention: TextStyle(
-                                  color: isMe
-                                      ? const Color(0xFFB3E5FC)
-                                      : AppColors.accent,
-                                  fontWeight: FontWeight.w600,
+                              styleSpans(
+                                mentionSpans(
+                                  shown,
+                                  message.mentions,
+                                  myId: myId,
+                                  mention: TextStyle(
+                                    color: isMe
+                                        ? const Color(0xFFB3E5FC)
+                                        : AppColors.accent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  me: TextStyle(
+                                    color: isMe ? Colors.white : primary,
+                                    fontWeight: FontWeight.w700,
+                                    backgroundColor:
+                                        (isMe ? Colors.white : primary)
+                                            .withValues(alpha: 0.16),
+                                  ),
                                 ),
-                                me: TextStyle(
-                                  color: isMe ? Colors.white : primary,
-                                  fontWeight: FontWeight.w700,
-                                  backgroundColor:
-                                      (isMe ? Colors.white : primary)
-                                          .withValues(alpha: 0.16),
-                                ),
+                                styles,
                               ),
-                              message.text,
+                              shown,
                               query,
                               _found,
                             ),

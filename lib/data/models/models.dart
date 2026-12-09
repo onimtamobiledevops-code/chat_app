@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../core/utils/text_format.dart';
+
 class User {
   /// For ChatWBee users this is the phone number in E.164 format,
   /// e.g. `+94771234567`.
@@ -637,7 +639,7 @@ class Message {
   final List<Mention> mentions;
 
   /// Shared by photos and videos picked and sent together, one message
-  /// each; the chat shows four or more in a row as one album, as on
+  /// each; the chat shows two or more in a row as one album, as on
   /// WhatsApp.
   final String? albumId;
 
@@ -676,10 +678,12 @@ class Message {
   /// For the chat list and reply quotes, e.g. "📷 Photo" or "📷 Look!".
   String get preview {
     final attachment = this.attachment;
-    if (attachment == null || kind != MessageKind.text) return text;
+    if (attachment == null || kind != MessageKind.text) {
+      return kind == MessageKind.text ? plainText(text) : text;
+    }
     return text.isEmpty
         ? '${attachment.kind.emoji} ${attachment.kind.label}'
-        : '${attachment.kind.emoji} $text';
+        : '${attachment.kind.emoji} ${plainText(text)}';
   }
 
   Message copyWith({

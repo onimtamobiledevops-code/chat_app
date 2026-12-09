@@ -11,6 +11,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import 'formatted_text.dart';
 
 /// A recorded voice message, ready to send: how loud it was every tenth
 /// of a second (0–1) draws its waveform.
@@ -69,7 +70,7 @@ class _MessageInputState extends ConsumerState<MessageInput>
   static const _cancelAt = 120.0;
   static const _lockAt = 90.0;
 
-  final _controller = TextEditingController();
+  final _controller = FormattingTextController();
   FocusNode? _ownFocus;
   FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
   bool _hasText = false;

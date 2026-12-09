@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
+import '../widgets/formatted_text.dart';
 import '../widgets/save_to_gallery.dart';
 
 /// The photos of a chat, full screen, as on WhatsApp: swipe between them,
@@ -132,7 +133,7 @@ class _PhotoGalleryScreenState extends State<PhotoGalleryScreen> {
                 top: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                  child: Text(
+                  child: formattedText(
                     caption,
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.white, fontSize: 15),
