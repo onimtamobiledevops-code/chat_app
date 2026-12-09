@@ -5,6 +5,7 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/utils/format.dart';
 import 'package:chat_app/data/models/status_models.dart';
 import 'package:chat_app/data/repositories/status_repository.dart';
+import 'package:chat_app/features/status/view/text_status_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -66,6 +67,29 @@ void main() {
     expect(posted!.text, 'Merry Christmas!');
     expect(hexColor(0xFF05000A), '#05000A');
     expect(parseHexColor('#ZZZZZZ'), isNull);
+  });
+
+  test('sends the chosen font, and leaves it out for a server that '
+      'refuses it', () async {
+    final server = FakeStatusServer();
+    final posted = await repository(
+      server.client,
+    ).postText('Fancy', fontStyle: 'serif');
+    expect(jsonDecode(server.posted.single)['fontStyle'], 'serif');
+    expect(posted!.fontStyle, 'serif');
+
+    server.rejectFontStyle = true;
+    final plain = await repository(
+      server.client,
+    ).postText('Fancy again', fontStyle: 'serif');
+    expect(server.posted, hasLength(3)); // refused, then sent without it
+    expect(jsonDecode(server.posted.last), {'text': 'Fancy again'});
+    expect(plain!.fontStyle, isNull);
+
+    // One this app doesn't know shows in the normal font.
+    expect(StatusFont.parse('comic'), StatusFont.normal);
+    expect(StatusFont.parse(null), StatusFont.normal);
+    expect(StatusFont.parse('typewriter'), StatusFont.typewriter);
   });
 
   test('posts a photo as it is, with its caption', () async {

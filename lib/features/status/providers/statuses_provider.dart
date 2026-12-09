@@ -50,8 +50,14 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
     }
   }
 
-  Future<void> postText(String text, {int? background}) =>
-      _post(() => _repository.postText(text, background: background));
+  Future<void> postText(String text, {int? background, String? fontStyle}) =>
+      _post(
+        () => _repository.postText(
+          text,
+          background: background,
+          fontStyle: fontStyle,
+        ),
+      );
 
   Future<void> postPhoto(Uint8List bytes, {String? caption}) =>
       _post(() => _repository.postPhoto(bytes, caption: caption));

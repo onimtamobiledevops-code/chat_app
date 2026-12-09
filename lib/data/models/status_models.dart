@@ -14,6 +14,10 @@ class StatusUpdate {
   /// A text status's background, as 0xAARRGGBB.
   final int? background;
 
+  /// A text status's font, e.g. `serif`, if the poster chose one and the
+  /// server keeps it.
+  final String? fontStyle;
+
   final DateTime createdAt;
   final DateTime expiresAt;
 
@@ -29,6 +33,7 @@ class StatusUpdate {
     this.isPhoto = false,
     this.text,
     this.background,
+    this.fontStyle,
     required this.createdAt,
     required this.expiresAt,
     this.viewCount = 0,
@@ -43,6 +48,7 @@ class StatusUpdate {
       isPhoto: json['type'] == 'image',
       text: text == null || text.trim().isEmpty ? null : text,
       background: parseHexColor(json['backgroundColor']),
+      fontStyle: json['fontStyle'] as String?,
       createdAt: DateTime.parse(json['createdAt'] as String).toLocal(),
       expiresAt: DateTime.parse(json['expiresAt'] as String).toLocal(),
       viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
@@ -58,6 +64,7 @@ class StatusUpdate {
     isPhoto: isPhoto,
     text: text,
     background: background,
+    fontStyle: fontStyle,
     createdAt: createdAt,
     expiresAt: expiresAt,
     viewCount: viewCount ?? this.viewCount,

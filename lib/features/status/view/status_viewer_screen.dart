@@ -332,11 +332,12 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
                   text,
                   onOpen: _openLink,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: statusTextSize(text),
-                    fontWeight: FontWeight.w500,
-                    height: 1.3,
+                  style: StatusFont.parse(update.fontStyle).style(
+                    TextStyle(
+                      color: Colors.white,
+                      fontSize: statusTextSize(text),
+                      height: 1.3,
+                    ),
                   ),
                 ),
                 // As on WhatsApp: a preview of the first link.

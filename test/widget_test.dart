@@ -3286,13 +3286,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(statusNotice), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'Hello *world*');
-      await tester.tap(find.byTooltip('Background colour'));
+      await tester.tap(find.byKey(const ValueKey('status-colour-2')));
       await tester.pump();
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold).last).backgroundColor,
+        const Color(0xFF5B6EE1),
+      );
+      TextStyle typed() =>
+          tester.widget<TextField>(find.byType(TextField)).style!;
+      expect(typed().fontFamily, isNot('cursive')); // normal till chosen
+      await tester.tap(find.byKey(const ValueKey('status-font-script')));
+      await tester.pump();
+      expect(typed().fontFamily, 'cursive');
+      expect(typed().fontFamilyFallback, contains('Snell Roundhand'));
       await tester.tap(find.byTooltip('Send'));
       await tester.pumpAndSettle();
       expect(jsonDecode(server.posted.single), {
         'text': 'Hello *world*',
         'backgroundColor': '#5B6EE1',
+        'fontStyle': 'script',
       });
       expect(find.text('Just now'), findsOneWidget);
 
@@ -3306,6 +3318,10 @@ void main() {
       await tester.tap(find.text('My status'));
       await wait(tester, opened);
       expect(find.text('Hello world'), findsOneWidget); // without the stars
+      expect(
+        tester.widget<Text>(find.text('Hello world')).style!.fontFamily,
+        'cursive',
+      );
       expect(server.requests.where((r) => r.endsWith('/view')), isEmpty);
 
       // Paused while the list is open.

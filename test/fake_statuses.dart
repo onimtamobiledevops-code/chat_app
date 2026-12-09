@@ -28,6 +28,9 @@ class FakeStatusServer {
   /// Statuses that answer `404`: expired, deleted, or out of sight.
   final gone = <String>{};
 
+  /// Like a server that doesn't know `fontStyle`, which isn't in the API.
+  var rejectFontStyle = false;
+
   /// What `GET /statuses/{id}/image` sends, and the headers it was asked
   /// with.
   Uint8List photo = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
@@ -98,7 +101,14 @@ class FakeStatusServer {
               ? latin1.decode(request.bodyBytes)
               : request.body,
         );
+        final json = type.startsWith('multipart')
+            ? const <String, Object?>{}
+            : jsonDecode(request.body) as Map<String, dynamic>;
+        if (rejectFontStyle && json.containsKey('fontStyle')) {
+          return _json({'success': false, 'error': 'Unknown field'}, 400);
+        }
         final status = {
+          'fontStyle': ?json['fontStyle'],
           ...text(
             'new-${_next++}',
             type.startsWith('multipart')

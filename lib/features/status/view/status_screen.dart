@@ -438,7 +438,12 @@ Future<void> newTextStatus(BuildContext context, WidgetRef ref) async {
   if (status == null || !context.mounted) return;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    await notifier.postText(status.text, background: status.background);
+    await notifier.postText(
+      status.text,
+      background: status.background,
+      // Left out for the normal one.
+      fontStyle: status.font == StatusFont.normal ? null : status.font.id,
+    );
   } on ApiException catch (e) {
     messenger.showSnackBar(SnackBar(content: Text(e.message)));
   }

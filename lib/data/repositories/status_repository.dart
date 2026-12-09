@@ -32,15 +32,31 @@ class StatusRepository {
       StatusFeed.fromJson(await _api.get('/statuses'));
 
   /// The new status, if the server sends it back.
-  Future<StatusUpdate?> postText(String text, {int? background}) => _post(
-    () => _api.post(
-      '/statuses',
-      body: {
-        'text': text,
-        if (background != null) 'backgroundColor': hexColor(background),
-      },
-    ),
-  );
+  Future<StatusUpdate?> postText(
+    String text, {
+    int? background,
+    String? fontStyle,
+  }) async {
+    Future<StatusUpdate?> post({required bool withFont}) => _post(
+      () => _api.post(
+        '/statuses',
+        body: {
+          'text': text,
+          if (background != null) 'backgroundColor': hexColor(background),
+          if (withFont && fontStyle != null) 'fontStyle': fontStyle,
+        },
+      ),
+    );
+    try {
+      return await post(withFont: true);
+    } on ApiException catch (e) {
+      // `fontStyle` isn't in the API (MOBILE_INTEGRATION §6): a server that
+      // doesn't take it may refuse it. Without it, the others see the
+      // normal font.
+      if (fontStyle == null || e.statusCode != 400) rethrow;
+      return post(withFont: false);
+    }
+  }
 
   /// A JPEG, PNG, GIF or WebP photo of up to 10 MB.
   Future<StatusUpdate?> postPhoto(Uint8List bytes, {String? caption}) async {
