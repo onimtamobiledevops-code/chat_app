@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/utils/photo.dart';
 import '../models/models.dart';
 
 /// Some of the numbers for a new group aren't on ChatWBee.
@@ -40,7 +41,7 @@ class GroupsRepository {
       final body = await _api.postMultipart(
         '/groups/create',
         fields: {'name': name.trim(), 'members': jsonEncode(members)},
-        files: [if (avatar != null) _avatar(avatar, avatarName)],
+        files: [if (avatar != null) _avatar(avatar)],
       );
       return (body['groupId'] ?? body['id']) as String;
     } on ApiException catch (e) {
@@ -77,7 +78,7 @@ class GroupsRepository {
   }) async {
     final body = await _api.postMultipart(
       '/groups/${pathSegment(groupId)}/avatar',
-      files: [_avatar(bytes, fileName)],
+      files: [_avatar(bytes)],
     );
     return body['avatarUrl'] as String?;
   }
@@ -115,18 +116,14 @@ class GroupsRepository {
   Future<void> delete(String groupId) =>
       _api.delete('/groups/${pathSegment(groupId)}');
 
-  static http.MultipartFile _avatar(Uint8List bytes, String? fileName) {
-    final name = fileName ?? 'group.jpg';
-    final type = switch (name.split('.').last.toLowerCase()) {
-      'png' => 'png',
-      'gif' => 'gif',
-      'webp' => 'webp',
-      _ => 'jpeg',
-    };
+  /// The type sent comes from the photo itself, not its file name: a
+  /// picker may hand over another format under a `.jpg` name.
+  static http.MultipartFile _avatar(Uint8List bytes) {
+    final type = checkPhoto(bytes);
     return http.MultipartFile.fromBytes(
       'avatar',
       bytes,
-      filename: name,
+      filename: photoFileName('group', type),
       contentType: MediaType('image', type),
     );
   }

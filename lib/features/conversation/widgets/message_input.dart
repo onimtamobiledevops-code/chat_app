@@ -206,6 +206,10 @@ class _MessageInputState extends ConsumerState<MessageInput>
   void _send() {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
+    if (!Message.fits(text)) {
+      // Kept, to shorten or split.
+      return _tell('This message is too long. Send it in parts.');
+    }
     widget.onSend(text, Mention.stillIn(text, _picked));
     _picked.clear();
     _controller.clear();

@@ -5,7 +5,6 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
-import '../../../shared/widgets/community_badge.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
@@ -298,7 +297,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _header(BuildContext context) {
-    final community = ref.watch(authProvider).value?.community;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
       child: Row(
@@ -314,7 +312,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   'Messages',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
-                if (community != null) CommunityBadge(community),
               ],
             ),
           ),

@@ -1230,6 +1230,56 @@ void main() {
     });
   });
 
+  testWidgets('a message too long to send says so and stays in the box', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final sent = <String>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                const Spacer(),
+                MessageInput(
+                  onSend: (text, _) => sent.add(text),
+                  onVoice: (_) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    // 3 bytes a letter: one over the limit.
+    final tooLong = 'අ' * (Message.maxTextBytes ~/ 3 + 1);
+    await tester.enterText(find.byType(TextField), tooLong);
+    // The mic turns into send.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent, isEmpty);
+    expect(
+      find.text('This message is too long. Send it in parts.'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      tooLong,
+    );
+
+    await tester.enterText(find.byType(TextField), 'Hi');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent, ['Hi']);
+  });
+
   testWidgets('the attach menu offers document, camera, gallery and audio', (
     tester,
   ) async {
@@ -1327,7 +1377,8 @@ void main() {
     expect(find.text('Messages'), findsOneWidget);
   });
 
-  testWidgets("the account's community shows as its branding", (tester) async {
+  testWidgets("the account's community shows on the PIN screen, not the "
+      'chat list', (tester) async {
     final auth = await _pumpApp(tester)
       ..community = const Community(
         id: 1,
@@ -1336,16 +1387,16 @@ void main() {
       );
     await _login(tester);
     expect(find.text('Messages'), findsOneWidget);
-    expect(find.text('Colombo Club'), findsOneWidget);
-    expect(find.byIcon(Icons.groups_rounded), findsOneWidget); // no logo yet
+    expect(find.text('Colombo Club'), findsNothing);
 
-    // And on the PIN screen, every time the app opens.
+    // Every time the app opens.
     await _leaveAndComeBack(tester);
     expect(
       find.text('Enter your $pinLength-digit PIN to log in'),
       findsOneWidget,
     );
     expect(find.text('Colombo Club'), findsOneWidget);
+    expect(find.byIcon(Icons.groups_rounded), findsOneWidget); // no logo yet
     expect(auth.isSignedIn, isTrue);
   });
 

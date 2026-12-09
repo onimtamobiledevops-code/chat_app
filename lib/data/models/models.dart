@@ -605,6 +605,14 @@ class Mention {
 }
 
 class Message {
+  /// The longest text a message can have, in UTF-8 bytes. The server takes
+  /// envelopes up to 256 KB (MOBILE_INTEGRATION §14); encryption and base64
+  /// make the text about a third bigger.
+  static const maxTextBytes = 160000;
+
+  /// Whether [text] is short enough to send.
+  static bool fits(String text) => utf8.encode(text).length <= maxTextBytes;
+
   /// The message's UUID (`messageId`).
   final String id;
 

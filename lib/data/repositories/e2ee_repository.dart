@@ -154,6 +154,11 @@ class E2eeRepository {
   Future<MessageCache>? _cache;
   final _chatDevices = <String, _ChatDevices>{};
 
+  /// The most a message's payload can be, in UTF-8 bytes: its envelopes
+  /// and history copy, encrypted and in base64, must stay under the
+  /// server's 256 KB (MOBILE_INTEGRATION §14).
+  static const maxPayloadBytes = 180000;
+
   static const _preKeyBatch = 100;
   static const _refillBelow = 20;
   static const _signedPreKeyMaxAge = Duration(days: 7);
@@ -806,8 +811,14 @@ class E2eeRepository {
     required Map<String, dynamic> payload,
     required Future<Map<String, dynamic>> Function(Map<String, dynamic>) post,
   }) async {
-    final store = await _storeFor(account.user.id);
     final bytes = utf8.encode(jsonEncode(payload));
+    if (bytes.length > maxPayloadBytes) {
+      throw const E2eeException(
+        'This message is too long. Send it in parts.',
+        code: 'message_too_long',
+      );
+    }
+    final store = await _storeFor(account.user.id);
     var devices = _chatDevices[chatId] ?? await _fetchChatDevices(chatId);
 
     for (var attempt = 0; ; attempt++) {

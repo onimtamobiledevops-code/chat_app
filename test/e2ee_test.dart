@@ -564,6 +564,58 @@ void main() {
     });
   });
 
+  test('the longest text fits in what the server takes; a longer one '
+      'is refused before it is sent', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+
+    // Sinhala: 3 bytes a letter in UTF-8.
+    final longest = 'අ' * (Message.maxTextBytes ~/ 3);
+    expect(Message.fits(longest), isTrue);
+    expect(Message.fits('$longestඅ'), isFalse);
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: 'e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b',
+      // The first message to Bob: the larger PreKeyWhisperMessage.
+      payload: {
+        'text': longest,
+        'mentions': [
+          {'userId': bob, 'name': 'Bob'},
+        ],
+      },
+    );
+    // 256 KB, read as small as it could be meant.
+    const serverTakes = 256 * 1000;
+    final sent = server.messages.single;
+    final envelope = (sent['envelopes'] as List).single as Map;
+    expect((envelope['content'] as String).length, lessThan(serverTakes));
+    final history = sent['history'] as Map;
+    expect((history['ciphertext'] as String).length, lessThan(serverTakes));
+    expect((await _read(bobPhone, server, 0, bob))!['text'], longest);
+
+    await expectLater(
+      alicePhone.send(
+        _account(alice),
+        chatId: FakeServer.chatId,
+        messageId: 'f2a3b4c5-d6e7-4f8a-9b0c-1d2e3f4a5b6c',
+        payload: {'text': 'x' * (E2eeRepository.maxPayloadBytes + 1)},
+      ),
+      throwsA(
+        isA<E2eeException>().having((e) => e.code, 'code', 'message_too_long'),
+      ),
+    );
+    expect(server.messages, hasLength(1));
+  });
+
   test('an envelope that no longer opens is read from the history copy, '
       'fetched only then', () async {
     final server = FakeServer();

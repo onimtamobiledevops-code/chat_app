@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/utils/photo.dart';
 import '../models/models.dart';
 
 /// Profiles, presence and contact discovery (MOBILE_INTEGRATION §6).
@@ -26,29 +27,23 @@ class ProfileRepository {
   }
 
   /// Uploads a profile photo (not end-to-end encrypted). Returns its URL.
+  /// The type sent comes from the photo itself; [fileName] is left out,
+  /// as a picker may hand over another format under a `.jpg` name.
   Future<String?> uploadAvatar(Uint8List bytes, {String? fileName}) async {
-    final name = fileName ?? 'avatar.jpg';
+    final type = checkPhoto(bytes);
     final body = await _api.postMultipart(
       '/users/me/avatar',
       files: [
         http.MultipartFile.fromBytes(
           'avatar',
           bytes,
-          filename: name,
-          contentType: MediaType('image', _imageType(name)),
+          filename: photoFileName('avatar', type),
+          contentType: MediaType('image', type),
         ),
       ],
     );
     return body['profileImageUrl'] as String?;
   }
-
-  static String _imageType(String fileName) =>
-      switch (fileName.split('.').last.toLowerCase()) {
-        'png' => 'png',
-        'gif' => 'gif',
-        'webp' => 'webp',
-        _ => 'jpeg',
-      };
 
   /// Online while the app is open and unlocked.
   Future<void> setOnline(bool online) =>
