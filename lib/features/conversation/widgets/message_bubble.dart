@@ -56,6 +56,9 @@ class MessageBubble extends StatelessWidget {
   /// What's being searched for in the chat: marked in the text.
   final String? searchQuery;
 
+  /// A photo was tapped: opens the chat's photos.
+  final VoidCallback? onOpenPhoto;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -73,6 +76,7 @@ class MessageBubble extends StatelessWidget {
     this.author,
     this.highlighted = false,
     this.searchQuery,
+    this.onOpenPhoto,
   });
 
   @override
@@ -257,6 +261,7 @@ class MessageBubble extends StatelessWidget {
                   metaColor: metaColor,
                   author: author,
                   footer: isVoice ? meta : null,
+                  onOpenPhoto: onOpenPhoto,
                 ),
                 if (!isVoice) const SizedBox(height: 4),
               ],

@@ -34,6 +34,10 @@ class AttachmentView extends ConsumerStatefulWidget {
   /// Voice notes: the message's time and ticks, shown inside the player.
   final Widget? footer;
 
+  /// Photos: opens the chat's photos at this one. Without it, a tap shows
+  /// this photo alone.
+  final VoidCallback? onOpenPhoto;
+
   const AttachmentView({
     super.key,
     required this.message,
@@ -41,6 +45,7 @@ class AttachmentView extends ConsumerStatefulWidget {
     required this.metaColor,
     this.author,
     this.footer,
+    this.onOpenPhoto,
   });
 
   @override
@@ -224,11 +229,13 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
               );
             }
             return GestureDetector(
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => ImageViewer(file: file, title: _from),
-                ),
-              ),
+              onTap:
+                  widget.onOpenPhoto ??
+                  () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ImageViewer(file: file, title: _from),
+                    ),
+                  ),
               child: Image.file(
                 file,
                 fit: BoxFit.cover,

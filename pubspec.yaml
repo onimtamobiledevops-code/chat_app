@@ -36,6 +36,9 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_riverpod: ^3.3.2
   image_picker: ^1.2.3
+  # The photo picker for "Gallery" on Android (lib/core/media/photo_picker.dart).
+  image_picker_android: ^0.8.13+17
+  image_picker_platform_interface: ^2.11.1
   camera: ^0.12.0+2
   # Patched local copy; see packages/flutter_face_liveness/pubspec.yaml.
   flutter_face_liveness:

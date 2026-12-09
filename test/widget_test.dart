@@ -24,6 +24,7 @@ import 'package:chat_app/features/calls/services/ringback.dart';
 import 'package:chat_app/features/calls/view/call_screen.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
+import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
 import 'package:chat_app/features/conversation/view/chat_screen.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/core/media/voice_recorder.dart';
@@ -601,6 +602,24 @@ class _PagedChats extends DummyChatRepository {
 }
 
 /// The microphone: records nothing, says how loud on request.
+/// Uploads fail for files named in [failing].
+class _FailingUploads extends DummyChatRepository {
+  _FailingUploads(super.source, {required this.failing});
+
+  final Set<String> failing;
+
+  @override
+  Future<MessageAttachment> upload(
+    String chatId,
+    MessageAttachment attachment,
+  ) async {
+    if (failing.contains(attachment.fileName)) {
+      throw const ApiException('Upload failed');
+    }
+    return super.upload(chatId, attachment);
+  }
+}
+
 class _FakeRecorder implements VoiceRecorder {
   final log = <String>[];
   final _levels = StreamController<double>.broadcast();
@@ -2285,6 +2304,72 @@ void main() {
     await tester.pumpAndSettle();
     expect(box, findsNothing);
     expect(find.byTooltip('More'), findsOneWidget);
+  });
+
+  testWidgets('photos sent together all show at once, then go in order', (
+    tester,
+  ) async {
+    final chats = _FailingUploads(DummyChatSource(), failing: {'2.jpg'});
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final screen = find.byType(ChatScreen);
+    final chatId = tester.widget<ChatScreen>(screen).chatId;
+    final container = ProviderScope.containerOf(tester.element(screen));
+    final ids = ['photo-1', 'photo-2', 'photo-3'];
+    List<Message> sentTogether() => container
+        .read(conversationProvider(chatId))
+        .value!
+        .messages
+        .where((m) => ids.contains(m.id))
+        .toList();
+    // Sent as files, so the chat doesn't try to draw them.
+    MessageAttachment photo(String name) => MessageAttachment(
+      kind: AttachmentKind.file,
+      fileName: name,
+      mime: 'image/jpeg',
+      size: 3,
+      localPath: '/kept/$name',
+    );
+
+    Object? error;
+    unawaited(
+      container
+          .read(conversationProvider(chatId).notifier)
+          .sendAttachments([
+            (messageId: ids[0], attachment: photo('1.jpg'), caption: 'one'),
+            (messageId: ids[1], attachment: photo('2.jpg'), caption: ''),
+            (messageId: ids[2], attachment: photo('3.jpg'), caption: 'three'),
+          ])
+          .then((_) {}, onError: (Object e) => error = e),
+    );
+    await tester.pump();
+    expect([for (final m in sentTogether()) m.id], ids);
+    expect([for (final m in sentTogether()) m.text], ['one', '', 'three']);
+    expect(
+      sentTogether().map((m) => m.status),
+      everyElement(MessageStatus.sending),
+    );
+
+    // One after another: the first is sent while the rest wait.
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(sentTogether().map((m) => m.status), [
+      MessageStatus.sent,
+      MessageStatus.failed,
+      MessageStatus.sending,
+    ]);
+    expect(error, isNull);
+
+    // The one that failed doesn't stop the rest; it's said at the end.
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(sentTogether().map((m) => m.status), [
+      MessageStatus.sent,
+      MessageStatus.failed,
+      MessageStatus.sent,
+    ]);
+    expect(error, isA<ApiException>());
+    await tester.pumpAndSettle();
   });
 
   testWidgets('a message forwards to the chats picked', (tester) async {

@@ -37,6 +37,8 @@ import '../widgets/message_search.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
 import 'forward_screen.dart';
+import 'media_preview_screen.dart';
+import 'photo_gallery_screen.dart';
 
 /// One chat. [peer] is shown in the header for a chat that isn't in the
 /// chat list yet (a new chat opened from Contacts).
@@ -49,19 +51,6 @@ class ChatScreen extends ConsumerStatefulWidget {
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
-
-typedef _Picked = ({
-  Uint8List bytes,
-  String name,
-  AttachmentKind kind,
-  int? width,
-  int? height,
-
-  /// Videos: where the picker put it, its thumbnail and length.
-  String? path,
-  Uint8List? thumbnail,
-  int? seconds,
-});
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// The typing indicator expires on other devices after ~5 s, so say
@@ -152,6 +141,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
     await _run(
       () => _conversation.send(text, replyTo: _takeReply(), mentions: mentions),
+    );
+  }
+
+  /// The chat's photos, full screen, at [photo]: as on WhatsApp.
+  void _openPhotos(
+    List<Message> messages,
+    Message photo,
+    String Function(Message) senderOf,
+  ) {
+    final photos = PhotoGalleryScreen.photosIn(messages);
+    final at = photos.indexWhere((m) => m.id == photo.id);
+    if (at < 0) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            PhotoGalleryScreen(photos: photos, initial: at, senderOf: senderOf),
+      ),
     );
   }
 
@@ -478,16 +484,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Future<void> _attach() async {
     final from = await showAttachSheet(context);
     if (from == null || !mounted) return;
+    switch (from) {
+      case AttachFrom.camera || AttachFrom.gallery:
+        return _attachMedia(from);
+      case AttachFrom.document || AttachFrom.audio:
+        return _attachFile(audio: from == AttachFrom.audio);
+    }
+  }
+
+  /// A document or a song, shown before it's sent.
+  Future<void> _attachFile({required bool audio}) async {
     try {
       // Pickers take the app to the background: don't lock meanwhile.
       final picked = await ref
           .read(authProvider.notifier)
-          .keepUnlockedWhile(() => _pick(from));
+          .keepUnlockedWhile(() => _pickFile(audio: audio));
       if (picked == null || !mounted) return;
+      final bytes = await picked.read();
+      if (!mounted) return;
       final caption = await Navigator.of(context).push<String>(
         MaterialPageRoute(
           builder: (_) => AttachmentPreviewScreen(
-            bytes: picked.bytes,
+            bytes: bytes,
             fileName: picked.name,
             kind: picked.kind,
             path: picked.path,
@@ -498,22 +516,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       final messageId = newUuid();
       final path = await ref
           .read(attachmentRepositoryProvider)
-          .keep(messageId, picked.name, picked.bytes);
+          .keep(messageId, picked.name, bytes);
       await _conversation.sendAttachment(
         messageId: messageId,
-        attachment: MessageAttachment(
-          kind: picked.kind,
-          fileName: picked.name,
-          mime: mimeTypeOf(picked.name),
-          size: picked.bytes.length,
-          width: picked.width,
-          height: picked.height,
-          durationSeconds: picked.seconds,
-          thumbnail: picked.thumbnail == null
-              ? null
-              : base64Encode(picked.thumbnail!),
-          localPath: path,
-        ),
+        attachment: _attachmentOf(picked, path),
         caption: caption.trim(),
         replyTo: _takeReply(),
       );
@@ -522,80 +528,166 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  static const _tooBig = ApiException('Files can be up to 25 MB.');
+  /// The most photos and videos sent at once, as WhatsApp allows.
+  static const _maxMedia = 30;
 
-  Future<_Picked?> _pick(AttachFrom from) async {
-    switch (from) {
-      case AttachFrom.camera:
-        final file = await ImagePicker().pickImage(
-          source: ImageSource.camera,
-          imageQuality: 85,
-          maxWidth: 2560,
-          maxHeight: 2560,
+  /// Photos and videos, many at once as on WhatsApp: picked with the
+  /// phone's photo picker (or taken with the camera), then shown to
+  /// caption, take out or add to, and sent one message each.
+  Future<void> _attachMedia(AttachFrom from) async {
+    try {
+      final picked = from == AttachFrom.camera
+          ? [?await _takePhoto()]
+          : await _pickMedia(_maxMedia);
+      if (picked.isEmpty || !mounted) return;
+      final chosen = await Navigator.of(context).push<List<MediaToSend>>(
+        MaterialPageRoute(
+          builder: (_) => MediaPreviewScreen(
+            items: picked,
+            maxItems: _maxMedia,
+            addMore: _pickMedia,
+          ),
+        ),
+      );
+      if (chosen == null || chosen.isEmpty || !mounted) return;
+      final files = ref.read(attachmentRepositoryProvider);
+      final outgoing = <OutgoingAttachment>[];
+      for (final (:media, :caption) in chosen) {
+        final messageId = newUuid();
+        final path = await files.keep(
+          messageId,
+          media.name,
+          await media.read(),
         );
-        return file == null ? null : _image(file);
-      case AttachFrom.gallery:
-        // A photo or a video, as WhatsApp's gallery offers both.
-        final file = await ImagePicker().pickMedia(
-          imageQuality: 85,
-          maxWidth: 2560,
-          maxHeight: 2560,
-        );
-        if (file == null) return null;
-        final mime = file.mimeType ?? mimeTypeOf(file.name);
-        return attachmentKindOf(mime) == AttachmentKind.video
-            ? _video(file)
-            : _image(file);
-      case AttachFrom.document || AttachFrom.audio:
-        final audio = from == AttachFrom.audio;
-        final file = await FilePicker.pickFile(
-          type: audio ? FileType.audio : FileType.any,
-        );
-        if (file == null) return null;
-        if ((await file.length() ?? 0) > AttachmentRepository.maxBytes) {
-          throw _tooBig;
-        }
-        final bytes = await file.readAsBytes();
-        if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
-        return (
-          bytes: bytes,
-          name: file.name,
-          kind: audio ? AttachmentKind.audio : AttachmentKind.file,
-          width: null,
-          height: null,
-          path: null,
-          thumbnail: null,
-          seconds: null,
-        );
+        outgoing.add((
+          messageId: messageId,
+          attachment: _attachmentOf(media, path),
+          caption: caption.trim(),
+        ));
+      }
+      if (!mounted) return;
+      await _conversation.sendAttachments(outgoing, replyTo: _takeReply());
+    } catch (e) {
+      _showError(e);
     }
   }
 
-  Future<_Picked> _image(XFile file) async {
+  static MessageAttachment _attachmentOf(
+    PickedAttachment picked,
+    String path,
+  ) => MessageAttachment(
+    kind: picked.kind,
+    fileName: picked.name,
+    mime: mimeTypeOf(picked.name),
+    size: picked.size,
+    width: picked.width,
+    height: picked.height,
+    durationSeconds: picked.seconds,
+    thumbnail: picked.thumbnail == null
+        ? null
+        : base64Encode(picked.thumbnail!),
+    localPath: path,
+  );
+
+  static const _tooBig = ApiException('Files can be up to 25 MB.');
+
+  Future<PickedAttachment?> _takePhoto() async {
+    // The camera takes the app to the background: don't lock meanwhile.
+    final file = await ref
+        .read(authProvider.notifier)
+        .keepUnlockedWhile(
+          () => ImagePicker().pickImage(
+            source: ImageSource.camera,
+            imageQuality: 85,
+            maxWidth: 2560,
+            maxHeight: 2560,
+          ),
+        );
+    return file == null ? null : _image(file);
+  }
+
+  /// Up to [room] photos and videos from the phone's photo picker. Any
+  /// over 25 MB are left out, and the user is told.
+  Future<List<PickedAttachment>> _pickMedia(int room) async {
+    final files = await ref
+        .read(authProvider.notifier)
+        .keepUnlockedWhile(
+          () => ImagePicker().pickMultipleMedia(
+            imageQuality: 85,
+            maxWidth: 2560,
+            maxHeight: 2560,
+            limit: room,
+          ),
+        );
+    final picked = <PickedAttachment>[];
+    var tooBig = 0;
+    for (final file in files.take(room)) {
+      final mime = file.mimeType ?? mimeTypeOf(file.name);
+      try {
+        picked.add(
+          attachmentKindOf(mime) == AttachmentKind.video
+              ? await _video(file)
+              : await _image(file),
+        );
+      } on ApiException {
+        tooBig++;
+      }
+    }
+    if (tooBig > 0) {
+      _tell(
+        picked.isEmpty
+            ? _tooBig.message
+            : '${_tooBig.message} $tooBig '
+                  '${tooBig == 1 ? "wasn't" : "weren't"} added.',
+      );
+    }
+    return picked;
+  }
+
+  Future<PickedAttachment?> _pickFile({required bool audio}) async {
+    final file = await FilePicker.pickFile(
+      type: audio ? FileType.audio : FileType.any,
+    );
+    if (file == null) return null;
+    if ((await file.length() ?? 0) > AttachmentRepository.maxBytes) {
+      throw _tooBig;
+    }
     final bytes = await file.readAsBytes();
     if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
-    final (width, height) = await imageSizeOf(bytes);
-    return (
-      bytes: bytes,
+    return PickedAttachment(
       name: file.name,
-      kind: AttachmentKind.image,
-      width: width,
-      height: height,
-      path: null,
-      thumbnail: null,
-      seconds: null,
+      kind: audio ? AttachmentKind.audio : AttachmentKind.file,
+      size: bytes.length,
+      bytes: bytes,
     );
   }
 
-  Future<_Picked> _video(XFile file) async {
-    if (await file.length() > AttachmentRepository.maxBytes) throw _tooBig;
+  Future<PickedAttachment> _image(XFile file) async {
+    final bytes = await file.readAsBytes();
+    if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
+    final (width, height) = await imageSizeOf(bytes);
+    return PickedAttachment(
+      name: file.name,
+      kind: AttachmentKind.image,
+      size: bytes.length,
+      bytes: bytes,
+      width: width,
+      height: height,
+    );
+  }
+
+  /// A video stays where the picker put it until it's sent.
+  Future<PickedAttachment> _video(XFile file) async {
+    final size = await file.length();
+    if (size > AttachmentRepository.maxBytes) throw _tooBig;
     final video = await VideoFrames.details(file.path);
-    return (
-      bytes: await file.readAsBytes(),
+    return PickedAttachment(
       name: file.name,
       kind: AttachmentKind.video,
+      size: size,
+      path: file.path,
       width: video.width,
       height: video.height,
-      path: file.path,
       thumbnail: video.thumbnail,
       seconds: video.seconds,
     );
@@ -798,6 +890,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       myId: myId,
                       nameOf: nameOf,
                       authorOf: authorOf,
+                      senderOf: senderName,
                     ),
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
@@ -949,6 +1042,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required String? myId,
     required String Function(String?) nameOf,
     required User? Function(Message) authorOf,
+    required String Function(Message) senderOf,
   }) {
     // Reversed so the list starts at the bottom (newest message).
     final reversed = state.messages.reversed.toList();
@@ -1026,6 +1120,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 highlighted:
                     _highlighted == m.id || (_searching && _match == m.id),
                 searchQuery: _searching && _query.isNotEmpty ? _query : null,
+                onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
               ),
             ],
           );

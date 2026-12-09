@@ -45,6 +45,13 @@ class ConversationState {
   );
 }
 
+/// A file kept on this device for [messageId], to send with [caption].
+typedef OutgoingAttachment = ({
+  String messageId,
+  MessageAttachment attachment,
+  String caption,
+});
+
 /// An open chat: loads the newest page, catches up every few seconds while
 /// open (there's no Firestore listener yet), marks incoming messages read,
 /// sends with a "sending" bubble until the server confirms, and edits,
@@ -212,19 +219,50 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     required MessageAttachment attachment,
     String caption = '',
     Message? replyTo,
+  }) => sendAttachments([
+    (messageId: messageId, attachment: attachment, caption: caption),
+  ], replyTo: replyTo);
+
+  /// Sends several files kept on this device, one message each, as
+  /// WhatsApp sends photos picked together: they all show at once, then
+  /// go one after another, in order. [replyTo] is quoted by the first.
+  /// One that fails is marked so and the rest still go; the first error
+  /// is rethrown at the end.
+  Future<void> sendAttachments(
+    List<OutgoingAttachment> items, {
+    Message? replyTo,
   }) async {
-    final pending = Message(
-      id: messageId,
-      text: caption,
-      time: DateTime.now(),
-      isMe: true,
-      status: MessageStatus.sending,
-      senderId: _myId,
-      attachment: attachment,
-      replyTo: _quote(replyTo),
-    );
-    _put(pending);
-    await _send(pending);
+    final pending = [
+      for (final (i, item) in items.indexed)
+        Message(
+          id: item.messageId,
+          text: item.caption,
+          time: DateTime.now(),
+          isMe: true,
+          status: MessageStatus.sending,
+          senderId: _myId,
+          attachment: item.attachment,
+          replyTo: i == 0 ? _quote(replyTo) : null,
+        ),
+    ];
+    pending.forEach(_put);
+    // Leaving the chat mustn't stop the rest from going.
+    final alive = pending.length > 1 ? ref.keepAlive() : null;
+    (Object, StackTrace)? failed;
+    try {
+      for (final message in pending) {
+        try {
+          await _send(message);
+        } catch (e, trace) {
+          failed ??= (e, trace);
+        }
+      }
+    } finally {
+      alive?.close();
+    }
+    if (failed case (final error, final trace)) {
+      Error.throwWithStackTrace(error, trace);
+    }
   }
 
   /// Tries a failed message again, with the same id so it's never sent
