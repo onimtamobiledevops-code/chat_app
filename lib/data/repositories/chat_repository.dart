@@ -36,6 +36,13 @@ abstract class ChatRepository {
   /// Encrypts the file of [attachment] and uploads it to [chatId].
   Future<MessageAttachment> upload(String chatId, MessageAttachment attachment);
 
+  /// Encrypts and uploads several files in one request, at most
+  /// [AttachmentRepository.maxFilesAtOnce]. Returns them in order.
+  Future<List<MessageAttachment>> uploadAll(
+    String chatId,
+    List<MessageAttachment> attachments,
+  );
+
   /// Encrypts and sends [message]: its text, the reply it quotes and its
   /// uploaded attachment. Retrying with the same id never sends it twice.
   Future<Message> send(String chatId, Message message);
@@ -61,12 +68,13 @@ abstract class ChatRepository {
   Future<bool> react(String chatId, String messageId, String emoji);
 
   /// Sends [message] to each of [toChatIds]. Returns the chats it couldn't
-  /// be sent to.
+  /// be sent to. Photos forwarded together share an [albumId] there.
   Future<List<String>> forward(
     String chatId,
     Message message,
-    List<String> toChatIds,
-  );
+    List<String> toChatIds, {
+    String? albumId,
+  });
 
   /// Who has read [messageId], and when.
   Future<List<ReadReceipt>> seenBy(String chatId, String messageId);
@@ -231,6 +239,9 @@ class ChatWBeeChatRepository implements ChatRepository {
       mentions: kind == MessageKind.text
           ? Mention.parse(payload?['mentions'], json['mentions'])
           : const [],
+      albumId: kind == MessageKind.text && payload?['album'] is String
+          ? payload!['album'] as String
+          : null,
       reactions: [
         for (final reaction in json['reactions'] as List? ?? const [])
           if (reaction is Map &&
@@ -406,8 +417,15 @@ class ChatWBeeChatRepository implements ChatRepository {
     MessageAttachment attachment,
   ) => _attachments.upload(chatId, attachment);
 
+  @override
+  Future<List<MessageAttachment>> uploadAll(
+    String chatId,
+    List<MessageAttachment> attachments,
+  ) => _attachments.uploadAll(chatId, attachments);
+
   /// What goes inside the envelopes (MOBILE_INTEGRATION §5.4): the text,
-  /// the quoted reply, the attachment's key and who is "@"-mentioned.
+  /// the quoted reply, the attachment's key, who is "@"-mentioned and
+  /// the album it was sent in.
   static Map<String, dynamic> _payload(Message message) {
     final reply = message.replyTo;
     return {
@@ -420,6 +438,7 @@ class ChatWBeeChatRepository implements ChatRepository {
         'attachment': message.attachment!.toPayload(),
       if (message.mentions.isNotEmpty)
         'mentions': [for (final mention in message.mentions) mention.toJson()],
+      'album': ?message.albumId,
     };
   }
 
@@ -508,16 +527,20 @@ class ChatWBeeChatRepository implements ChatRepository {
   Future<List<String>> forward(
     String chatId,
     Message message,
-    List<String> toChatIds,
-  ) async {
+    List<String> toChatIds, {
+    String? albumId,
+  }) async {
     final account = _account;
     final original = await _e2ee.payloadOf(message.id) ?? _payload(message);
     // A new message in each chat, not a reply there, and the people it
-    // named may not be in it.
+    // named may not be in it. It's in an album there only if the photos
+    // around it are forwarded with it.
     final payload = {...original}
       ..remove('replyPreview')
       ..remove('replySenderId')
-      ..remove('mentions');
+      ..remove('mentions')
+      ..remove('album');
+    if (albumId != null) payload['album'] = albumId;
     final failed = await _e2ee.forward(
       account,
       chatId: chatId,

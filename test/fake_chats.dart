@@ -243,6 +243,20 @@ class DummyChatRepository implements ChatRepository {
     MessageAttachment attachment,
   ) async => attachment.copyWith(id: newUuid(), key: '', digest: '');
 
+  /// How many files each [uploadAll] took, for tests.
+  final uploadedTogether = <int>[];
+
+  @override
+  Future<List<MessageAttachment>> uploadAll(
+    String chatId,
+    List<MessageAttachment> attachments,
+  ) async {
+    uploadedTogether.add(attachments.length);
+    return [
+      for (final attachment in attachments) await upload(chatId, attachment),
+    ];
+  }
+
   @override
   Future<Message> send(String chatId, Message message) async {
     await Future.delayed(_latency);
@@ -299,12 +313,17 @@ class DummyChatRepository implements ChatRepository {
     return reacted;
   }
 
+  /// The album each forward put its message in, for tests.
+  final forwardedAlbums = <String?>[];
+
   @override
   Future<List<String>> forward(
     String chatId,
     Message message,
-    List<String> toChatIds,
-  ) async {
+    List<String> toChatIds, {
+    String? albumId,
+  }) async {
+    forwardedAlbums.add(albumId);
     for (final target in toChatIds) {
       forwarded.putIfAbsent(target, () => []).add(message);
     }

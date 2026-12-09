@@ -7,17 +7,17 @@ import '../../../shared/widgets/avatar.dart';
 import '../../chats/providers/chats_provider.dart';
 import '../providers/conversation_provider.dart';
 
-/// Picks chats to forward [message] to, then sends it to each, encrypted
-/// again for that chat (MOBILE_INTEGRATION §8 "Forwarding"). Pops with the
-/// names of the chats it couldn't reach.
+/// Picks chats to forward [messages] to (one, or an album's photos), then
+/// sends them to each, encrypted again for that chat (MOBILE_INTEGRATION
+/// §8 "Forwarding"). Pops with the names of the chats it couldn't reach.
 class ForwardScreen extends ConsumerStatefulWidget {
   final String fromChatId;
-  final Message message;
+  final List<Message> messages;
 
   const ForwardScreen({
     super.key,
     required this.fromChatId,
-    required this.message,
+    required this.messages,
   });
 
   @override
@@ -34,7 +34,7 @@ class _ForwardScreenState extends ConsumerState<ForwardScreen> {
     try {
       final failed = await ref
           .read(conversationProvider(widget.fromChatId).notifier)
-          .forward(widget.message, _selected.toList());
+          .forward(widget.messages, _selected.toList());
       if (!mounted) return;
       final names = [
         for (final chat in chats)

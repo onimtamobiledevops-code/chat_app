@@ -454,6 +454,7 @@ Future<FakeAuthRepository> _pumpApp(
   FakeRealtimeSource? realtime,
   FakeMessageNotifications? notifications,
   FakePushService? push,
+  AttachmentRepository? attachments,
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -471,6 +472,8 @@ Future<FakeAuthRepository> _pumpApp(
           chats ?? DummyChatRepository(DummyChatSource()),
         ),
         if (groups != null) groupsRepositoryProvider.overrideWithValue(groups),
+        if (attachments != null)
+          attachmentRepositoryProvider.overrideWithValue(attachments),
         e2eeRepositoryProvider.overrideWithValue(e2ee ?? FakeE2eeRepository()),
         if (push == null)
           pushHandlerProvider.overrideWith((ref) {})
@@ -2370,6 +2373,106 @@ void main() {
     ]);
     expect(error, isA<ApiException>());
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('photos sent together share an album and go up five at a time', (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final screen = find.byType(ChatScreen);
+    final chatId = tester.widget<ChatScreen>(screen).chatId;
+    final container = ProviderScope.containerOf(tester.element(screen));
+    final ids = [for (var i = 1; i <= 7; i++) 'photo-$i'];
+
+    unawaited(
+      container.read(conversationProvider(chatId).notifier).sendAttachments([
+        for (final id in ids)
+          (
+            messageId: id,
+            // Sent as files, so the chat doesn't try to draw them.
+            attachment: MessageAttachment(
+              kind: AttachmentKind.file,
+              fileName: '$id.jpg',
+              mime: 'image/jpeg',
+              size: 3,
+              localPath: '/kept/$id.jpg',
+            ),
+            caption: '',
+          ),
+      ]),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    expect(chats.uploadedTogether, [5, 2]);
+    final sent = container
+        .read(conversationProvider(chatId))
+        .value!
+        .messages
+        .where((m) => ids.contains(m.id))
+        .toList();
+    expect(sent.map((m) => m.status), everyElement(MessageStatus.sent));
+    expect(sent.first.albumId, isNotNull);
+    expect(sent.map((m) => m.albumId).toSet(), {sent.first.albumId});
+  });
+
+  testWidgets('photos forward from the button beside them, as one album', (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats, attachments: _FakeAttachments());
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final screen = find.byType(ChatScreen);
+    final chatId = tester.widget<ChatScreen>(screen).chatId;
+    final container = ProviderScope.containerOf(tester.element(screen));
+
+    unawaited(
+      container.read(conversationProvider(chatId).notifier).sendAttachments([
+        for (final id in ['photo-1', 'photo-2'])
+          (
+            messageId: id,
+            attachment: MessageAttachment(
+              kind: AttachmentKind.image,
+              fileName: '$id.jpg',
+              mime: 'image/jpeg',
+              size: 3,
+              localPath: '/kept/$id.jpg',
+            ),
+            caption: '',
+          ),
+      ]),
+    );
+    await tester.pump();
+    // Still being sent: nothing to forward yet.
+    expect(find.byKey(const ValueKey('album-photo-1')), findsOneWidget);
+    expect(find.byTooltip('Forward'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    // One button for the album.
+    expect(find.byTooltip('Forward'), findsOneWidget);
+    await tester.tap(find.byTooltip('Forward'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Forwarded'), findsOneWidget);
+    expect(
+      [for (final m in chats.forwarded['c1']!) m.id],
+      ['photo-1', 'photo-2'],
+    );
+    // Together there too.
+    expect(chats.forwardedAlbums, hasLength(2));
+    expect(chats.forwardedAlbums.first, isNotNull);
+    expect(chats.forwardedAlbums.toSet(), hasLength(1));
   });
 
   testWidgets('a message forwards to the chats picked', (tester) async {

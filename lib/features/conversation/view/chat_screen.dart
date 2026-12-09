@@ -28,6 +28,7 @@ import '../../groups/view/group_info_screen.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 import '../providers/conversation_provider.dart';
+import '../widgets/album_bubble.dart';
 import '../widgets/attach_sheet.dart';
 import '../widgets/chat_doodle_pattern.dart';
 import '../widgets/message_actions.dart';
@@ -73,6 +74,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   /// Each message on screen, to scroll to the one a reply quotes.
   final _keys = <String, GlobalKey>{};
+
+  /// A message shown in an album: the album's first message, whose key
+  /// the album has.
+  var _albumOf = <String, String>{};
 
   /// Lit up for a moment after jumping to it.
   String? _highlighted;
@@ -161,6 +166,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
+  /// Picks chats and forwards [messages] to them: one, or an album.
+  Future<void> _forward(List<Message> messages) async {
+    final failed = await Navigator.of(context).push<List<String>>(
+      MaterialPageRoute(
+        builder: (_) =>
+            ForwardScreen(fromChatId: widget.chatId, messages: messages),
+      ),
+    );
+    if (failed == null) return;
+    _tell(
+      failed.isEmpty ? 'Forwarded' : "Couldn't forward to ${failed.join(', ')}",
+    );
+  }
+
+  /// WhatsApp's quick forward button, beside photos and videos that can
+  /// be forwarded: all of them, for an album.
+  static bool _canForwardFast(List<Message> messages) => messages.every(
+    (m) =>
+        (m.attachment?.kind == AttachmentKind.image ||
+            m.attachment?.kind == AttachmentKind.video) &&
+        actionsFor(m).contains(MessageAction.forward),
+  );
+
   Future<void> _retry(Message message) =>
       _run(() => _conversation.retry(message));
 
@@ -206,18 +234,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         await Clipboard.setData(ClipboardData(text: message.text));
         _tell('Copied');
       case MessageAction.forward:
-        final failed = await Navigator.of(context).push<List<String>>(
-          MaterialPageRoute(
-            builder: (_) =>
-                ForwardScreen(fromChatId: widget.chatId, message: message),
-          ),
-        );
-        if (failed == null) return;
-        _tell(
-          failed.isEmpty
-              ? 'Forwarded'
-              : "Couldn't forward to ${failed.join(', ')}",
-        );
+        await _forward([message]);
       case MessageAction.edit:
         setState(() {
           _editing = message;
@@ -308,7 +325,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     var towardOlder = older;
     var turned = false;
     for (var i = 0; i < 120 && mounted; i++) {
-      final target = _keys[messageId]?.currentContext;
+      final target = _keys[_albumOf[messageId] ?? messageId]?.currentContext;
       if (target != null && target.mounted) {
         await Scrollable.ensureVisible(
           target,
@@ -1044,8 +1061,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required User? Function(Message) authorOf,
     required String Function(Message) senderOf,
   }) {
-    // Reversed so the list starts at the bottom (newest message).
-    final reversed = state.messages.reversed.toList();
+    // Reversed so the list starts at the bottom (newest message). A row is
+    // one message, or an album of photos sent together.
+    final reversed = albumRows(state.messages).reversed.toList();
+    _albumOf = {
+      for (final row in reversed)
+        if (row.length > 1)
+          for (final m in row.skip(1)) m.id: row.first.id,
+    };
     if (reversed.isEmpty) {
       return Center(
         child: Container(
@@ -1082,10 +1105,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               child: Center(child: CircularProgressIndicator()),
             );
           }
-          final m = reversed[i];
-          final Message? newer = i > 0 ? reversed[i - 1] : null;
+          final row = reversed[i];
+          final m = row.first;
+          final Message? newer = i > 0 ? reversed[i - 1].first : null;
           final Message? older = i < reversed.length - 1
-              ? reversed[i + 1]
+              ? reversed[i + 1].last
               : null;
 
           final showDay = older == null || !_sameDay(older.time, m.time);
@@ -1095,8 +1119,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               newer == null ||
               newer.isMe != m.isMe ||
               newer.senderId != m.senderId ||
-              !_sameDay(newer.time, m.time);
+              !_sameDay(newer.time, row.last.time);
 
+          if (row.length > 1) {
+            return Column(
+              key: _keyFor(m.id),
+              children: [
+                if (showDay) _DayChip(label: formatDayHeader(m.time)),
+                AlbumBubble(
+                  key: ValueKey('album-of-${m.id}'),
+                  messages: row,
+                  fontSize: fontSize,
+                  isFirstInGroup: first,
+                  isLastInGroup: last,
+                  showSender: isGroup && first,
+                  myId: myId,
+                  highlighted: row.any(
+                    (x) =>
+                        _highlighted == x.id || (_searching && _match == x.id),
+                  ),
+                  onOpenPhoto: (photo) =>
+                      _openPhotos(state.messages, photo, senderOf),
+                  onLongPress: (photo, anchor) =>
+                      _onLongPress(photo, myId, anchor),
+                  onShowReactions: (photo) =>
+                      _showReactions(photo, myId, nameOf),
+                  onForward: _canForwardFast(row) ? () => _forward(row) : null,
+                ),
+              ],
+            );
+          }
           final canReply = actionsFor(m).contains(MessageAction.reply);
           return Column(
             key: _keyFor(m.id),
@@ -1121,6 +1173,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     _highlighted == m.id || (_searching && _match == m.id),
                 searchQuery: _searching && _query.isNotEmpty ? _query : null,
                 onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
+                onForward: _canForwardFast(row) ? () => _forward(row) : null,
               ),
             ],
           );

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:chat_app/core/media/gallery_saver.dart';
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
@@ -23,6 +24,19 @@ class _Files extends AttachmentRepository {
   Future<File> open(String messageId, MessageAttachment attachment) async {
     opened.add(messageId);
     return File('/attachments/$messageId.jpg');
+  }
+}
+
+/// Keeps what it was asked to save, or fails with [problem].
+class _Saver extends GallerySaver {
+  final saved = <String>[];
+  String? problem;
+
+  @override
+  Future<void> save(File file, {required bool video}) async {
+    final problem = this.problem;
+    if (problem != null) throw GallerySaveException(problem);
+    saved.add(file.path);
   }
 }
 
@@ -77,11 +91,18 @@ void main() {
     expect(PhotoGalleryScreen.photosIn(messages), [sunset, mine]);
   });
 
-  Future<_Files> pumpGallery(WidgetTester tester, {int initial = 1}) async {
+  Future<_Files> pumpGallery(
+    WidgetTester tester, {
+    int initial = 1,
+    _Saver? saver,
+  }) async {
     final files = _Files();
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [attachmentRepositoryProvider.overrideWithValue(files)],
+        overrides: [
+          attachmentRepositoryProvider.overrideWithValue(files),
+          gallerySaverProvider.overrideWithValue(saver ?? _Saver()),
+        ],
         child: MaterialApp(
           home: PhotoGalleryScreen(
             photos: [sunset, mine],
@@ -94,6 +115,26 @@ void main() {
     await tester.pump();
     return files;
   }
+
+  testWidgets('the photo on screen saves to the phone\'s gallery', (
+    tester,
+  ) async {
+    final saver = _Saver();
+    await pumpGallery(tester, saver: saver);
+    await tester.tap(find.byTooltip('Save to gallery'));
+    await tester.pumpAndSettle();
+    expect(saver.saved, ['/attachments/p2.jpg']);
+    expect(find.text('Photo saved to the gallery'), findsOneWidget);
+
+    saver.problem = 'Allow access to Photos in Settings to save it.';
+    await tester.tap(find.byTooltip('Save to gallery'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Allow access to Photos in Settings to save it.'),
+      findsOneWidget,
+    );
+    expect(saver.saved, hasLength(1));
+  });
 
   testWidgets('it opens at the photo tapped; a swipe goes to the one '
       'before, with its caption', (tester) async {

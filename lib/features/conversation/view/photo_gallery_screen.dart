@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
+import '../widgets/save_to_gallery.dart';
 
 /// The photos of a chat, full screen, as on WhatsApp: swipe between them,
 /// pinch or double-tap to zoom, tap to hide or show who sent it and when.
@@ -114,6 +115,13 @@ class _PhotoGalleryScreenState extends State<PhotoGalleryScreen> {
                         ),
                       ],
                     ),
+                  ),
+                  SaveToGalleryButton(
+                    key: ValueKey('save-${photo.id}'),
+                    video: false,
+                    file: (ref) => ref
+                        .read(attachmentRepositoryProvider)
+                        .open(photo.id, photo.attachment!),
                   ),
                 ],
               ),

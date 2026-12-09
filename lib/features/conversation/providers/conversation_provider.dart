@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
+import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
@@ -224,14 +225,15 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   ], replyTo: replyTo);
 
   /// Sends several files kept on this device, one message each, as
-  /// WhatsApp sends photos picked together: they all show at once, then
-  /// go one after another, in order. [replyTo] is quoted by the first.
-  /// One that fails is marked so and the rest still go; the first error
-  /// is rethrown at the end.
+  /// WhatsApp sends photos picked together: they all show at once, in one
+  /// album, then go up five at a time (`/upload/multiple`) and are sent in
+  /// order. [replyTo] is quoted by the first. One that fails is marked so
+  /// and the rest still go; the first error is rethrown at the end.
   Future<void> sendAttachments(
     List<OutgoingAttachment> items, {
     Message? replyTo,
   }) async {
+    final albumId = items.length > 1 ? newUuid() : null;
     final pending = [
       for (final (i, item) in items.indexed)
         Message(
@@ -243,6 +245,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
           senderId: _myId,
           attachment: item.attachment,
           replyTo: i == 0 ? _quote(replyTo) : null,
+          albumId: albumId,
         ),
     ];
     pending.forEach(_put);
@@ -250,11 +253,13 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     final alive = pending.length > 1 ? ref.keepAlive() : null;
     (Object, StackTrace)? failed;
     try {
-      for (final message in pending) {
-        try {
-          await _send(message);
-        } catch (e, trace) {
-          failed ??= (e, trace);
+      for (final batch in _uploadBatches(pending)) {
+        for (final message in await _uploadAll(batch)) {
+          try {
+            await _send(message);
+          } catch (e, trace) {
+            failed ??= (e, trace);
+          }
         }
       }
     } finally {
@@ -262,6 +267,55 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
     if (failed case (final error, final trace)) {
       Error.throwWithStackTrace(error, trace);
+    }
+  }
+
+  /// Files that go up in one request: up to five, not too big together.
+  static List<List<Message>> _uploadBatches(List<Message> messages) {
+    bool fits(Message message) {
+      final attachment = message.attachment;
+      return attachment != null &&
+          attachment.id == null &&
+          attachment.kind != AttachmentKind.voice;
+    }
+
+    final batches = <List<Message>>[];
+    var bytes = 0;
+    for (final message in messages) {
+      final size = message.attachment?.size ?? 0;
+      final batch = batches.lastOrNull;
+      if (batch != null &&
+          fits(batch.first) &&
+          fits(message) &&
+          batch.length < AttachmentRepository.maxFilesAtOnce &&
+          bytes + size <= AttachmentRepository.maxBytesAtOnce) {
+        batch.add(message);
+        bytes += size;
+      } else {
+        batches.add([message]);
+        bytes = size;
+      }
+    }
+    return batches;
+  }
+
+  /// Uploads the files of [batch] in one request. If that fails, they go
+  /// back as they were, to go up one at a time when sent.
+  Future<List<Message>> _uploadAll(List<Message> batch) async {
+    if (batch.length < 2) return batch;
+    try {
+      final uploaded = await _repository.uploadAll(chatId, [
+        for (final message in batch) message.attachment!,
+      ]);
+      final ready = [
+        for (final (i, message) in batch.indexed)
+          message.copyWith(attachment: uploaded[i]),
+      ];
+      ready.forEach(_put);
+      return ready;
+    } on Object catch (e) {
+      debugPrint('Uploading ${batch.length} files at once failed: $e');
+      return batch;
     }
   }
 
@@ -376,10 +430,22 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }
 
   /// Sends [message] to [toChatIds]. Returns those it couldn't reach.
-  Future<List<String>> forward(Message message, List<String> toChatIds) async {
-    final failed = await _repository.forward(chatId, message, toChatIds);
+  /// Sends [messages] to each of [toChatIds], in order. Several go as one
+  /// album there, as WhatsApp forwards an album. Returns the chats any of
+  /// them couldn't be sent to.
+  Future<List<String>> forward(
+    List<Message> messages,
+    List<String> toChatIds,
+  ) async {
+    final albumId = messages.length > 1 ? newUuid() : null;
+    final failed = <String>{};
+    for (final message in messages) {
+      failed.addAll(
+        await _repository.forward(chatId, message, toChatIds, albumId: albumId),
+      );
+    }
     ref.read(chatsProvider.notifier).refresh();
-    return failed;
+    return failed.toList();
   }
 
   Message? _byId(String id) {

@@ -8,6 +8,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../core/utils/format.dart';
 import '../widgets/open_in_app.dart';
+import '../widgets/save_to_gallery.dart';
 
 /// A video message, full screen, played inside the app: going back
 /// returns to the chat without leaving the app, so no PIN is asked.
@@ -39,6 +40,7 @@ class VideoPlayerScreen extends ConsumerWidget {
       foregroundColor: Colors.white,
       title: title == null ? null : Text(title!),
       actions: [
+        SaveToGalleryButton(video: true, file: (_) async => file),
         IconButton(
           tooltip: 'Open in another app',
           onPressed: () => _openElsewhere(context, ref),

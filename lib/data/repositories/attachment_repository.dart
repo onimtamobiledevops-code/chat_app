@@ -52,40 +52,118 @@ class AttachmentRepository {
     String chatId,
     MessageAttachment attachment,
   ) async {
+    final (size, encrypted) = await _encrypt(attachment);
+    final isVoice = attachment.kind == AttachmentKind.voice;
+    final body = await _api.postMultipart(
+      '/chats/${pathSegment(chatId)}/${isVoice ? 'voice' : 'upload'}',
+      files: [_blob('file', encrypted)],
+      fields: isVoice
+          ? {'duration': '${(attachment.durationSeconds ?? 1).clamp(1, 86400)}'}
+          : {'kind': attachment.kind.name},
+    );
+    final uploaded = (body['attachment'] as Map?)?.cast<String, dynamic>();
+    final id = (body['attachmentId'] ?? _idOf(uploaded)) as String?;
+    if (id == null) throw const ApiException("The file couldn't be uploaded.");
+    return _uploaded(attachment, id, uploaded, size, encrypted);
+  }
+
+  /// Most files in one `/upload/multiple`, as the server allows.
+  static const maxFilesAtOnce = 5;
+
+  /// Most bytes in one `/upload/multiple`. The server takes 100 MB, but
+  /// they're all in memory at once, twice (plain and encrypted).
+  static const maxBytesAtOnce = 40 * 1024 * 1024;
+
+  /// Encrypts several files and uploads them in one request
+  /// (`/upload/multiple`, MOBILE_INTEGRATION §9). Returns them in the
+  /// same order, ready to send. Not for voice notes.
+  Future<List<MessageAttachment>> uploadAll(
+    String chatId,
+    List<MessageAttachment> attachments,
+  ) async {
+    if (attachments.length <= 1) {
+      return [
+        for (final attachment in attachments) await upload(chatId, attachment),
+      ];
+    }
+    if (attachments.length > maxFilesAtOnce) {
+      throw ArgumentError.value(
+        attachments.length,
+        'attachments',
+        'at most $maxFilesAtOnce at once',
+      );
+    }
+    final encrypted = [
+      for (final attachment in attachments) await _encrypt(attachment),
+    ];
+    final body = await _api.postMultipart(
+      '/chats/${pathSegment(chatId)}/upload/multiple',
+      files: [
+        for (final (_, blob) in encrypted) _blob('files', blob),
+        // Repeated, in the same order: parts without a file name are
+        // fields to the server.
+        for (final attachment in attachments)
+          http.MultipartFile.fromString('kinds', attachment.kind.name),
+      ],
+    );
+    final uploaded = [
+      for (final entry in body['attachments'] as List? ?? const [])
+        if (entry is Map) entry.cast<String, dynamic>(),
+    ];
+    final ids = [for (final entry in uploaded) _idOf(entry)];
+    if (ids.length != attachments.length || ids.contains(null)) {
+      throw const ApiException("The files couldn't be uploaded.");
+    }
+    return [
+      for (var i = 0; i < attachments.length; i++)
+        _uploaded(
+          attachments[i],
+          ids[i]!,
+          uploaded[i],
+          encrypted[i].$1,
+          encrypted[i].$2,
+        ),
+    ];
+  }
+
+  /// The file of [attachment], read from this device and encrypted, and
+  /// its plain size.
+  Future<(int, EncryptedAttachment)> _encrypt(
+    MessageAttachment attachment,
+  ) async {
     final path = attachment.localPath;
     if (path == null) throw const ApiException('The file is missing.');
     final bytes = await File(path).readAsBytes();
     if (bytes.length > maxBytes) {
       throw const ApiException('Files can be up to 25 MB.');
     }
-    final encrypted = await AttachmentCrypto.encrypt(bytes);
-    final file = http.MultipartFile.fromBytes(
-      'file',
-      encrypted.blob,
-      filename: 'attachment.bin',
-      contentType: MediaType('application', 'octet-stream'),
-    );
-    final isVoice = attachment.kind == AttachmentKind.voice;
-    final body = await _api.postMultipart(
-      '/chats/${pathSegment(chatId)}/${isVoice ? 'voice' : 'upload'}',
-      files: [file],
-      fields: isVoice
-          ? {'duration': '${(attachment.durationSeconds ?? 1).clamp(1, 86400)}'}
-          : {'kind': attachment.kind.name},
-    );
-    final uploaded = (body['attachment'] as Map?)?.cast<String, dynamic>();
-    final id =
-        (body['attachmentId'] ?? uploaded?['attachmentId'] ?? uploaded?['id'])
-            as String?;
-    if (id == null) throw const ApiException("The file couldn't be uploaded.");
-    return attachment.copyWith(
-      id: id,
-      url: uploaded?['url'] as String?,
-      size: bytes.length,
-      key: base64Encode(encrypted.key),
-      digest: base64Encode(encrypted.digest),
-    );
+    return (bytes.length, await AttachmentCrypto.encrypt(bytes));
   }
+
+  static http.MultipartFile _blob(String field, EncryptedAttachment file) =>
+      http.MultipartFile.fromBytes(
+        field,
+        file.blob,
+        filename: 'attachment.bin',
+        contentType: MediaType('application', 'octet-stream'),
+      );
+
+  static String? _idOf(Map<String, dynamic>? uploaded) =>
+      (uploaded?['attachmentId'] ?? uploaded?['id']) as String?;
+
+  static MessageAttachment _uploaded(
+    MessageAttachment attachment,
+    String id,
+    Map<String, dynamic>? uploaded,
+    int size,
+    EncryptedAttachment encrypted,
+  ) => attachment.copyWith(
+    id: id,
+    url: uploaded?['url'] as String?,
+    size: size,
+    key: base64Encode(encrypted.key),
+    digest: base64Encode(encrypted.digest),
+  );
 
   /// The file of [attachment] in the message [messageId]: already on this
   /// device, or downloaded, checked against its digest and decrypted.

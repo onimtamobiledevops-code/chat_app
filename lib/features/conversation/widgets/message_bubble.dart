@@ -5,6 +5,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import 'attachment_view.dart';
+import 'forward_button.dart';
 import 'message_actions.dart';
 import 'message_search.dart';
 import 'swipe_to_reply.dart';
@@ -59,6 +60,10 @@ class MessageBubble extends StatelessWidget {
   /// A photo was tapped: opens the chat's photos.
   final VoidCallback? onOpenPhoto;
 
+  /// Photos and videos: forwards it, from a button beside it as on
+  /// WhatsApp.
+  final VoidCallback? onForward;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -77,6 +82,7 @@ class MessageBubble extends StatelessWidget {
     this.highlighted = false,
     this.searchQuery,
     this.onOpenPhoto,
+    this.onForward,
   });
 
   @override
@@ -333,38 +339,43 @@ class MessageBubble extends StatelessWidget {
       ),
     );
 
+    final onForward = this.onForward;
+    final content = reactions
+        // The reactions sit on the bubble's bottom edge, inside the
+        // stack so they can be tapped.
+        ? Stack(
+            alignment: isMe ? Alignment.bottomRight : Alignment.bottomLeft,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: bubble,
+              ),
+              Padding(
+                padding: EdgeInsets.only(
+                  left: isMe ? 0 : 12,
+                  right: isMe ? 12 : 0,
+                ),
+                child: _ReactionPill(
+                  reactions: message.reactions,
+                  myId: myId,
+                  onTap: onShowReactions,
+                ),
+              ),
+            ],
+          )
+        : bubble;
+
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: Padding(
         padding: EdgeInsets.only(
-          left: isMe ? 64 : 0,
-          right: isMe ? 0 : 64,
+          left: isMe && onForward == null ? ForwardGutter.width : 0,
+          right: !isMe && onForward == null ? ForwardGutter.width : 0,
           top: isFirstInGroup ? 8 : 2,
         ),
-        child: reactions
-            // The reactions sit on the bubble's bottom edge, inside the
-            // stack so they can be tapped.
-            ? Stack(
-                alignment: isMe ? Alignment.bottomRight : Alignment.bottomLeft,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: bubble,
-                  ),
-                  Padding(
-                    padding: EdgeInsets.only(
-                      left: isMe ? 0 : 12,
-                      right: isMe ? 12 : 0,
-                    ),
-                    child: _ReactionPill(
-                      reactions: message.reactions,
-                      myId: myId,
-                      onTap: onShowReactions,
-                    ),
-                  ),
-                ],
-              )
-            : bubble,
+        child: onForward == null
+            ? content
+            : ForwardGutter(isMe: isMe, onForward: onForward, child: content),
       ),
     );
   }

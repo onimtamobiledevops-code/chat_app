@@ -70,6 +70,7 @@ dependencies:
   connectivity_plus: ^7.0.0
   flutter_local_notifications: ^22.3.3
   cloud_firestore: ^7.1.0
+  gal: ^2.3.3
 
 dev_dependencies:
   flutter_test:

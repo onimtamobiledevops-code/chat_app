@@ -187,6 +187,63 @@ void main() {
     expect(await receiver.existing('m1'), isNull);
   });
 
+  test('photos sent together go up in one request, in order', () async {
+    final root = await Directory.systemTemp.createTemp('attachments');
+    addTearDown(() => root.delete(recursive: true));
+    late String body;
+    final api = ApiClient(
+      baseUrl: 'https://chat.test/api',
+      httpClient: MockClient((request) async {
+        expect(request.url.path, '/api/chats/c1/upload/multiple');
+        body = latin1.decode(request.bodyBytes);
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'count': 3,
+            'attachments': [
+              {'attachmentId': 'a1', 'url': '/uploads/a1', 'kind': 'image'},
+              {'attachmentId': 'a2', 'url': '/uploads/a2', 'kind': 'video'},
+              {'id': 'a3', 'url': '/uploads/a3', 'kind': 'image'},
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    final files = AttachmentRepository(api, root: () async => root);
+    final kinds = [
+      AttachmentKind.image,
+      AttachmentKind.video,
+      AttachmentKind.image,
+    ];
+    final picked = [
+      for (final (i, kind) in kinds.indexed)
+        MessageAttachment(
+          kind: kind,
+          fileName: 'p$i.jpg',
+          localPath: await files.keep(
+            'm$i',
+            'p$i.jpg',
+            Uint8List.fromList(utf8.encode('PLAIN $i' * 50)),
+          ),
+        ),
+    ];
+
+    final uploaded = await files.uploadAll('c1', picked);
+
+    expect([for (final file in uploaded) file.id], ['a1', 'a2', 'a3']);
+    expect(uploaded[1].url, '/uploads/a2');
+    expect(uploaded.map((file) => file.key), everyElement(isNotNull));
+    expect(uploaded.map((file) => file.key).toSet(), hasLength(3));
+    // `files` and `kinds` repeated, in the same order; only ciphertext.
+    expect('name="files"'.allMatches(body), hasLength(3));
+    final sent = RegExp(
+      r'name="kinds"\r\n\r\n(\w+)',
+    ).allMatches(body).map((m) => m.group(1));
+    expect(sent, ['image', 'video', 'image']);
+    expect(body, isNot(contains('PLAIN')));
+  });
+
   group('GroupsRepository', () {
     test('sends members as a JSON array in a string', () async {
       late String body;

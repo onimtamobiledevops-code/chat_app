@@ -12,6 +12,7 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../view/video_player_screen.dart';
 import 'open_in_app.dart';
+import 'save_to_gallery.dart';
 import 'voice_note_view.dart';
 
 /// A sharp first frame of a video on this device, for its bubble.
@@ -38,6 +39,10 @@ class AttachmentView extends ConsumerStatefulWidget {
   /// this photo alone.
   final VoidCallback? onOpenPhoto;
 
+  /// A photo or video in an album: fills its square instead of keeping
+  /// its own shape.
+  final bool tile;
+
   const AttachmentView({
     super.key,
     required this.message,
@@ -46,6 +51,7 @@ class AttachmentView extends ConsumerStatefulWidget {
     this.author,
     this.footer,
     this.onOpenPhoto,
+    this.tile = false,
   });
 
   @override
@@ -201,53 +207,61 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     };
   }
 
-  Widget _image() => ConstrainedBox(
-    constraints: const BoxConstraints(maxWidth: 260, maxHeight: 340),
-    child: AspectRatio(
-      aspectRatio: _attachment.aspectRatio,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: FutureBuilder<File>(
-          future: _file,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return _Placeholder(
-                child: TextButton.icon(
-                  onPressed: _retry,
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Retry'),
-                ),
-              );
-            }
-            final file = snapshot.data;
-            if (file == null) {
-              return const _Placeholder(
-                child: SizedBox.square(
-                  dimension: 28,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                ),
-              );
-            }
-            return GestureDetector(
-              onTap:
-                  widget.onOpenPhoto ??
-                  () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ImageViewer(file: file, title: _from),
-                    ),
-                  ),
-              child: Image.file(
-                file,
-                fit: BoxFit.cover,
-                cacheWidth: 720,
-                errorBuilder: (_, _, _) => const _Placeholder(
-                  child: Icon(Icons.broken_image_outlined, size: 36),
+  /// A photo or video as big as a bubble allows, in its own shape; or, in
+  /// an album, filling its square.
+  Widget _frame(Widget child) => widget.tile
+      ? ClipRRect(borderRadius: BorderRadius.circular(6), child: child)
+      : ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 260, maxHeight: 340),
+          child: AspectRatio(
+            aspectRatio: _attachment.aspectRatio,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: child,
+            ),
+          ),
+        );
+
+  Widget _image() => _frame(
+    FutureBuilder<File>(
+      future: _file,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _Placeholder(
+            child: TextButton.icon(
+              onPressed: _retry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Retry'),
+            ),
+          );
+        }
+        final file = snapshot.data;
+        if (file == null) {
+          return const _Placeholder(
+            child: SizedBox.square(
+              dimension: 28,
+              child: CircularProgressIndicator(strokeWidth: 2.5),
+            ),
+          );
+        }
+        return GestureDetector(
+          onTap:
+              widget.onOpenPhoto ??
+              () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => ImageViewer(file: file, title: _from),
                 ),
               ),
-            );
-          },
-        ),
-      ),
+          child: Image.file(
+            file,
+            fit: BoxFit.cover,
+            cacheWidth: widget.tile ? 400 : 720,
+            errorBuilder: (_, _, _) => const _Placeholder(
+              child: Icon(Icons.broken_image_outlined, size: 36),
+            ),
+          ),
+        );
+      },
     ),
   );
 
@@ -259,68 +273,60 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     final picture =
         (kept == null ? null : ref.watch(_posterProvider(kept.path)).value) ??
         _thumbnail;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 260, maxHeight: 340),
-      child: AspectRatio(
-        aspectRatio: attachment.aspectRatio,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: FutureBuilder<File>(
-            future: _file,
-            builder: (context, snapshot) {
-              final loading =
-                  _file != null &&
-                  snapshot.connectionState != ConnectionState.done;
-              final size = attachment.size;
-              return GestureDetector(
-                onTap: loading ? null : _playVideo,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (picture != null)
-                      Image.memory(
-                        picture,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => const _VideoBackdrop(),
-                      )
-                    else
-                      const _VideoBackdrop(),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: _VideoLength(seconds: attachment.durationSeconds),
-                    ),
-                    Center(
-                      child: loading
-                          ? const _Disc(
-                              child: Padding(
-                                padding: EdgeInsets.all(14),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.5,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            )
-                          : kept != null || snapshot.hasData
-                          ? const _Disc(
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                color: Colors.white,
-                                size: 36,
-                              ),
-                            )
-                          : _DownloadPill(
-                              label: size == null ? null : formatBytes(size),
-                            ),
-                    ),
-                  ],
+    return _frame(
+      FutureBuilder<File>(
+        future: _file,
+        builder: (context, snapshot) {
+          final loading =
+              _file != null && snapshot.connectionState != ConnectionState.done;
+          final size = attachment.size;
+          return GestureDetector(
+            onTap: loading ? null : _playVideo,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (picture != null)
+                  Image.memory(
+                    picture,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => const _VideoBackdrop(),
+                  )
+                else
+                  const _VideoBackdrop(),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _VideoLength(seconds: attachment.durationSeconds),
                 ),
-              );
-            },
-          ),
-        ),
+                Center(
+                  child: loading
+                      ? const _Disc(
+                          child: Padding(
+                            padding: EdgeInsets.all(14),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Colors.white,
+                            ),
+                          ),
+                        )
+                      : kept != null || snapshot.hasData
+                      ? const _Disc(
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            color: Colors.white,
+                            size: 36,
+                          ),
+                        )
+                      : _DownloadPill(
+                          label: size == null ? null : formatBytes(size),
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -553,6 +559,7 @@ class ImageViewer extends StatelessWidget {
       backgroundColor: Colors.black,
       foregroundColor: Colors.white,
       title: title == null ? null : Text(title!),
+      actions: [SaveToGalleryButton(video: false, file: (_) async => file)],
     ),
     body: Center(
       child: InteractiveViewer(

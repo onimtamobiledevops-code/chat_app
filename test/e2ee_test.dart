@@ -711,6 +711,44 @@ void main() {
     expect(server.historyFetches, 1);
   });
 
+  test('photos sent together say which album they are in', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    await alicePhone.bootstrap(_account(alice));
+    await alicePhone.setUpHistory(_account(alice), aliceCode);
+    await bobPhone.bootstrap(_account(bob));
+    await bobPhone.setUpHistory(_account(bob), bobCode);
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    const messageId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+    await chatsOf(alice, alicePhone).send(
+      FakeServer.chatId,
+      Message(
+        id: messageId,
+        text: 'Galle',
+        time: DateTime.now(),
+        isMe: true,
+        albumId: 'album-1',
+      ),
+    );
+
+    final received = await chatsOf(
+      bob,
+      bobPhone,
+    ).fetchMessage(FakeServer.chatId, messageId);
+    expect(received?.text, 'Galle');
+    expect(received?.albumId, 'album-1');
+  });
+
   test('a phone with history never sets it up again over it', () async {
     final server = FakeServer();
     final phone = _phone(server, alice);

@@ -636,6 +636,11 @@ class Message {
   /// Group members named with "@".
   final List<Mention> mentions;
 
+  /// Shared by photos and videos picked and sent together, one message
+  /// each; the chat shows four or more in a row as one album, as on
+  /// WhatsApp.
+  final String? albumId;
+
   const Message({
     required this.id,
     required this.text,
@@ -652,6 +657,7 @@ class Message {
     this.isForwarded = false,
     this.reactions = const [],
     this.mentions = const [],
+    this.albumId,
   });
 
   /// Whether [userId] is named with "@".
@@ -702,6 +708,7 @@ class Message {
     isForwarded: isForwarded,
     reactions: reactions ?? this.reactions,
     mentions: mentions ?? this.mentions,
+    albumId: albumId,
   );
 }
 

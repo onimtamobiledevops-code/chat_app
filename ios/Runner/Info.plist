@@ -44,6 +44,8 @@
 	<string>ChatWBee checks which of your contacts' phone numbers are on ChatWBee, so you can chat with them.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record voice messages to send in your chats, and talk in voice and video calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save photos and videos from your chats to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos and videos to send, a photo for your profile or a group, or your chat wallpaper.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
