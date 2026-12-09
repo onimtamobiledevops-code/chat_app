@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// [child], a photo or video bubble, with WhatsApp's round forward button
-/// in the empty space beside it: left of the user's own, right of others'.
+/// [child], a photo, video or document bubble, with WhatsApp's round
+/// forward button in the empty space beside it: left of the user's own,
+/// right of others'.
 class ForwardGutter extends StatelessWidget {
   /// The empty space bubbles leave on their other side.
   static const width = 64.0;

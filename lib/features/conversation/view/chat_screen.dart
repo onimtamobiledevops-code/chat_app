@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/media/media_info.dart';
+import '../../../core/media/pdf_preview.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/notifications/message_notifications.dart';
 import '../../../core/theme/app_theme.dart';
@@ -181,12 +182,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
-  /// WhatsApp's quick forward button, beside photos and videos that can
-  /// be forwarded: all of them, for an album.
+  /// WhatsApp's quick forward button, beside photos, videos and documents
+  /// that can be forwarded: all of them, for an album.
   static bool _canForwardFast(List<Message> messages) => messages.every(
     (m) =>
         (m.attachment?.kind == AttachmentKind.image ||
-            m.attachment?.kind == AttachmentKind.video) &&
+            m.attachment?.kind == AttachmentKind.video ||
+            m.attachment?.kind == AttachmentKind.file) &&
         actionsFor(m).contains(MessageAction.forward),
   );
 
@@ -604,6 +606,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     thumbnail: picked.thumbnail == null
         ? null
         : base64Encode(picked.thumbnail!),
+    pages: picked.pages,
     localPath: path,
   );
 
@@ -672,11 +675,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
     final bytes = await file.readAsBytes();
     if (bytes.length > AttachmentRepository.maxBytes) throw _tooBig;
+    // As on WhatsApp: a PDF's bubble shows its first page.
+    final pdf = !audio && PdfPreviews.isPdf(file.name)
+        ? await PdfPreviews.of(bytes)
+        : null;
     return PickedAttachment(
       name: file.name,
       kind: audio ? AttachmentKind.audio : AttachmentKind.file,
       size: bytes.length,
       bytes: bytes,
+      thumbnail: pdf?.thumbnail,
+      pages: pdf?.pages,
     );
   }
 

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/media/media_info.dart';
+import '../../../core/media/pdf_preview.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
@@ -18,6 +19,12 @@ import 'voice_note_view.dart';
 /// A sharp first frame of a video on this device, for its bubble.
 final _posterProvider = FutureProvider.autoDispose.family<Uint8List?, String>(
   (ref, path) => VideoFrames.first(path),
+);
+
+/// The first page and length of a PDF on this device, for a bubble whose
+/// payload didn't say.
+final _pdfProvider = FutureProvider.autoDispose.family<PdfDetails, String>(
+  (ref, path) => PdfPreviews.ofFile(path),
 );
 
 /// The file of a message: a photo, a video, a voice note, or a card for
@@ -61,10 +68,11 @@ class AttachmentView extends ConsumerStatefulWidget {
 class _AttachmentViewState extends ConsumerState<AttachmentView> {
   Future<File>? _file;
 
-  /// A video already on this device: sent from here, or downloaded.
+  /// A video, or a PDF to draw, already on this device: sent from here,
+  /// or downloaded.
   File? _kept;
 
-  /// The video's thumbnail from the payload, decoded once.
+  /// The video's or PDF's thumbnail from the payload, decoded once.
   Uint8List? _thumbnail;
 
   MessageAttachment get _attachment => widget.message.attachment!;
@@ -75,12 +83,20 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
 
   bool get _isVideo => _attachment.kind == AttachmentKind.video;
 
+  bool get _isPdf =>
+      _attachment.kind == AttachmentKind.file &&
+      PdfPreviews.isPdf(_attachment.fileName, mime: _attachment.mime);
+
+  /// A PDF whose payload has no picture of it: drawn here once it's on
+  /// this device.
+  bool get _drawsPdf => _isPdf && _attachment.thumbnail == null;
+
   @override
   void initState() {
     super.initState();
     _thumbnail = _decode(_attachment.thumbnail);
     if (_loadsAtOnce) _load();
-    if (_isVideo) _findKept();
+    if (_isVideo || _drawsPdf) _findKept();
   }
 
   @override
@@ -95,7 +111,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
       _file = null;
       _kept = null;
       if (_loadsAtOnce) _load();
-      if (_isVideo) _findKept();
+      if (_isVideo || _drawsPdf) _findKept();
     }
   }
 
@@ -118,7 +134,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
                 .existing(widget.message.id);
       if (mounted && kept != null) setState(() => _kept = kept);
     } on Object catch (e) {
-      debugPrint('Could not look for the video: $e');
+      debugPrint('Could not look for the file: $e');
     }
   }
 
@@ -136,6 +152,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
     setState(() {});
     try {
       final file = await loading;
+      if (_drawsPdf && mounted) setState(() => _kept = file);
       final problem = await openInAnotherApp(ref, file, mime: _attachment.mime);
       if (problem != null && mounted) _tell(problem);
     } catch (e) {
@@ -203,6 +220,7 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
         metaColor: widget.metaColor,
         onRetry: _retry,
       ),
+      AttachmentKind.file => _document(),
       _ => _fileCard(),
     };
   }
@@ -329,6 +347,51 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
         },
       ),
     );
+  }
+
+  /// As on WhatsApp: the top of a PDF's first page, over the file's name,
+  /// pages, size and type.
+  Widget _document() {
+    final attachment = _attachment;
+    final kept = _kept;
+    final drawn = kept == null || !_drawsPdf
+        ? null
+        : ref.watch(_pdfProvider(kept.path)).value;
+    return FutureBuilder<File>(
+      future: _file,
+      builder: (context, snapshot) {
+        final loading =
+            _file != null && snapshot.connectionState != ConnectionState.done;
+        return _DocumentCard(
+          picture: _thumbnail ?? drawn?.thumbnail,
+          name: attachment.fileName ?? attachment.kind.label,
+          details: _documentDetails(
+            attachment,
+            pages: attachment.pages ?? drawn?.pages,
+          ),
+          isPdf: _isPdf,
+          color: widget.textColor,
+          metaColor: widget.metaColor,
+          loading: loading,
+          onTap: loading ? null : _openExternally,
+        );
+      },
+    );
+  }
+
+  /// E.g. "3 pages • 556 KB • PDF", as WhatsApp writes it.
+  static String _documentDetails(MessageAttachment attachment, {int? pages}) {
+    final size = attachment.size;
+    final name = attachment.fileName ?? '';
+    final dot = name.lastIndexOf('.');
+    final type = dot > 0 && name.length - dot <= 6
+        ? name.substring(dot + 1).toUpperCase()
+        : '';
+    return [
+      if (pages != null && pages > 0) '$pages ${pages == 1 ? 'page' : 'pages'}',
+      if (size != null) formatBytes(size),
+      if (type.isNotEmpty) type,
+    ].join(' • ');
   }
 
   Widget _fileCard() {
@@ -543,6 +606,122 @@ class _FileCard extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// A document as WhatsApp shows one: a PDF's first page, if there's a
+/// picture of it, over its name and details.
+class _DocumentCard extends StatelessWidget {
+  final Uint8List? picture;
+  final String name;
+  final String details;
+  final bool isPdf;
+  final Color color;
+  final Color metaColor;
+  final bool loading;
+  final VoidCallback? onTap;
+
+  const _DocumentCard({
+    required this.picture,
+    required this.name,
+    required this.details,
+    required this.isPdf,
+    required this.color,
+    required this.metaColor,
+    this.loading = false,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final picture = this.picture;
+    return SizedBox(
+      width: 260,
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (picture != null)
+                AspectRatio(
+                  aspectRatio: PdfPreviews.aspectRatio,
+                  child: ColoredBox(
+                    color: Colors.white,
+                    child: Image.memory(
+                      picture,
+                      key: const ValueKey('document-picture'),
+                      fit: BoxFit.cover,
+                      alignment: Alignment.topCenter,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: Row(
+                  children: [
+                    if (picture == null) ...[
+                      Icon(
+                        isPdf
+                            ? Icons.picture_as_pdf_rounded
+                            : Icons.insert_drive_file_rounded,
+                        color: isPdf ? const Color(0xFFE53935) : color,
+                        size: 34,
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: color,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          if (details.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              details,
+                              style: TextStyle(
+                                color: metaColor,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (loading) ...[
+                      const SizedBox(width: 10),
+                      SizedBox.square(
+                        dimension: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: color,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// A photo, full screen, to zoom into.

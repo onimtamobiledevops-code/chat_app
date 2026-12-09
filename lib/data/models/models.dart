@@ -431,9 +431,12 @@ class MessageAttachment {
   final int? width;
   final int? height;
 
-  /// Base64 JPEG of a video's first frame, small, so its bubble shows a
-  /// picture before the video is downloaded.
+  /// Base64 JPEG, small, so its bubble shows a picture before the file is
+  /// downloaded: a video's first frame, or the top of a PDF's first page.
   final String? thumbnail;
+
+  /// PDFs: how many pages.
+  final int? pages;
 
   /// Voice notes: how loud each part is, 0–100, to draw the waveform.
   final List<int>? waveform;
@@ -454,6 +457,7 @@ class MessageAttachment {
     this.width,
     this.height,
     this.thumbnail,
+    this.pages,
     this.waveform,
     this.localPath,
   });
@@ -477,6 +481,7 @@ class MessageAttachment {
     width: _int(json['width']),
     height: _int(json['height']),
     thumbnail: json['thumbnail'] as String?,
+    pages: _int(json['pages']),
     waveform: _waveform(json['waveform']),
   );
 
@@ -518,6 +523,7 @@ class MessageAttachment {
     'height': ?height,
     'durationSeconds': ?durationSeconds,
     'thumbnail': ?thumbnail,
+    'pages': ?pages,
     'waveform': ?(waveform == null
         ? null
         : base64Encode([for (final level in waveform!) level.clamp(0, 100)])),
@@ -554,6 +560,7 @@ class MessageAttachment {
     width: width,
     height: height,
     thumbnail: thumbnail,
+    pages: pages,
     waveform: waveform,
     localPath: localPath ?? this.localPath,
   );

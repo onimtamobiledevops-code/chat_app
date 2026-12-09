@@ -2509,6 +2509,47 @@ void main() {
     expect(chats.forwardedAlbums.toSet(), hasLength(1));
   });
 
+  testWidgets('a document has the forward button beside it too', (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats, attachments: _FakeAttachments());
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final screen = find.byType(ChatScreen);
+    final chatId = tester.widget<ChatScreen>(screen).chatId;
+    final container = ProviderScope.containerOf(tester.element(screen));
+
+    unawaited(
+      container
+          .read(conversationProvider(chatId).notifier)
+          .sendAttachment(
+            messageId: 'doc-1',
+            attachment: const MessageAttachment(
+              kind: AttachmentKind.file,
+              fileName: 'notes.pdf',
+              mime: 'application/pdf',
+              size: 3,
+              pages: 2,
+              localPath: '/kept/notes.pdf',
+            ),
+            caption: '',
+          ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('2 pages • 3 B • PDF'), findsOneWidget);
+    expect(find.byTooltip('Forward'), findsOneWidget);
+    await tester.tap(find.byTooltip('Forward'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+    expect([for (final m in chats.forwarded['c1']!) m.id], ['doc-1']);
+  });
+
   testWidgets('with calling off on the server, a chat has no call buttons', (
     tester,
   ) async {

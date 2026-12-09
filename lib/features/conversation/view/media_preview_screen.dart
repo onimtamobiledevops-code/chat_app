@@ -25,9 +25,13 @@ class PickedAttachment {
   final int? width;
   final int? height;
 
-  /// Videos: a small first frame and the length.
+  /// Videos: a small first frame and the length. PDFs: the top of the
+  /// first page.
   final Uint8List? thumbnail;
   final int? seconds;
+
+  /// PDFs: how many pages.
+  final int? pages;
 
   const PickedAttachment({
     required this.name,
@@ -39,6 +43,7 @@ class PickedAttachment {
     this.height,
     this.thumbnail,
     this.seconds,
+    this.pages,
   }) : assert(bytes != null || path != null);
 
   Future<Uint8List> read() async => bytes ?? await File(path!).readAsBytes();
