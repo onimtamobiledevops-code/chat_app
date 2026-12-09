@@ -32,6 +32,21 @@ String formatBytes(int bytes) {
   return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
+/// A document's details as WhatsApp writes them under its name, e.g.
+/// "3 pages • 556 KB • PDF".
+String documentDetails({String? fileName, int? size, int? pages}) {
+  final name = fileName ?? '';
+  final dot = name.lastIndexOf('.');
+  final type = dot > 0 && name.length - dot <= 6
+      ? name.substring(dot + 1).toUpperCase()
+      : '';
+  return [
+    if (pages != null && pages > 0) '$pages ${pages == 1 ? 'page' : 'pages'}',
+    if (size != null) formatBytes(size),
+    if (type.isNotEmpty) type,
+  ].join(' • ');
+}
+
 /// E.g. "0:07" or "12:30".
 String formatDuration(Duration duration) {
   final minutes = duration.inMinutes;

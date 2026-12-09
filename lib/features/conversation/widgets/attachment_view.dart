@@ -365,8 +365,9 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
         return _DocumentCard(
           picture: _thumbnail ?? drawn?.thumbnail,
           name: attachment.fileName ?? attachment.kind.label,
-          details: _documentDetails(
-            attachment,
+          details: documentDetails(
+            fileName: attachment.fileName,
+            size: attachment.size,
             pages: attachment.pages ?? drawn?.pages,
           ),
           isPdf: _isPdf,
@@ -377,21 +378,6 @@ class _AttachmentViewState extends ConsumerState<AttachmentView> {
         );
       },
     );
-  }
-
-  /// E.g. "3 pages • 556 KB • PDF", as WhatsApp writes it.
-  static String _documentDetails(MessageAttachment attachment, {int? pages}) {
-    final size = attachment.size;
-    final name = attachment.fileName ?? '';
-    final dot = name.lastIndexOf('.');
-    final type = dot > 0 && name.length - dot <= 6
-        ? name.substring(dot + 1).toUpperCase()
-        : '';
-    return [
-      if (pages != null && pages > 0) '$pages ${pages == 1 ? 'page' : 'pages'}',
-      if (size != null) formatBytes(size),
-      if (type.isNotEmpty) type,
-    ].join(' • ');
   }
 
   Widget _fileCard() {

@@ -529,6 +529,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             fileName: picked.name,
             kind: picked.kind,
             path: picked.path,
+            pages: picked.pages,
+            // Only PDFs that could be read have pages.
+            firstPage: picked.pages == null
+                ? null
+                : PdfPreviews.firstPage(bytes),
           ),
         ),
       );

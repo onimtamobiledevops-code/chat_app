@@ -29,13 +29,36 @@ abstract final class PdfPreviews {
   static Future<PdfDetails> ofFile(String path) =>
       _read(() => PdfDocument.openFile(path));
 
+  /// The whole first page of the PDF in [bytes], [width] px wide, to show
+  /// before it's sent; `null` if it can't be drawn.
+  static Future<Uint8List?> firstPage(
+    Uint8List bytes, {
+    int width = 1080,
+  }) async {
+    PdfDocument? document;
+    try {
+      document = await PdfDocument.openData(bytes);
+      return await _render(document, width, 90);
+    } on Object catch (e) {
+      debugPrint('Could not draw the PDF: $e');
+      return null;
+    } finally {
+      await _close(document);
+    }
+  }
+
   static Future<PdfDetails> _read(Future<PdfDocument> Function() open) async {
     PdfDocument? document;
     try {
       document = await open();
       Uint8List? thumbnail;
       for (final (width, quality) in [(480, 70), (320, 55)]) {
-        thumbnail = await _top(document, width, quality);
+        thumbnail = await _render(
+          document,
+          width,
+          quality,
+          aspectRatio: aspectRatio,
+        );
         if (thumbnail == null || thumbnail.length <= _maxThumbnailBytes) break;
       }
       if (thumbnail != null && thumbnail.length > _maxThumbnailBytes) {
@@ -47,18 +70,24 @@ abstract final class PdfPreviews {
       debugPrint('Could not read the PDF: $e');
       return (thumbnail: null, pages: null);
     } finally {
-      try {
-        await document?.close();
-      } on Object catch (_) {}
+      await _close(document);
     }
   }
 
-  /// A JPEG of the top of the first page, [width] px wide.
-  static Future<Uint8List?> _top(
+  static Future<void> _close(PdfDocument? document) async {
+    try {
+      await document?.close();
+    } on Object catch (_) {}
+  }
+
+  /// A JPEG of the first page, [width] px wide: all of it, or only its top
+  /// in this [aspectRatio].
+  static Future<Uint8List?> _render(
     PdfDocument document,
     int width,
-    int quality,
-  ) async {
+    int quality, {
+    double? aspectRatio,
+  }) async {
     final page = await document.getPage(1);
     try {
       if (page.width <= 0 || page.height <= 0) return null;
@@ -69,12 +98,14 @@ abstract final class PdfPreviews {
         format: PdfPageImageFormat.jpeg,
         backgroundColor: '#FFFFFF',
         quality: quality,
-        cropRect: Rect.fromLTWH(
-          0,
-          0,
-          width.toDouble(),
-          math.min(height, (width / aspectRatio).roundToDouble()),
-        ),
+        cropRect: aspectRatio == null
+            ? null
+            : Rect.fromLTWH(
+                0,
+                0,
+                width.toDouble(),
+                math.min(height, (width / aspectRatio).roundToDouble()),
+              ),
       );
       return image?.bytes;
     } finally {

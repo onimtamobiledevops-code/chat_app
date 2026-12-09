@@ -3,12 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/media/pdf_preview.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import 'video_player_screen.dart';
 
-/// Shows a picked file before sending, with a caption box. Pops with the
-/// caption (maybe empty), or `null` if the user goes back.
+/// Shows a picked file before sending, with a caption box. A document
+/// shows as on WhatsApp: a PDF's first page, or a big icon, over its name
+/// and details. Pops with the caption (maybe empty), or `null` if the user
+/// goes back.
 class AttachmentPreviewScreen extends StatefulWidget {
   final Uint8List bytes;
   final String fileName;
@@ -17,12 +20,19 @@ class AttachmentPreviewScreen extends StatefulWidget {
   /// A video's file, to play it here.
   final String? path;
 
+  /// PDFs: how many pages, and the first one drawn (`null` if it can't
+  /// be).
+  final int? pages;
+  final Future<Uint8List?>? firstPage;
+
   const AttachmentPreviewScreen({
     super.key,
     required this.bytes,
     required this.fileName,
     required this.kind,
     this.path,
+    this.pages,
+    this.firstPage,
   });
 
   @override
@@ -48,11 +58,16 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text(
-          video == null
-              ? widget.kind.label
-              : '${widget.kind.label} · ${formatBytes(widget.bytes.length)}',
+        leading: IconButton(
+          tooltip: 'Close',
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () => Navigator.of(context).pop(),
         ),
+        title: video != null
+            ? Text('${widget.kind.label} · ${formatBytes(widget.bytes.length)}')
+            : isImage
+            ? Text(widget.kind.label)
+            : null,
       ),
       body: Column(
         children: [
@@ -73,37 +88,12 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
                         ),
                       ),
                     )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          switch (widget.kind) {
-                            AttachmentKind.video =>
-                              Icons.movie_creation_outlined,
-                            AttachmentKind.audio => Icons.audiotrack_rounded,
-                            _ => Icons.insert_drive_file_outlined,
-                          },
-                          color: Colors.white70,
-                          size: 72,
-                        ),
-                        const SizedBox(height: 16),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Text(
-                            widget.fileName,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          formatBytes(widget.bytes.length),
-                          style: const TextStyle(color: Colors.white54),
-                        ),
-                      ],
+                  : _Document(
+                      fileName: widget.fileName,
+                      kind: widget.kind,
+                      size: widget.bytes.length,
+                      pages: widget.pages,
+                      firstPage: widget.firstPage,
                     ),
             ),
           ),
@@ -138,6 +128,131 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// A document as WhatsApp shows one before it's sent: a PDF's first page
+/// like a sheet of paper, or a big icon, over its name and details.
+class _Document extends StatelessWidget {
+  final String fileName;
+  final AttachmentKind kind;
+  final int size;
+  final int? pages;
+  final Future<Uint8List?>? firstPage;
+
+  const _Document({
+    required this.fileName,
+    required this.kind,
+    required this.size,
+    this.pages,
+    this.firstPage,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final firstPage = this.firstPage;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(32, 16, 32, 16),
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: firstPage == null
+                  ? _icon()
+                  : FutureBuilder<Uint8List?>(
+                      future: firstPage,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState != ConnectionState.done) {
+                          return const _Paper();
+                        }
+                        final page = snapshot.data;
+                        return page == null ? _icon() : _Paper(page: page);
+                      },
+                    ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            fileName,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            documentDetails(fileName: fileName, size: size, pages: pages),
+            style: const TextStyle(color: Colors.white54, fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _icon() {
+    if (kind == AttachmentKind.audio) {
+      return const Icon(
+        Icons.audiotrack_rounded,
+        color: Colors.white70,
+        size: 96,
+      );
+    }
+    final isPdf = PdfPreviews.isPdf(fileName);
+    return Icon(
+      isPdf ? Icons.picture_as_pdf_rounded : Icons.insert_drive_file_rounded,
+      color: isPdf ? const Color(0xFFE53935) : Colors.white70,
+      size: 96,
+    );
+  }
+}
+
+/// A PDF's page like a sheet of paper; without one, a blank sheet while
+/// it's drawn.
+class _Paper extends StatelessWidget {
+  final Uint8List? page;
+
+  const _Paper({this.page});
+
+  @override
+  Widget build(BuildContext context) {
+    final page = this.page;
+    final sheet = BoxDecoration(
+      color: page == null ? Colors.white12 : Colors.white,
+      borderRadius: BorderRadius.circular(4),
+      boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 12)],
+    );
+    if (page == null) {
+      return AspectRatio(
+        // A4.
+        aspectRatio: 1 / 1.414,
+        child: DecoratedBox(
+          decoration: sheet,
+          child: const Center(
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: Colors.white70,
+            ),
+          ),
+        ),
+      );
+    }
+    return DecoratedBox(
+      decoration: sheet,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Image.memory(
+          page,
+          key: const ValueKey('pdf-page'),
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
       ),
     );
   }
