@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
+import '../../../data/models/status_models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -13,6 +14,8 @@ import '../../conversation/view/chat_screen.dart';
 import '../../groups/view/new_group_screen.dart';
 import '../../push/open_chat.dart';
 import '../../settings/view/settings_screen.dart';
+import '../../status/providers/statuses_provider.dart';
+import '../../status/view/status_screen.dart';
 import '../providers/chats_provider.dart';
 import '../widgets/chat_tile.dart';
 
@@ -26,7 +29,9 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   // Purely local UI state, so it stays out of Riverpod.
   int _tab = 0;
+  static const _statusTab = 1;
   final _searchController = TextEditingController();
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -34,9 +39,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // Home is built again after every unlock: show what's new since. After
     // the first frame, as providers can't change while widgets build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(chatsProvider.notifier).refresh();
+      if (!mounted) return;
+      ref.read(chatsProvider.notifier).refresh();
+      ref.read(statusesProvider.notifier).refresh();
       _openRequested();
     });
+    // Back from a picker or another app without locking: new statuses
+    // only show when asked for (MOBILE_INTEGRATION §6).
+    _lifecycle = AppLifecycleListener(
+      onShow: () {
+        if (mounted && (ref.read(authProvider).value?.canUseApp ?? false)) {
+          ref.read(statusesProvider.notifier).refresh();
+        }
+      },
+    );
   }
 
   /// The chat of a notification the user tapped, maybe before unlocking.
@@ -60,6 +76,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -141,14 +158,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final query = ref.watch(searchQueryProvider);
     final unread = ref.watch(totalUnreadProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
+    final newStatuses = ref.watch(
+      statusesProvider.select(
+        (feed) => feed.value?.people.any((p) => p.hasUnviewed) ?? false,
+      ),
+    );
 
     return Scaffold(
-      body: _tab == 3
+      body: _tab == 4
           ? const SettingsScreen()
-          : _tab == 2
+          : _tab == 3
           ? const ContactsScreen()
-          : _tab == 1
+          : _tab == 2
           ? const CallsScreen()
+          : _tab == _statusTab
+          ? const StatusScreen()
           : SafeArea(
               bottom: false,
               child: CustomScrollView(
@@ -156,10 +180,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   SliverToBoxAdapter(child: _header(context)),
                   SliverToBoxAdapter(child: _searchBar()),
                   if (query.isEmpty) ...[
-                    const SliverToBoxAdapter(
-                      child: _SectionLabel('ACTIVE NOW'),
-                    ),
-                    const SliverToBoxAdapter(child: _ActiveRow()),
+                    const SliverToBoxAdapter(child: _SectionLabel('STATUS')),
+                    const SliverToBoxAdapter(child: _StatusRow()),
                   ],
                   SliverToBoxAdapter(
                     child: Container(
@@ -248,18 +270,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ],
               ),
             ),
-      floatingActionButton: _tab != 0
-          ? null
-          : FloatingActionButton(
-              tooltip: 'New chat',
-              onPressed: _newChat,
-              backgroundColor: Theme.of(context).colorScheme.primary,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: const Icon(Icons.edit_rounded),
-            ),
+      floatingActionButton: switch (_tab) {
+        0 => FloatingActionButton(
+          tooltip: 'New chat',
+          onPressed: _newChat,
+          backgroundColor: Theme.of(context).colorScheme.primary,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: const Icon(Icons.edit_rounded),
+        ),
+        _statusTab => const StatusButtons(),
+        _ => null,
+      },
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
@@ -276,6 +300,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: const Icon(Icons.chat_bubble_rounded),
             ),
             label: 'Chats',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: newStatuses,
+              child: const Icon(Icons.motion_photos_on_outlined),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: newStatuses,
+              child: const Icon(Icons.motion_photos_on_rounded),
+            ),
+            label: 'Status',
           ),
           const NavigationDestination(
             icon: Icon(Icons.call_outlined),
@@ -488,62 +523,79 @@ class _EmptyChats extends StatelessWidget {
   }
 }
 
-class _ActiveRow extends ConsumerWidget {
-  const _ActiveRow();
+/// Statuses, as on WhatsApp: the user's own first, then those not seen
+/// yet, then the rest. Tap one to watch.
+class _StatusRow extends ConsumerWidget {
+  const _StatusRow();
+
+  static const _size = 60.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final online = ref.watch(onlineUsersProvider);
+    final me = ref.watch(authProvider.select((auth) => auth.value?.user));
+    final feed = ref.watch(statusesProvider).value ?? StatusFeed.none;
+    final sending = ref.watch(statusesSendingProvider) > 0;
+    final (:recent, :viewed) = sortStatuses(feed.people);
+    final people = [...recent, ...viewed];
 
     return SizedBox(
       height: 100,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: online.length + 1,
+        itemCount: people.length + 1,
         separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (_, i) {
-          if (i == 0) return _addStory(context);
-          final u = online[i - 1];
-          return Column(
-            children: [
-              Avatar(user: u, size: 56, ring: true),
-              const SizedBox(height: 6),
-              Text(
-                u.name.split(' ').first,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
+          if (i == 0) {
+            return _item(
+              context,
+              photo: me == null
+                  ? const SizedBox.square(dimension: _size)
+                  : MyStatusPhoto(user: me, mine: feed.mine, size: _size),
+              label: sending ? 'Sending…' : 'My status',
+              onTap: () => openMyStatus(context, ref),
+            );
+          }
+          final person = people[i - 1];
+          return _item(
+            context,
+            photo: StatusRing(
+              user: person.user,
+              seen: [for (final update in person.updates) update.viewed],
+              size: _size,
+            ),
+            label: person.user.name.split(' ').first,
+            onTap: () => watchStatuses(context, people, i - 1),
           );
         },
       ),
     );
   }
 
-  Widget _addStory(BuildContext context) {
-    return Column(
-      children: [
-        Container(
-          width: 65,
-          height: 65,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: context.surface,
-            border: Border.all(
-              color: Theme.of(
-                context,
-              ).colorScheme.primary.withValues(alpha: 0.4),
-              width: 1.5,
+  Widget _item(
+    BuildContext context, {
+    required Widget photo,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: _size + 6,
+        child: Column(
+          children: [
+            photo,
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-          ),
-          child: Icon(
-            Icons.add_rounded,
-            color: Theme.of(context).colorScheme.primary,
-          ),
+          ],
         ),
-        const SizedBox(height: 6),
-        Text('Your story', style: Theme.of(context).textTheme.bodySmall),
-      ],
+      ),
     );
   }
 }

@@ -63,3 +63,16 @@ String formatLastSeen(DateTime t, {DateTime? now}) {
   if (days == 1) return 'last seen yesterday at ${formatClock(t)}';
   return 'last seen on ${t.day}/${t.month}/${t.year % 100}';
 }
+
+/// When a status was posted, as WhatsApp writes it: "Just now",
+/// "12 minutes ago", "Today, 9:41 AM" or "Yesterday, 9:41 AM".
+String formatStatusTime(DateTime t, {DateTime? now}) {
+  final at = now ?? DateTime.now();
+  final minutes = at.difference(t).inMinutes;
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) {
+    return '$minutes ${minutes == 1 ? 'minute' : 'minutes'} ago';
+  }
+  final days = DateUtils.dateOnly(at).difference(DateUtils.dateOnly(t)).inDays;
+  return '${days <= 0 ? 'Today' : 'Yesterday'}, ${formatClock(t)}';
+}

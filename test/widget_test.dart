@@ -35,6 +35,9 @@ import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
 import 'package:chat_app/features/realtime/realtime.dart';
+import 'package:chat_app/features/links/link_previews.dart';
+import 'package:chat_app/features/status/view/status_screen.dart';
+import 'package:chat_app/features/status/view/status_viewer_screen.dart';
 import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/features/push/push_handler.dart';
@@ -48,6 +51,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_face_liveness/flutter_face_liveness.dart'
     show DetectionStatus, LivenessAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -57,6 +61,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'call_fakes.dart';
 import 'fake_chats.dart';
 import 'fake_realtime.dart';
+import 'fake_statuses.dart';
 
 /// Stands in for Firebase Phone Auth and the ChatWBee API, including the
 /// server-side App PIN and device linking.
@@ -474,6 +479,7 @@ Future<FakeAuthRepository> _pumpApp(
   FakeMessageNotifications? notifications,
   FakePushService? push,
   AttachmentRepository? attachments,
+  List<Override> overrides = const [],
 }) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3;
@@ -528,6 +534,7 @@ Future<FakeAuthRepository> _pumpApp(
           faceChecks?.add(check);
           return check;
         }),
+        ...overrides,
       ],
       child: const ChatApp(),
     ),
@@ -3146,6 +3153,323 @@ void main() {
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
+  });
+
+  group('statuses', () {
+    Future<void> login(WidgetTester tester, FakeStatusServer server) async {
+      await _pumpApp(tester, api: ApiClient(httpClient: server.client));
+      await _login(tester);
+    }
+
+    Future<void> openTab(WidgetTester tester) async {
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Status'));
+      await tester.pumpAndSettle();
+    }
+
+    // Not pumpAndSettle while one plays: it would play them all.
+    Future<void> wait(WidgetTester tester, Duration time) async {
+      await tester.pump(time);
+      await tester.pump();
+    }
+
+    const opened = Duration(milliseconds: 500);
+    // A little over: one is done only once its time is past.
+    final shown = StatusViewerScreen.showFor + const Duration(milliseconds: 50);
+
+    testWidgets('new updates come first, play one after another and are '
+        'marked seen once', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text(
+              'k1',
+              'Morning run',
+              userId: '2',
+              ago: const Duration(hours: 2),
+            ),
+            FakeStatusServer.text('k2', 'Back home', userId: '2'),
+          ]),
+          FakeStatusServer.person('1', 'Nimali Perera', [
+            FakeStatusServer.text('n1', 'Old news', userId: '1', viewed: true),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      await openTab(tester);
+      expect(find.text('My status'), findsOneWidget);
+      expect(find.text('Tap to add a status update'), findsOneWidget);
+      double top(String text) => tester.getTopLeft(find.text(text)).dy;
+      expect(top('RECENT UPDATES'), lessThan(top('Kasun Silva')));
+      expect(top('Kasun Silva'), lessThan(top('VIEWED UPDATES')));
+      expect(top('VIEWED UPDATES'), lessThan(top('Nimali Perera')));
+
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      expect(find.text('Morning run'), findsOneWidget);
+      expect(server.requests, contains('POST /statuses/k1/view'));
+      await wait(tester, shown);
+      expect(find.text('Back home'), findsOneWidget);
+      expect(server.requests, contains('POST /statuses/k2/view'));
+
+      // Tap the left for the one before, which doesn't count again.
+      await tester.tapAt(const Offset(40, 400));
+      await wait(tester, opened);
+      expect(find.text('Morning run'), findsOneWidget);
+      await wait(tester, shown);
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(
+        server.requests.where((request) => request.endsWith('/view')),
+        hasLength(2),
+      );
+      // All seen: further down now.
+      expect(find.text('RECENT UPDATES'), findsNothing);
+      expect(top('VIEWED UPDATES'), lessThan(top('Kasun Silva')));
+    });
+
+    testWidgets('the home screen shows statuses where "Active now" was', (
+      tester,
+    ) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('+94770000001', 'Ann Fernando', [
+            FakeStatusServer.text(
+              'a1',
+              'Old news',
+              userId: '+94770000001',
+              viewed: true,
+              ago: const Duration(minutes: 5),
+            ),
+          ]),
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Morning run', userId: '2'),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      expect(find.text('ACTIVE NOW'), findsNothing);
+      expect(find.text('STATUS'), findsOneWidget);
+      expect(find.text('My status'), findsOneWidget);
+      // Online, but with no status: not there.
+      expect(find.text('Nimali'), findsNothing);
+      // Not seen yet first.
+      double left(String text) => tester.getTopLeft(find.text(text)).dx;
+      expect(left('My status'), lessThan(left('Kasun')));
+      expect(left('Kasun'), lessThan(left('Ann')));
+
+      await tester.tap(find.text('Kasun'));
+      await wait(tester, opened);
+      expect(find.text('Morning run'), findsOneWidget);
+      await wait(tester, shown);
+      expect(find.text('Old news'), findsOneWidget); // then the next one's
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+      expect(find.text('Messages'), findsOneWidget);
+      expect(server.requests, contains('POST /statuses/k1/view'));
+
+      // None of their own yet: what to post.
+      await tester.tap(find.text('My status'));
+      await tester.pumpAndSettle();
+      expect(find.text('Text'), findsOneWidget);
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('Gallery'), findsOneWidget);
+    });
+
+    testWidgets('posting a text status, seeing who saw it and deleting it', (
+      tester,
+    ) async {
+      final server = FakeStatusServer();
+      await login(tester, server);
+      await openTab(tester);
+      await tester.tap(find.byTooltip('Text status'));
+      await tester.pumpAndSettle();
+      expect(find.text(statusNotice), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Hello *world*');
+      await tester.tap(find.byTooltip('Background colour'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(jsonDecode(server.posted.single), {
+        'text': 'Hello *world*',
+        'backgroundColor': '#5B6EE1',
+      });
+      expect(find.text('Just now'), findsOneWidget);
+
+      server.viewers['new-0'] = [
+        {
+          'userId': '2',
+          'name': 'Kasun Silva',
+          'viewedAt': clock.now().toUtc().toIso8601String(),
+        },
+      ];
+      await tester.tap(find.text('My status'));
+      await wait(tester, opened);
+      expect(find.text('Hello world'), findsOneWidget); // without the stars
+      expect(server.requests.where((r) => r.endsWith('/view')), isEmpty);
+
+      // Paused while the list is open.
+      await tester.tap(find.byIcon(Icons.visibility_outlined));
+      await tester.pumpAndSettle();
+      expect(find.text('Viewed by 1'), findsOneWidget);
+      expect(find.text('Kasun Silva'), findsOneWidget);
+      await tester.tapAt(const Offset(40, 100));
+      await tester.pump(); // it closes from the next frame
+      await wait(tester, opened);
+      expect(find.text('Viewed by 1'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(StatusViewerScreen),
+          matching: find.text('1'), // seen by one
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(server.requests, contains('DELETE /statuses/new-0'));
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(find.text('Tap to add a status update'), findsOneWidget);
+    });
+
+    testWidgets('a link in a status shows a preview and opens in the '
+        'browser', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text(
+              'k1',
+              'New menu at https://ballys.lk/menu_2026 today',
+              userId: '2',
+            ),
+          ]),
+        ],
+      );
+      final asked = <String>[];
+      final launched = <Uri>[];
+      final previews = LinkPreviews(
+        client: MockClient((request) async {
+          asked.add('${request.url}');
+          return http.Response(
+            '<html><head><title>Ballys</title>'
+            '<meta property="og:title" content="Ballys menu">'
+            '<meta property="og:description" content="Food &amp; drinks">'
+            '</head><body></body></html>',
+            200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          );
+        }),
+      );
+      await _pumpApp(
+        tester,
+        api: ApiClient(httpClient: server.client),
+        overrides: [
+          linkPreviewsProvider.overrideWithValue(previews),
+          linkOpenerProvider.overrideWithValue((url) async {
+            launched.add(url);
+            return true;
+          }),
+        ],
+      );
+      await _login(tester);
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      // The "_" in the link is part of it, not formatting.
+      expect(
+        find.text('New menu at https://ballys.lk/menu_2026 today'),
+        findsOneWidget,
+      );
+      expect(find.text('Ballys menu'), findsOneWidget);
+      expect(find.text('Food & drinks'), findsOneWidget);
+      expect(find.text('ballys.lk'), findsOneWidget);
+      expect(asked, ['https://ballys.lk/menu_2026']);
+
+      await tester.tap(find.byKey(const ValueKey('link-preview')));
+      await tester.pump();
+      expect(launched, [Uri.parse('https://ballys.lk/menu_2026')]);
+      // Paused while the browser is open, and not locked on the way.
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await wait(tester, shown);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await wait(tester, opened);
+      expect(find.text('Ballys menu'), findsOneWidget);
+      expect(find.text('Enter your 4-digit PIN to log in'), findsNothing);
+      // On again once back.
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+      expect(find.byType(StatusViewerScreen), findsNothing);
+    });
+
+    testWidgets('a status goes as soon as its time is up, even on screen', (
+      tester,
+    ) async {
+      final server = FakeStatusServer(people: []);
+      await login(tester, server);
+      server.people.add(
+        FakeStatusServer.person('2', 'Kasun Silva', [
+          FakeStatusServer.text(
+            'k1',
+            'Ending soon',
+            userId: '2',
+            left: const Duration(seconds: 3),
+          ),
+          FakeStatusServer.text(
+            'k2',
+            'Still here',
+            userId: '2',
+            left: const Duration(minutes: 2),
+          ),
+        ]),
+      );
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      expect(find.text('Ending soon'), findsOneWidget);
+      await wait(tester, const Duration(seconds: 3));
+      // Before its 5 seconds were up.
+      expect(find.text('Still here'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kasun Silva'), findsOneWidget);
+      await wait(tester, const Duration(minutes: 2));
+      expect(find.text('Kasun Silva'), findsNothing);
+      expect(find.text('No updates yet'), findsOneWidget);
+    });
+
+    testWidgets('one the server no longer has is taken away', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Deleted meanwhile', userId: '2'),
+            FakeStatusServer.text('k2', 'Still here', userId: '2'),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      await openTab(tester);
+      server.gone.add('k1');
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      // Seeing it answered 404: on to the next at once.
+      expect(find.text('Still here'), findsOneWidget);
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+      expect(find.text('VIEWED UPDATES'), findsOneWidget);
+    });
   });
 
   group('realtime updates (Firestore)', () {

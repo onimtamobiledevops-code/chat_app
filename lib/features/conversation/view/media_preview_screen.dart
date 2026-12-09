@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
@@ -65,11 +66,19 @@ class MediaPreviewScreen extends StatefulWidget {
   /// The most that can be sent at once.
   final int maxItems;
 
+  /// The longest a caption can be, if shorter than a message.
+  final int? captionLimit;
+
+  /// A line above the caption, e.g. who else can see them.
+  final String? notice;
+
   const MediaPreviewScreen({
     super.key,
     required this.items,
     this.addMore,
     this.maxItems = 30,
+    this.captionLimit,
+    this.notice,
   });
 
   @override
@@ -190,6 +199,15 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
               selected: _index,
               onTap: (i) => _pages.jumpToPage(i),
             ),
+          if (widget.notice case final notice?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text(
+                notice,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+            ),
           SafeArea(
             top: false,
             child: Padding(
@@ -215,6 +233,10 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                     child: TextField(
                       controller: _caption,
                       onChanged: (text) => _captions[_index] = text,
+                      inputFormatters: [
+                        if (widget.captionLimit case final limit?)
+                          LengthLimitingTextInputFormatter(limit),
+                      ],
                       minLines: 1,
                       maxLines: 4,
                       textCapitalization: TextCapitalization.sentences,
