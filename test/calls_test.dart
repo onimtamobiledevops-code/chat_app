@@ -763,6 +763,45 @@ void main() {
       );
     });
 
+    test('a 503 hides call buttons until calling works again', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      var status = 503;
+      final calls = CallsRepository(
+        ApiClient(
+          httpClient: MockClient(
+            (_) async => status == 503
+                ? json({'success': false, 'error': 'disabled'}, 503)
+                : json({'success': true}),
+          ),
+        ),
+        onAvailability: (available) =>
+            container.read(callingAvailableProvider.notifier).report(available),
+      );
+      expect(container.read(callingAvailableProvider), isTrue);
+
+      await expectLater(calls.decline('c1'), throwsA(isA<ApiException>()));
+      expect(container.read(callingAvailableProvider), isFalse);
+
+      status = 200;
+      await calls.decline('c1');
+      expect(container.read(callingAvailableProvider), isTrue);
+    });
+
+    testWidgets('hidden call buttons come back to try again later', (
+      tester,
+    ) async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(callingAvailableProvider.notifier).report(false);
+      await tester.pump(
+        CallingAvailable.checkAgainAfter - const Duration(seconds: 1),
+      );
+      expect(container.read(callingAvailableProvider), isFalse);
+      await tester.pump(const Duration(seconds: 1));
+      expect(container.read(callingAvailableProvider), isTrue);
+    });
+
     test('history reads a page and its cursor', () async {
       late Uri asked;
       final calls = repository((request) async {

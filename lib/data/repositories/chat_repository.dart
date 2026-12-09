@@ -571,8 +571,16 @@ class ChatWBeeChatRepository implements ChatRepository {
 
   @override
   Future<String> openChat(String userId) async {
-    final body = await _api.post('/chats/create', body: {'userId': userId});
-    return body['chatId'] as String;
+    try {
+      final body = await _api.post('/chats/create', body: {'userId': userId});
+      return body['chatId'] as String;
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      throw const ApiException(
+        "This number isn't on ChatWBee.",
+        statusCode: 404,
+      );
+    }
   }
 
   @override

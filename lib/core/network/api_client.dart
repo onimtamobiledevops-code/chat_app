@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 /// The ChatWBee API. Swagger UI: https://chatwbee.bcqr.lk/docs/
-const chatWBeeApiBaseUrl = 'https://chatwbee.bcqr.lk/api';
+const chatWBeeApiBaseUrl = 'https://api.chatwbee.bcqr.lk/api';
 
 /// A failed API call. [statusCode] is `null` when the server could not be
 /// reached at all.
@@ -88,6 +88,11 @@ class ApiException implements Exception {
   @override
   String toString() => message;
 }
+
+/// What a 5xx says: the server's trouble, to try again later.
+const serverTroubleMessage =
+    'ChatWBee is having trouble right now. Please try again in a little '
+    'while.';
 
 /// A phone number (or other id) as one URL path segment: `+` becomes `%2B`.
 String pathSegment(String value) => Uri.encodeComponent(value);
@@ -223,9 +228,15 @@ class ApiClient {
     if (ok) return json;
 
     final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
+    // The server's own trouble (MOBILE_INTEGRATION §15): its words are for
+    // its log, not for people. Sends are safe to try again later.
+    final serverTrouble = response.statusCode >= 500;
     final error = ApiException(
-      json['error'] as String? ??
-          'Something went wrong (${response.statusCode}). Please try again.',
+      serverTrouble
+          ? serverTroubleMessage
+          : json['error'] as String? ??
+                'Something went wrong (${response.statusCode}). '
+                    'Please try again.',
       statusCode: response.statusCode,
       code: json['code'] as String?,
       body: json,

@@ -274,6 +274,9 @@ class FakeE2eeRepository extends E2eeRepository {
   String? restoredWith;
   bool wiped = false;
 
+  /// Thrown by [restore] instead, e.g. too many tries.
+  E2eeException? restoreError;
+
   static const recoveryCode = 'K7QF9-M2XHV-4TPJ8-C3WDR-N6YB0-A5ZE1';
 
   @override
@@ -291,6 +294,8 @@ class FakeE2eeRepository extends E2eeRepository {
     String typedCode, {
     required bool becomePrimary,
   }) async {
+    final error = restoreError;
+    if (error != null) throw error;
     if (typedCode != recoveryCode) {
       throw const E2eeException(
         "That recovery code isn't right. 4 tries left.",
@@ -1686,6 +1691,35 @@ void main() {
     expect(find.text('Messages'), findsOneWidget);
   });
 
+  testWidgets('too many wrong codes count down until it can be tried again', (
+    tester,
+  ) async {
+    final e2ee = FakeE2eeRepository(next: const E2eeNeedsRecoveryCode());
+    await _pumpApp(tester, e2ee: e2ee);
+    await _login(tester);
+    e2ee.restoreError = E2eeException(
+      'Too many tries. Try again in 2 minutes.',
+      code: 'recovery_temporarily_blocked',
+      retryAt: clock.now().add(const Duration(minutes: 2)),
+    );
+    await tester.enterText(find.byType(TextField), 'AAAAA-AAAAA');
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    expect(find.text('Too many tries. Try again in 2:00.'), findsOneWidget);
+    FilledButton button() => tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Continue'),
+    );
+    expect(button().onPressed, isNull);
+
+    await tester.pump(const Duration(seconds: 61));
+    expect(find.text('Too many tries. Try again in 0:59.'), findsOneWidget);
+
+    e2ee.restoreError = null;
+    await tester.pump(const Duration(seconds: 60));
+    expect(find.textContaining('Too many tries'), findsNothing);
+    expect(button().onPressed, isNotNull);
+  });
+
   testWidgets('without the code, a primary starts history over', (
     tester,
   ) async {
@@ -2473,6 +2507,30 @@ void main() {
     expect(chats.forwardedAlbums, hasLength(2));
     expect(chats.forwardedAlbums.first, isNotNull);
     expect(chats.forwardedAlbums.toSet(), hasLength(1));
+  });
+
+  testWidgets('with calling off on the server, a chat has no call buttons', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Voice call'), findsOneWidget);
+    expect(find.byTooltip('Video call'), findsOneWidget);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChatScreen)),
+    );
+    container.read(callingAvailableProvider.notifier).report(false);
+    await tester.pump();
+    expect(find.byTooltip('Voice call'), findsNothing);
+    expect(find.byTooltip('Video call'), findsNothing);
+
+    // A call that goes through (e.g. one that rings in) shows they're back.
+    container.read(callingAvailableProvider.notifier).report(true);
+    await tester.pump();
+    expect(find.byTooltip('Voice call'), findsOneWidget);
   });
 
   testWidgets('a message forwards to the chats picked', (tester) async {

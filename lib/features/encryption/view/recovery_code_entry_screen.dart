@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -36,12 +39,46 @@ class _RecoveryCodeEntryScreenState
   String? _error;
   bool _noBackup = false;
 
+  /// Too many wrong codes: none can be tried until then
+  /// (MOBILE_INTEGRATION §15, `recovery_temporarily_blocked`).
+  DateTime? _blockedUntil;
+  Timer? _countdown;
+
   bool get _restoring => widget.mode == RecoveryMode.restore;
 
   @override
   void dispose() {
+    _countdown?.cancel();
     _code.dispose();
     super.dispose();
+  }
+
+  void _block(DateTime until) {
+    _blockedUntil = until;
+    _countdown?.cancel();
+    _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (!clock.now().isBefore(until)) {
+        _countdown?.cancel();
+        setState(() {
+          _blockedUntil = null;
+          _error = null;
+        });
+      } else {
+        setState(() {});
+      }
+    });
+  }
+
+  /// "Too many tries. Try again in 4:59."
+  String? get _blockedText {
+    final until = _blockedUntil;
+    if (until == null) return null;
+    final left = until.difference(clock.now());
+    final seconds = left.inSeconds < 0 ? 0 : left.inSeconds;
+    final clockText =
+        '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return 'Too many tries. Try again in $clockText.';
   }
 
   Future<void> _submit() async {
@@ -68,6 +105,8 @@ class _RecoveryCodeEntryScreenState
         setState(() {
           _error = e.message;
           _noBackup = e.code == 'no_backup';
+          final retryAt = e.retryAt;
+          if (retryAt != null) _block(retryAt);
         });
       }
     } catch (e) {
@@ -169,10 +208,10 @@ class _RecoveryCodeEntryScreenState
           ),
         ),
         const SizedBox(height: 16),
-        StatusLine(loading: _working, error: _error),
+        StatusLine(loading: _working, error: _blockedText ?? _error),
         const SizedBox(height: 16),
         FilledButton(
-          onPressed: _working ? null : _submit,
+          onPressed: _working || _blockedUntil != null ? null : _submit,
           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
           child: Text(_restoring ? 'Restore' : 'Continue'),
         ),

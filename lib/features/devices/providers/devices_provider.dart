@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/devices_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
@@ -57,7 +58,17 @@ class LinkingController {
       signalDeviceId: signalDeviceId,
       linkPublicKey: code.publicKey,
     );
-    await _devices.approve(code, keyring: keyring);
+    try {
+      await _devices.approve(code, keyring: keyring);
+    } on ApiException catch (e) {
+      // Ten minutes went by while deciding (MOBILE_INTEGRATION §15).
+      if (e.statusCode == 410) {
+        throw const LinkingException(
+          'This code has expired. Show a new code on the other device.',
+        );
+      }
+      rethrow;
+    }
     await e2ee.rememberLinkedDevice(
       account,
       signalDeviceId: signalDeviceId,

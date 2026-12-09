@@ -21,7 +21,10 @@ class E2eeException implements Exception {
   /// The server's reason, e.g. `no_backup`.
   final String? code;
 
-  const E2eeException(this.message, {this.code});
+  /// `recovery_temporarily_blocked`: when the code can be tried again.
+  final DateTime? retryAt;
+
+  const E2eeException(this.message, {this.code, this.retryAt});
 
   @override
   String toString() => message;
@@ -600,6 +603,7 @@ class E2eeRepository {
           'Too many tries. Try again in $minutes '
           '${minutes == 1 ? 'minute' : 'minutes'}.',
           code: 'recovery_temporarily_blocked',
+          retryAt: until ?? DateTime.now().add(Duration(minutes: minutes)),
         );
       case 'no_backup':
         return const E2eeException(

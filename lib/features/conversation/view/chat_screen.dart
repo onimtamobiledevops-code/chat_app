@@ -17,6 +17,7 @@ import '../../../core/utils/format.dart';
 import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
+import '../../../data/repositories/calls_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../data/models/call_models.dart';
@@ -857,7 +858,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
               actions: [
-                if (!removed)
+                if (!removed && ref.watch(callingAvailableProvider))
                   for (final type in CallType.values)
                     IconButton(
                       tooltip: type.isVideo ? 'Video call' : 'Voice call',
@@ -1205,6 +1206,7 @@ class _RunningCall extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final call = ref.watch(activeCallProvider(chatId)).value;
+    if (!ref.watch(callingAvailableProvider)) return const SizedBox.shrink();
     final mine = ref.watch(
       callProvider.select((mine) => mine?.isLive == true ? mine?.callId : null),
     );

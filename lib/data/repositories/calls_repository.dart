@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
@@ -7,9 +9,14 @@ import '../models/call_models.dart';
 /// rings everyone and hands out LiveKit room tokens; the media goes
 /// through LiveKit.
 class CallsRepository {
-  CallsRepository(this._api);
+  CallsRepository(this._api, {void Function(bool available)? onAvailability})
+    : _onAvailability = onAvailability;
 
   final ApiClient _api;
+
+  /// Told whether the server took a call request (`true`) or said calling
+  /// isn't set up there (`false`, a 503).
+  final void Function(bool available)? _onAvailability;
 
   static const _unavailable = ApiException(
     "Calls aren't available right now. Please try again later.",
@@ -115,19 +122,54 @@ class CallsRepository {
     return CallInfo.fromJson(call.cast());
   }
 
-  /// Turns "calling is switched off" (503) into a message people get.
-  static Future<Map<String, dynamic>> _guard(
+  /// Turns "calling is switched off" (503) into a message people get, and
+  /// says whether calling works.
+  Future<Map<String, dynamic>> _guard(
     Future<Map<String, dynamic>> Function() request,
   ) async {
     try {
-      return await request();
+      final body = await request();
+      _onAvailability?.call(true);
+      return body;
     } on ApiException catch (e) {
-      if (e.statusCode == 503) throw _unavailable;
+      if (e.statusCode == 503) {
+        _onAvailability?.call(false);
+        throw _unavailable;
+      }
       rethrow;
     }
   }
 }
 
+/// Whether the server takes calls. A 503 from a call request means calling
+/// isn't set up there (MOBILE_INTEGRATION §15): call buttons hide, and come
+/// back after [checkAgainAfter] in case it is by then.
+class CallingAvailable extends Notifier<bool> {
+  static const checkAgainAfter = Duration(minutes: 30);
+
+  Timer? _again;
+
+  @override
+  bool build() {
+    ref.onDispose(() => _again?.cancel());
+    return true;
+  }
+
+  void report(bool available) {
+    _again?.cancel();
+    if (!available) _again = Timer(checkAgainAfter, () => state = true);
+    state = available;
+  }
+}
+
+final callingAvailableProvider = NotifierProvider<CallingAvailable, bool>(
+  CallingAvailable.new,
+);
+
 final callsRepositoryProvider = Provider<CallsRepository>(
-  (ref) => CallsRepository(ref.watch(apiClientProvider)),
+  (ref) => CallsRepository(
+    ref.watch(apiClientProvider),
+    onAvailability: (available) =>
+        ref.read(callingAvailableProvider.notifier).report(available),
+  ),
 );

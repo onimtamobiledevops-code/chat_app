@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/call_models.dart';
+import '../../../data/repositories/calls_repository.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../conversation/view/chat_screen.dart';
@@ -146,23 +147,28 @@ class _CallTile extends ConsumerWidget {
           ),
         ],
       ),
-      trailing: IconButton(
-        tooltip: entry.type.isVideo ? 'Video call' : 'Voice call',
-        color: Theme.of(context).colorScheme.primary,
-        icon: Icon(
-          entry.type.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
-        ),
-        onPressed: entry.chatId.isEmpty
-            ? null
-            : () => placeCall(
-                context,
-                ref,
-                chatId: entry.chatId,
-                peer: peer,
-                isGroup: entry.isGroup,
-                type: entry.type,
+      // Calling isn't set up on the server (a 503): no button to call back.
+      trailing: !ref.watch(callingAvailableProvider)
+          ? null
+          : IconButton(
+              tooltip: entry.type.isVideo ? 'Video call' : 'Voice call',
+              color: Theme.of(context).colorScheme.primary,
+              icon: Icon(
+                entry.type.isVideo
+                    ? Icons.videocam_rounded
+                    : Icons.call_rounded,
               ),
-      ),
+              onPressed: entry.chatId.isEmpty
+                  ? null
+                  : () => placeCall(
+                      context,
+                      ref,
+                      chatId: entry.chatId,
+                      peer: peer,
+                      isGroup: entry.isGroup,
+                      type: entry.type,
+                    ),
+            ),
       onTap: entry.chatId.isEmpty
           ? null
           : () => Navigator.of(context).push(
