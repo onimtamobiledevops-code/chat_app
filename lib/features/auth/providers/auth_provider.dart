@@ -8,6 +8,7 @@ import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
 import '../../presence/presence_heartbeat.dart';
+import '../../realtime/typing_sender.dart';
 
 /// The App PIN is 4 digits, for the one-time PIN and the device's own PIN.
 const pinLength = 4;
@@ -216,6 +217,9 @@ class AuthNotifier extends AsyncNotifier<Account?> {
 
   /// When the app goes to the background.
   Future<void> lock() async {
+    // No longer typing, before the server locks: a locked device can't
+    // say it (MOBILE_INTEGRATION §13).
+    final notTyping = ref.read(typingSenderProvider).stop();
     final account = state.value;
     if (account == null ||
         account.device.pinStatus != PinStatus.unlocked ||
@@ -233,6 +237,7 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     // Locally first, so the app switcher shows the PIN screen.
     _updateDevice((device) => device.copyWith(pinStatus: PinStatus.locked));
     await offline;
+    await notTyping;
     await _repository.lock();
   }
 

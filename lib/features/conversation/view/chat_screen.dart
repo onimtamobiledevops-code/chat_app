@@ -29,6 +29,7 @@ import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
+import '../../realtime/typing_sender.dart';
 import '../providers/conversation_provider.dart';
 import '../widgets/album_bubble.dart';
 import '../widgets/attach_sheet.dart';
@@ -56,13 +57,10 @@ class ChatScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
-  /// The typing indicator expires on other devices after ~5 s, so say
-  /// it again while the user keeps typing.
-  static const _typingEvery = Duration(seconds: 4);
-
   late final ChatRepository _repository = ref.read(chatRepositoryProvider);
-  Timer? _typing;
-  bool _isTyping = false;
+
+  /// "typing…" for the others while the user types here.
+  late final TypingSender _typing;
 
   /// The message being replied to, or edited.
   Message? _replyTo;
@@ -105,31 +103,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    _typing = ref.read(typingSenderProvider);
     // Its messages are read here now.
     unawaited(ref.read(messageNotificationsProvider).cancel(widget.chatId));
   }
 
   @override
   void dispose() {
-    _setTyping(false);
+    unawaited(_typing.stop());
     _unhighlight?.cancel();
     _searchDelay?.cancel();
     _searchText.dispose();
     _scroll.dispose();
     _inputFocus.dispose();
     super.dispose();
-  }
-
-  void _setTyping(bool typing) {
-    _typing?.cancel();
-    _typing = null;
-    if (!typing && !_isTyping) return;
-    _isTyping = typing;
-    void tell() => _repository
-        .setTyping(widget.chatId, typing)
-        .catchError((Object e) => debugPrint('Typing update failed: $e'));
-    tell();
-    if (typing) _typing = Timer.periodic(_typingEvery, (_) => tell());
   }
 
   Message? _takeReply() {
@@ -139,7 +126,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   Future<void> _send(String text, List<Mention> mentions) async {
-    _setTyping(false);
+    unawaited(_typing.stop());
     final editing = _editing;
     if (editing != null) {
       setState(() => _editing = null);
@@ -956,7 +943,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             MessageInput(
               focusNode: _inputFocus,
               onSend: _send,
-              onTypingChanged: _setTyping,
+              onTextChanged: (text) =>
+                  _typing.onTextChanged(widget.chatId, text),
               onAttach: _attach,
               onVoice: _sendVoice,
               editingText: _editing?.text,

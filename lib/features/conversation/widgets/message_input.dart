@@ -23,8 +23,9 @@ typedef SendText = void Function(String text, List<Mention> mentions);
 class MessageInput extends ConsumerStatefulWidget {
   final SendText onSend;
 
-  /// `true` when the user starts typing, `false` when the box is cleared.
-  final ValueChanged<bool>? onTypingChanged;
+  /// The text so far, each time it changes: shows the others "typing…".
+  /// Not while editing a message.
+  final ValueChanged<String>? onTextChanged;
 
   /// The attach button: photos, camera, files.
   final VoidCallback? onAttach;
@@ -47,7 +48,7 @@ class MessageInput extends ConsumerStatefulWidget {
   const MessageInput({
     super.key,
     required this.onSend,
-    this.onTypingChanged,
+    this.onTextChanged,
     this.onAttach,
     this.onVoice,
     this.banner,
@@ -74,6 +75,9 @@ class _MessageInputState extends ConsumerState<MessageInput>
   FocusNode? _ownFocus;
   FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
   bool _hasText = false;
+
+  /// The text when it last changed: moving the cursor isn't typing.
+  String _lastText = '';
 
   /// Members picked from the "@" list; sent if their name is still there.
   final _picked = <Mention>[];
@@ -110,10 +114,12 @@ class _MessageInputState extends ConsumerState<MessageInput>
       duration: const Duration(milliseconds: 600),
     );
     _controller.addListener(() {
-      final has = _controller.text.trim().isNotEmpty;
-      if (has != _hasText) {
-        setState(() => _hasText = has);
-        if (widget.editingText == null) widget.onTypingChanged?.call(has);
+      final text = _controller.text;
+      final has = text.trim().isNotEmpty;
+      if (has != _hasText) setState(() => _hasText = has);
+      if (text != _lastText) {
+        _lastText = text;
+        if (widget.editingText == null) widget.onTextChanged?.call(text);
       }
       _findMentionQuery();
     });

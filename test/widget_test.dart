@@ -588,6 +588,17 @@ Future<void> _leaveAndComeBack(
   await tester.pumpAndSettle();
 }
 
+/// Hands each "typing" update to [said].
+class _TypingChats extends DummyChatRepository {
+  _TypingChats(this.said) : super(DummyChatSource());
+
+  final void Function(String chatId, bool typing) said;
+
+  @override
+  Future<void> setTyping(String chatId, bool typing) async =>
+      said(chatId, typing);
+}
+
 /// Stands in for downloading and decrypting a file: [open] hands back
 /// a path without touching disk.
 /// Kasun's chat (c2) in two pages of 30: "cricket" is in the newer page
@@ -1046,6 +1057,45 @@ void main() {
     await picked;
     expect(auth.locks, 0);
     expect(said, [true, false, true]);
+  });
+
+  testWidgets('typing stops when the message is sent, the chat is left '
+      'or the app goes away, before it locks', (tester) async {
+    late FakeAuthRepository auth;
+    final said = <String>[];
+    final chats = _TypingChats(
+      (chatId, typing) => said.add('$chatId $typing, ${auth.locks} locks'),
+    );
+    auth = await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    Future<void> type(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump();
+    }
+
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await type('Hi');
+    await type('Hi there');
+    expect(said, ['c2 true, 0 locks']);
+    await tester.pumpAndSettle(); // the send button comes in
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(said, ['c2 true, 0 locks', 'c2 false, 0 locks']);
+
+    said.clear();
+    await type('See you');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(said, ['c2 true, 0 locks', 'c2 false, 0 locks']);
+
+    said.clear();
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await type('Bye');
+    await _leaveAndComeBack(tester, away: const Duration(minutes: 1));
+    expect(said, ['c2 true, 0 locks', 'c2 false, 0 locks']);
+    expect(auth.locks, 1);
   });
 
   testWidgets('coming back from a file in another app keeps the app open', (
