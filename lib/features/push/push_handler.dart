@@ -174,10 +174,9 @@ void _handle(Ref ref, PushEvent event) {
       ref.invalidate(devicesProvider);
     case 'history_rotation_needed' || 'history_key_changed':
       ref.read(e2eeProvider.notifier).check();
-    case 'account_deleted':
-      ref.read(authProvider.notifier).signOut();
-    case 'device_signed_out':
-      // The primary, an admin or a recovery signed this device out.
+    case 'account_deleted' || 'device_signed_out':
+      // An admin deleted the account, or the primary, an admin or a
+      // recovery signed this device out.
       ref.read(authProvider.notifier).signedOutElsewhere();
     case 'pin_status_changed':
       // An admin reset the PIN or sent a one-time PIN: show its screen.

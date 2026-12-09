@@ -6,6 +6,7 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/widgets/auth_layout.dart';
 import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
@@ -332,7 +333,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       onSelected: (v) {
         if (v == 'group') startNewGroup(context);
-        if (v == 'logout') ref.read(authProvider.notifier).signOut();
+        if (v == 'logout') confirmLogOut(context, ref);
       },
       itemBuilder: (_) => [
         if (me != null)

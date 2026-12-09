@@ -130,17 +130,38 @@ class SettingsScreen extends ConsumerWidget {
           const _SectionHeading('ACCOUNT'),
           const SizedBox(height: 10),
           _SettingsCard(
-            child: ListTile(
-              leading: const Icon(
-                Icons.logout_rounded,
-                color: Colors.redAccent,
-              ),
-              title: const Text(
-                'Log out',
-                style: TextStyle(color: Colors.redAccent),
-              ),
-              subtitle: const Text('Sign out of this device'),
-              onTap: () => confirmLogOut(context, ref),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(
+                    Icons.logout_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  title: const Text(
+                    'Log out',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                  subtitle: const Text('Sign out of this device'),
+                  onTap: () => confirmLogOut(context, ref),
+                ),
+                // The primary keeps the key to its message history through
+                // a logout: this keeps nothing, e.g. before selling it.
+                if (isPrimary)
+                  ListTile(
+                    leading: const Icon(
+                      Icons.phonelink_erase_rounded,
+                      color: Colors.redAccent,
+                    ),
+                    title: const Text(
+                      'Log out and erase this phone',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                    subtitle: const Text(
+                      'Before you sell this phone or give it away',
+                    ),
+                    onTap: () => confirmLogOut(context, ref, erase: true),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 24),

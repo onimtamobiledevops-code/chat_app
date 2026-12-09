@@ -63,6 +63,9 @@ class HistoryStatus {
   final int? currentKeyVersion;
   final bool rotationNeeded;
   final bool backupExists;
+
+  /// When the recovery backup last changed.
+  final DateTime? backupUpdatedAt;
   final List<int> keyVersions;
   final bool keyringUpToDate;
 
@@ -71,6 +74,7 @@ class HistoryStatus {
     this.currentKeyVersion,
     this.rotationNeeded = false,
     this.backupExists = false,
+    this.backupUpdatedAt,
     this.keyVersions = const [],
     this.keyringUpToDate = true,
   });
@@ -80,6 +84,9 @@ class HistoryStatus {
     currentKeyVersion: (json['currentKeyVersion'] as num?)?.toInt(),
     rotationNeeded: json['rotationNeeded'] == true,
     backupExists: (json['backup'] as Map?)?['exists'] == true,
+    backupUpdatedAt: DateTime.tryParse(
+      (json['backup'] as Map?)?['updatedAt'] as String? ?? '',
+    ),
     keyVersions: [
       for (final key in json['keys'] as List? ?? const [])
         ((key as Map)['keyVersion'] as num).toInt(),
@@ -87,9 +94,50 @@ class HistoryStatus {
     keyringUpToDate: (json['device'] as Map?)?['keyringUpToDate'] != false,
   );
 
+  int? get highestKeyVersion =>
+      keyVersions.isEmpty ? null : keyVersions.reduce(max);
+
   /// Always the highest version so far + 1.
-  int get nextKeyVersion =>
-      keyVersions.isEmpty ? 1 : keyVersions.reduce(max) + 1;
+  int get nextKeyVersion => (highestKeyVersion ?? 0) + 1;
+}
+
+/// What the primary keeps through a logout, so logging in again on the
+/// same phone needs no recovery code (MOBILE_INTEGRATION §3 "Keep the
+/// history keyring on the primary").
+class _KeptKeyring {
+  final Map<int, Uint8List> keys;
+  final Uint8List backupPublicKey;
+
+  /// The backup's `updatedAt` just before logging out: if it changed since
+  /// (e.g. another phone restored the account), the keyring is stale.
+  final DateTime backupUpdatedAt;
+
+  const _KeptKeyring(this.keys, this.backupPublicKey, this.backupUpdatedAt);
+
+  static _KeptKeyring? fromJson(Object? json) {
+    if (json is! Map) return null;
+    try {
+      return _KeptKeyring(
+        {
+          for (final entry in (json['keys'] as Map).entries)
+            int.parse(entry.key as String): base64Decode(entry.value as String),
+        },
+        base64Decode(json['backupPublicKey'] as String),
+        DateTime.parse(json['backupUpdatedAt'] as String),
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  Map<String, dynamic> toJson() => {
+    'keys': {
+      for (final entry in keys.entries)
+        '${entry.key}': base64Encode(entry.value),
+    },
+    'backupPublicKey': base64Encode(backupPublicKey),
+    'backupUpdatedAt': backupUpdatedAt.toUtc().toIso8601String(),
+  };
 }
 
 /// A device a chat's messages are encrypted for.
@@ -135,17 +183,23 @@ class E2eeRepository {
     required SessionStorage sessionStorage,
     JsonVault? storeVault,
     JsonVault? cacheVault,
+    JsonVault? keptKeyringVault,
     Future<void> Function()? waitForOtherIsolate,
   }) : _api = api,
        _sessionStorage = sessionStorage,
        _storeVault = storeVault ?? EncryptedFileVault('e2ee'),
        _cacheVault = cacheVault ?? EncryptedFileVault('messages'),
+       _keptVault = keptKeyringVault ?? EncryptedFileVault('kept-keyring'),
        _waitForOtherIsolate = waitForOtherIsolate;
 
   final ApiClient _api;
   final SessionStorage _sessionStorage;
   final JsonVault _storeVault;
   final JsonVault _cacheVault;
+
+  /// The primary's keyring kept through a logout, by user id. Not wiped
+  /// with the rest on logout.
+  final JsonVault _keptVault;
 
   /// Before the first read: e.g. while FCM's isolate decrypts a push
   /// (BackgroundCryptoLock).
@@ -211,14 +265,91 @@ class E2eeRepository {
     store.backupPublicKey = null;
     store.linkedDevices.clear();
     await store.save();
+    await _forgetKept(userId);
   });
 
-  /// Forgets every key, session and decrypted message: on logout.
+  /// Forgets every key, session and decrypted message: on logout. The
+  /// keyring the primary kept for logging in again stays (see
+  /// [keepKeyringThroughLogout]).
   Future<void> wipe() => _queue.run(() async {
     _chatDevices.clear();
     await (await _openStore()).wipe();
     await (await _openCache()).wipe();
   });
+
+  // ─────────────────────── Logging out and in again ───────────────────────
+
+  /// Just before logging out (MOBILE_INTEGRATION §3 "Keep the history
+  /// keyring on the primary"): the primary keeps its keyring, the backup's
+  /// public key and when the backup last changed, so logging in again on
+  /// this phone needs no recovery code. A linked device's keyring goes: it
+  /// gets it again when it's linked again.
+  Future<void> keepKeyringThroughLogout(Account account) =>
+      _queue.run(() async {
+        final userId = account.user.id;
+        if (account.device.role == DeviceRole.linked) {
+          await _forgetKept(userId);
+          return;
+        }
+        if (account.device.role != DeviceRole.primary) return;
+        final store = await _openStore();
+        final backupKey = store.backupPublicKey;
+        if (store.ownerUserId != userId ||
+            store.historyKeys.isEmpty ||
+            backupKey == null) {
+          return;
+        }
+        final updatedAt = (await _historyStatus()).backupUpdatedAt;
+        if (updatedAt == null) return;
+        final kept = await _keptVault.read();
+        kept[userId] = _KeptKeyring(
+          Map.of(store.historyKeys),
+          backupKey,
+          updatedAt,
+        ).toJson();
+        await _keptVault.write(kept);
+      });
+
+  /// Forgets the keyring kept for logging in again: [userId]'s, or every
+  /// account's ("Log out and erase this phone").
+  Future<void> forgetKeptKeyrings({String? userId}) => _queue.run(
+    () => userId == null ? _keptVault.delete() : _forgetKept(userId),
+  );
+
+  Future<void> _forgetKept(String userId) async {
+    final kept = await _keptVault.read();
+    if (kept.remove(userId) == null) return;
+    await (kept.isEmpty ? _keptVault.delete() : _keptVault.write(kept));
+  }
+
+  /// Logging in again on the phone that logged out as the primary
+  /// (MOBILE_INTEGRATION §5.9 "Signing in again with a saved keyring"):
+  /// a kept keyring that's still current goes back into the store, and
+  /// history carries on with a new key version, as after a restore.
+  /// Otherwise it's forgotten, and the recovery code is needed.
+  Future<void> _useKeptKeyring(
+    E2eeStore store,
+    String userId,
+    HistoryStatus status,
+  ) async {
+    final kept = _KeptKeyring.fromJson((await _keptVault.read())[userId]);
+    if (kept == null) return;
+    final highest = status.highestKeyVersion;
+    final updatedAt = status.backupUpdatedAt;
+    final current =
+        highest != null &&
+        kept.keys.containsKey(highest) &&
+        updatedAt != null &&
+        updatedAt.isAtSameMomentAs(kept.backupUpdatedAt);
+    if (current) {
+      store.historyKeys.addAll(kept.keys);
+      store.backupPublicKey = kept.backupPublicKey;
+      // Devices linked before are linked again from here.
+      store.linkedDevices.clear();
+      await store.save();
+    }
+    await _forgetKept(userId);
+  }
 
   // ─────────────────────────── After unlock ───────────────────────────
 
@@ -339,6 +470,12 @@ class E2eeRepository {
       return E2eeReady(relinkNeeded: missing || !status.keyringUpToDate);
     }
 
+    if (!status.setUp &&
+        status.backupExists &&
+        store.historyKeys.isEmpty &&
+        account.device.role == DeviceRole.primary) {
+      await _useKeptKeyring(store, account.user.id, status);
+    }
     final hasKeyring = store.historyKeys.isNotEmpty;
     if (!status.setUp) {
       if (!status.backupExists) {
@@ -351,7 +488,9 @@ class E2eeRepository {
             : const E2eeNeedsRecoverySetup();
       }
       if (hasKeyring && store.backupPublicKey != null) {
-        // Just restored: carry on with a new key version.
+        // Just restored, or logged in again with the kept keyring: carry
+        // on with a new key version. Without the `authKey`, so the
+        // recovery code keeps working.
         await _createKeyVersion(store, account.user.id, status);
         return const E2eeReady();
       }
@@ -540,6 +679,8 @@ class E2eeRepository {
     store.historyKeys.addAll(keyring.keys);
     store.backupPublicKey = keys.backup.publicKey;
     await store.save();
+    // Whatever was kept from before is out of date now.
+    await _forgetKept(userId);
 
     if (!becomePrimary) {
       await _createKeyVersion(store, userId, await _historyStatus());

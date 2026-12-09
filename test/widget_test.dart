@@ -274,6 +274,12 @@ class FakeE2eeRepository extends E2eeRepository {
   String? restoredWith;
   bool wiped = false;
 
+  /// The primary's keyring was kept for logging in again.
+  bool keptKeyring = false;
+
+  /// [forgetKeptKeyrings] for one account, or ("all") for every one.
+  String? forgotKeptKeyrings;
+
   /// Thrown by [restore] instead, e.g. too many tries.
   E2eeException? restoreError;
 
@@ -320,6 +326,14 @@ class FakeE2eeRepository extends E2eeRepository {
 
   @override
   Future<void> wipe() async => wiped = true;
+
+  @override
+  Future<void> keepKeyringThroughLogout(Account account) async =>
+      keptKeyring = true;
+
+  @override
+  Future<void> forgetKeptKeyrings({String? userId}) async =>
+      forgotKeptKeyrings = userId ?? 'all';
 }
 
 class _FakeAddressBook implements AddressBook {
@@ -998,6 +1012,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Logout'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
     await tester.pump(const Duration(minutes: 3));
@@ -2181,8 +2197,91 @@ void main() {
     expect(find.text('Demo User'), findsOneWidget);
     await tester.tap(find.text('Logout'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('without your recovery code'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
+    await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
     expect(e2ee.wiped, isTrue); // keys and messages leave with the session
+    // The primary keeps its history keyring for logging in again.
+    expect(e2ee.keptKeyring, isTrue);
+    expect(e2ee.forgotKeptKeyrings, isNull);
+  });
+
+  testWidgets('logging out the primary offers to sign its linked devices '
+      'out too', (tester) async {
+    final devices = [
+      {
+        'deviceId': 'this',
+        'platform': 'android',
+        'role': 'primary',
+        'isCurrent': true,
+      },
+      {
+        'deviceId': 'ipad',
+        'platform': 'ios',
+        'deviceName': 'iPad',
+        'role': 'linked',
+      },
+      {
+        'deviceId': 'old',
+        'platform': 'android',
+        'deviceName': 'Old phone',
+        'role': 'linked',
+        'signedOut': true,
+      },
+    ];
+    final deleted = <String>[];
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        final path = request.url.pathSegments;
+        if (request.method == 'GET' && path.last == 'devices') {
+          return http.Response(
+            jsonEncode({'success': true, 'devices': devices}),
+            200,
+          );
+        }
+        if (request.method == 'DELETE' && path[path.length - 2] == 'devices') {
+          deleted.add(path.last);
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    final e2ee = FakeE2eeRepository();
+    await _pumpApp(tester, api: api, e2ee: e2ee);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Logout'));
+    await tester.pumpAndSettle();
+
+    // Only the iPad is still signed in.
+    expect(find.textContaining('(iPad)'), findsOneWidget);
+    await tester.tap(find.text('Sign them out too'));
+    await tester.pumpAndSettle();
+    expect(deleted, ['ipad']);
+    expect(e2ee.keptKeyring, isTrue);
+    expect(find.text('Welcome back 👋'), findsOneWidget);
+  });
+
+  testWidgets('"Log out and erase this phone" keeps nothing', (tester) async {
+    final e2ee = FakeE2eeRepository();
+    await _pumpApp(tester, e2ee: e2ee);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    final erase = find.text('Log out and erase this phone');
+    await tester.ensureVisible(erase);
+    await tester.pumpAndSettle();
+    await tester.tap(erase);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Use this before you sell'), findsOneWidget);
+    await tester.tap(find.text('Erase and log out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Welcome back 👋'), findsOneWidget);
+    expect(e2ee.wiped, isTrue);
+    expect(e2ee.keptKeyring, isFalse);
+    expect(e2ee.forgotKeptKeyrings, 'all');
   });
 
   testWidgets('long-press a message to react, edit, delete and reply', (
@@ -3181,6 +3280,9 @@ void main() {
       push.arrive({'msg_type': '11', 'action': 'device_signed_out'});
       await tester.pumpAndSettle();
       expect(e2ee.wiped, isTrue);
+      // The keyring kept for logging in again goes too.
+      expect(e2ee.forgotKeptKeyrings, isNotNull);
+      expect(e2ee.forgotKeptKeyrings, isNot('all'));
       expect(find.text('Send code'), findsOneWidget);
     });
   });

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../data/models/models.dart';
+import '../../../data/repositories/devices_repository.dart';
 import '../providers/auth_provider.dart';
 
 /// The centred, scrollable column the PIN and linking screens share.
@@ -115,39 +117,115 @@ class StatusLine extends StatelessWidget {
   }
 }
 
-/// Asks before logging out. Logging out deletes this device's PIN and link
-/// on the server, so getting back in takes more than the SMS code.
-Future<void> confirmLogOut(BuildContext context, WidgetRef ref) async {
-  final confirmed = await showDialog<bool>(
+/// How the user chose to log out.
+enum _LogOut { only, withLinkedDevices }
+
+/// Asks before logging out (MOBILE_INTEGRATION §3 "Logout"). Logging out
+/// deletes this device's PIN and link on the server, so getting back in
+/// takes more than the SMS code.
+///
+/// The primary keeps the key to its message history, so logging in again
+/// here needs no recovery code. Not while linked devices are signed in,
+/// though: the phone comes back as one more device to link, with no
+/// primary to link it. So it offers to sign them out too.
+///
+/// [erase]: "Log out and erase this phone", which keeps nothing.
+Future<void> confirmLogOut(
+  BuildContext context,
+  WidgetRef ref, {
+  bool erase = false,
+}) async {
+  final account = ref.read(authProvider).value;
+  final primary = account?.device.role == DeviceRole.primary;
+  final linked = !erase && primary && account!.canUseApp
+      ? await _signedInLinkedDevices(ref)
+      : const <DeviceInfo>[];
+  if (!context.mounted) return;
+  final error = Theme.of(context).colorScheme.error;
+  final choice = await showDialog<_LogOut>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Log out?'),
-      content: const Text(
-        'Your messages are removed from this phone. To use ChatWBee here '
-        'again, verify your mobile number by SMS, then link this phone from '
-        'your primary phone, or use your recovery code with a new one-time '
-        'PIN from an admin.',
+      title: Text(erase ? 'Log out and erase this phone?' : 'Log out?'),
+      content: Text(
+        erase
+            ? 'Use this before you sell this phone or give it to someone. '
+                  'Your messages and the key to your message history are '
+                  'removed from this phone, so reading your old messages '
+                  'after logging in again needs your recovery code.'
+            : !primary
+            ? 'Your messages are removed from this phone. To use ChatWBee '
+                  'here again, verify your mobile number by SMS, then link '
+                  'this phone from your primary phone, or use your recovery '
+                  'code with a new one-time PIN from an admin.'
+            : linked.isEmpty
+            ? 'Your messages are removed from this phone, but it keeps the '
+                  'key to your message history: log in here again and your '
+                  'messages come back, without your recovery code.'
+            : 'Your messages are removed from this phone. Your linked '
+                  'devices are still signed in '
+                  '(${linked.map((device) => device.label).join(', ')}), so '
+                  "this phone can't come back as your primary phone, and "
+                  "you'd need your recovery code to read your messages here "
+                  'again. Sign them out too? You can link them again '
+                  'afterwards.',
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('Log out'),
-        ),
+        if (linked.isNotEmpty) ...[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(_LogOut.only),
+            child: const Text('Just log out'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(context).pop(_LogOut.withLinkedDevices),
+            child: const Text('Sign them out too'),
+          ),
+        ] else
+          FilledButton(
+            style: erase
+                ? FilledButton.styleFrom(backgroundColor: error)
+                : null,
+            onPressed: () => Navigator.of(context).pop(_LogOut.only),
+            child: Text(erase ? 'Erase and log out' : 'Log out'),
+          ),
       ],
     ),
   );
-  if (confirmed != true || !context.mounted) return;
+  if (choice == null || !context.mounted) return;
   try {
-    await ref.read(authProvider.notifier).signOut();
+    if (choice == _LogOut.withLinkedDevices) {
+      final devices = ref.read(devicesRepositoryProvider);
+      for (final device in linked) {
+        await devices.remove(device.deviceId);
+      }
+    }
+    await ref.read(authProvider.notifier).signOut(erasePhone: erase);
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(e.toString())));
     }
+  }
+}
+
+/// The primary's linked devices that are still signed in; none if they
+/// can't be listed now.
+Future<List<DeviceInfo>> _signedInLinkedDevices(WidgetRef ref) async {
+  try {
+    return [
+      for (final device in await ref.read(devicesRepositoryProvider).devices())
+        if (device.role == DeviceRole.linked &&
+            !device.signedOut &&
+            !device.isCurrent)
+          device,
+    ];
+  } on Object catch (e) {
+    debugPrint('Could not list linked devices: $e');
+    return const [];
   }
 }

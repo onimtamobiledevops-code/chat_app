@@ -128,29 +128,48 @@ class AuthNotifier extends AsyncNotifier<Account?> {
 
   /// Logs out on the server, which also unlinks this device, then
   /// forgets this phone's encryption keys and decrypted messages.
-  Future<void> signOut() async {
+  ///
+  /// The primary keeps its history keyring, so logging in again here
+  /// needs no recovery code (MOBILE_INTEGRATION §3 "Logout"), unless
+  /// [erasePhone]: "Log out and erase this phone", e.g. before selling it.
+  Future<void> signOut({bool erasePhone = false}) async {
     ref.read(presenceHeartbeatProvider).cancel();
+    final account = state.value;
+    final e2ee = ref.read(e2eeRepositoryProvider);
+    if (account != null && !erasePhone) {
+      // Before logging out: it asks the server when the backup changed.
+      try {
+        await e2ee.keepKeyringThroughLogout(account);
+      } on Object catch (e) {
+        debugPrint('Could not keep the history keyring: $e');
+      }
+    }
     await _repository.signOut();
     state = const AsyncData(null);
     try {
       await ref.read(sessionStorageProvider).forgetLinkKey();
-      await ref.read(e2eeRepositoryProvider).wipe();
+      await e2ee.wipe();
+      if (erasePhone) await e2ee.forgetKeptKeyrings();
       await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {
       debugPrint('Could not clear encryption state: $e');
     }
   }
 
-  /// Another device or an admin signed this device out (the
-  /// `device_signed_out` push): the server has ended the session and
-  /// deleted this device's keys, so everything local goes too.
+  /// Another device or an admin signed this device out, or deleted the
+  /// account (the `device_signed_out` and `account_deleted` pushes): the
+  /// server has ended the session and deleted this device's keys, so
+  /// everything local goes too, the kept history keyring included.
   Future<void> signedOutElsewhere() async {
     ref.read(presenceHeartbeatProvider).cancel();
+    final userId = state.value?.user.id;
     await _repository.clearLocalSession();
     state = const AsyncData(null);
     try {
+      final e2ee = ref.read(e2eeRepositoryProvider);
       await ref.read(sessionStorageProvider).forgetLinkKey();
-      await ref.read(e2eeRepositoryProvider).wipe();
+      await e2ee.wipe();
+      await e2ee.forgetKeptKeyrings(userId: userId);
       await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {
       debugPrint('Could not clear encryption state: $e');

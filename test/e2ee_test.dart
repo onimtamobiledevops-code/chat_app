@@ -12,6 +12,7 @@ import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 /// Just enough of the ChatWBee API for two users with one device each:
 /// keys, history keys and backups, and one 1:1 chat.
@@ -102,6 +103,7 @@ class FakeServer {
           ..keyrings = (json['keyrings'] as List? ?? const []).cast();
         final backup = (json['backup'] as Map).cast<String, dynamic>();
         myHistory.backupBox = backup['box'] as String;
+        myHistory.backupChanged();
         myHistory.authKey = backup['authKey'] as String? ?? myHistory.authKey;
         return (200, {'success': true, 'keyVersion': version});
       case ('POST', '/history/backup/download'):
@@ -330,6 +332,17 @@ class _History {
   /// The keyrings sent with the newest key, one per linked device.
   List<Map<String, dynamic>> keyrings = const [];
 
+  /// When [backupBox] last changed.
+  DateTime? backupUpdatedAt;
+  static var _changes = 0;
+
+  void backupChanged() => backupUpdatedAt = DateTime.utc(
+    2026,
+    12,
+    9,
+    10,
+  ).add(Duration(minutes: ++_changes));
+
   int get highest => keys.isEmpty ? 0 : keys.last['keyVersion'] as int;
 
   Map<String, dynamic>? get currentKey => current == null
@@ -341,28 +354,41 @@ class _History {
     'setUp': current != null,
     'currentKeyVersion': current,
     'rotationNeeded': rotationNeeded,
-    'backup': {'exists': backupBox != null},
+    'backup': {
+      'exists': backupBox != null,
+      'updatedAt': backupUpdatedAt?.toIso8601String(),
+    },
     'keys': keys,
     'device': {'role': 'primary', 'keyringUpToDate': true},
   };
 }
 
-Account _account(String userId) => Account(
-  user: User(id: userId, name: userId),
-  status: AccountStatus.approved,
-  device: const DeviceStatus(
-    signalDeviceId: 1,
-    role: DeviceRole.primary,
-    pinStatus: PinStatus.unlocked,
-  ),
-);
+Account _account(String userId, {DeviceRole role = DeviceRole.primary}) =>
+    Account(
+      user: User(id: userId, name: userId),
+      status: AccountStatus.approved,
+      device: DeviceStatus(
+        signalDeviceId: 1,
+        role: role,
+        pinStatus: PinStatus.unlocked,
+      ),
+    );
 
-E2eeRepository _phone(FakeServer server, String userId) => E2eeRepository(
-  api: server.clientFor(userId),
-  sessionStorage: SessionStorage(),
-  storeVault: MemoryVault(),
-  cacheVault: MemoryVault(),
-);
+E2eeRepository _phone(FakeServer server, String userId, {MemoryVault? kept}) =>
+    E2eeRepository(
+      api: server.clientFor(userId),
+      sessionStorage: SessionStorage(),
+      storeVault: MemoryVault(),
+      cacheVault: MemoryVault(),
+      keptKeyringVault: kept ?? MemoryVault(),
+    );
+
+/// What the server does when [userId]'s primary logs out: its keys go,
+/// and the history key it signed is retired.
+void _logOut(FakeServer server, String userId) {
+  server.keys[userId] = {'preKeys': <Object?>[]};
+  server.history[userId]!.current = null;
+}
 
 Future<Map<String, dynamic>?> _read(
   E2eeRepository phone,
@@ -807,5 +833,121 @@ void main() {
     expect(code.matches(base64Encode([...key.skip(1), 0])), isFalse);
     expect(LinkQrCode.parse('chatwbee://link?v=1&id=abc&key=AAAA'), isNull);
     expect(LinkQrCode.parse('https://example.com'), isNull);
+  });
+
+  group('logging out and in again on the primary', () {
+    test('needs no recovery code: the phone kept its keyring', () async {
+      final server = FakeServer();
+      final kept = MemoryVault();
+      final phone = _phone(server, alice, kept: kept);
+      final bobPhone = _phone(server, bob);
+      await phone.bootstrap(_account(alice));
+      await phone.setUpHistory(_account(alice), aliceCode);
+      await bobPhone.bootstrap(_account(bob));
+      await bobPhone.setUpHistory(_account(bob), bobCode);
+      await phone.send(
+        _account(alice),
+        chatId: FakeServer.chatId,
+        messageId: 'b0c1d2e3-f4a5-4b6c-8d7e-9f0a1b2c3d4e',
+        payload: {'text': 'Before logging out'},
+      );
+      final authKey = server.history[alice]!.authKey;
+
+      await phone.keepKeyringThroughLogout(_account(alice));
+      _logOut(server, alice);
+      await phone.wipe();
+      expect(kept.data.keys, [alice]);
+
+      // Logged in again: new Signal keys, and history carries on.
+      expect(await phone.bootstrap(_account(alice)), isA<E2eeReady>());
+      final history = server.history[alice]!;
+      expect(history.current, 2);
+      expect(history.authKey, authKey); // the recovery code still works
+      expect(history.keyrings, isEmpty);
+      expect(kept.data, isEmpty);
+
+      // The new key is signed with the new identity key.
+      final identity = IdentityKey.fromBytes(
+        base64Decode(server.keys[alice]!['identityKey'] as String),
+        0,
+      );
+      final newKey = history.keys.last;
+      expect(
+        Curve.verifySignature(
+          identity.publicKey,
+          historyKeySignatureMessage(
+            alice,
+            2,
+            base64Decode(newKey['publicKey'] as String),
+          ),
+          base64Decode(newKey['signature'] as String),
+        ),
+        isTrue,
+      );
+
+      // Old messages read from their history copies.
+      expect(await _read(phone, server, 0, alice, envelope: false), {
+        'text': 'Before logging out',
+      });
+
+      // The recovery code still opens the backup, with both versions.
+      final newPhone = _phone(server, alice);
+      expect(
+        await newPhone.bootstrap(_account(alice)),
+        isA<E2eeNeedsRecoveryCode>(),
+      );
+      await newPhone.restore(_account(alice), aliceCode, becomePrimary: false);
+      expect(await _read(newPhone, server, 0, alice, envelope: false), {
+        'text': 'Before logging out',
+      });
+    });
+
+    test(
+      'a kept keyring that is out of date needs the recovery code',
+      () async {
+        final server = FakeServer();
+        final kept = MemoryVault();
+        final phone = _phone(server, alice, kept: kept);
+        await phone.bootstrap(_account(alice));
+        await phone.setUpHistory(_account(alice), aliceCode);
+
+        await phone.keepKeyringThroughLogout(_account(alice));
+        _logOut(server, alice);
+        await phone.wipe();
+        // E.g. another phone restored the account in the meantime.
+        server.history[alice]!.backupChanged();
+
+        expect(
+          await phone.bootstrap(_account(alice)),
+          isA<E2eeNeedsRecoveryCode>(),
+        );
+        expect(kept.data, isEmpty);
+        expect(server.history[alice]!.current, isNull);
+      },
+    );
+
+    test(
+      'a linked device keeps nothing; "erase this phone" forgets all',
+      () async {
+        final server = FakeServer();
+        final kept = MemoryVault();
+        final phone = _phone(server, alice, kept: kept);
+        await phone.bootstrap(_account(alice));
+        await phone.setUpHistory(_account(alice), aliceCode);
+
+        await phone.keepKeyringThroughLogout(_account(alice));
+        expect(kept.data.keys, [alice]);
+        await phone.keepKeyringThroughLogout(
+          _account(alice, role: DeviceRole.linked),
+        );
+        expect(kept.data, isEmpty);
+
+        await phone.keepKeyringThroughLogout(_account(alice));
+        await phone.forgetKeptKeyrings(userId: bob);
+        expect(kept.data.keys, [alice]);
+        await phone.forgetKeptKeyrings();
+        expect(kept.data, isEmpty);
+      },
+    );
   });
 }
