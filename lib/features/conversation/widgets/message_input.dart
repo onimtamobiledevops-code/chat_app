@@ -828,45 +828,54 @@ class InputBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+      child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
-        border: Border(left: BorderSide(color: primary, width: 4)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: primary, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        child: ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+                Container(width: 4, color: primary),
+                const SizedBox(width: 10),
+                Icon(icon, color: primary, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            color: primary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                        Text(
+                          text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: context.subtext),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                Text(
-                  text,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: context.subtext),
+                IconButton(
+                  tooltip: 'Cancel',
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close_rounded),
                 ),
               ],
             ),
           ),
-          IconButton(
-            tooltip: 'Cancel',
-            onPressed: onClose,
-            icon: const Icon(Icons.close_rounded),
-          ),
-        ],
+        ),
       ),
     );
   }

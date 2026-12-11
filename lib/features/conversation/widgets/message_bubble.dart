@@ -156,6 +156,8 @@ class MessageBubble extends StatelessWidget {
         : Theme.of(context).colorScheme.onSurface;
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
+    final hasReply = message.replyTo != null && !muted;
+    final compact = hasFile || hasReply;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
     final query = muted ? '' : searchQuery ?? '';
     final (:shown, :styles) = muted
@@ -194,8 +196,8 @@ class MessageBubble extends StatelessWidget {
                 onLongPress!(box.localToGlobal(Offset.zero) & box.size);
               },
         child: Container(
-          padding: hasFile
-              ? const EdgeInsets.fromLTRB(6, 6, 6, 6)
+          padding: compact
+              ? const EdgeInsets.fromLTRB(5, 5, 5, 7)
               : const EdgeInsets.fromLTRB(14, 10, 12, 8),
           decoration: BoxDecoration(
             gradient: isMe
@@ -217,130 +219,90 @@ class MessageBubble extends StatelessWidget {
               ),
             ],
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (message.isForwarded && !muted)
-                _padded(
-                  hasFile,
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.shortcut_rounded, size: 14, color: metaColor),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Forwarded',
-                        style: TextStyle(
+          child: _wrapBubbleContent(
+            stretchReply: hasReply && !hasFile,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: hasReply && !hasFile
+                  ? CrossAxisAlignment.stretch
+                  : CrossAxisAlignment.start,
+              children: [
+                if (message.isForwarded && !muted)
+                  _padded(
+                    compact,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.shortcut_rounded,
+                          size: 14,
                           color: metaColor,
-                          fontSize: 12,
-                          fontStyle: FontStyle.italic,
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (showSender && !isMe && message.senderName != null)
-                _padded(
-                  hasFile,
-                  Text(
-                    message.senderName!,
-                    style: TextStyle(
-                      color: primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                        const SizedBox(width: 4),
+                        Text(
+                          'Forwarded',
+                          style: TextStyle(
+                            color: metaColor,
+                            fontSize: 12,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              if (message.replyTo != null && !muted)
-                _ReplyQuote(
-                  reply: message.replyTo!,
-                  name: nameOf?.call(message.replyTo!.senderId),
-                  isMe: isMe,
-                  textColor: textColor,
-                  metaColor: metaColor,
-                  onTap: onOpenQuote == null
-                      ? null
-                      : () => onOpenQuote!(message.replyTo!.messageId),
-                ),
-              if (hasFile) ...[
-                AttachmentView(
-                  key: ValueKey('file-${message.id}'),
-                  message: message,
-                  textColor: textColor,
-                  metaColor: metaColor,
-                  author: author,
-                  footer: isVoice ? meta : null,
-                  onOpenPhoto: onOpenPhoto,
-                ),
-                if (!isVoice) const SizedBox(height: 4),
-              ],
-              if (!isVoice)
-                _padded(
-                  hasFile,
-                  Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.end,
-                    spacing: 8,
-                    children: [
-                      if (message.text.isNotEmpty &&
-                          !muted &&
-                          (hasMentions || found || styles.isNotEmpty))
-                        Text.rich(
-                          TextSpan(
-                            children: highlightSpans(
-                              styleSpans(
-                                mentionSpans(
-                                  shown,
-                                  message.mentions,
-                                  myId: myId,
-                                  mention: TextStyle(
-                                    color: isMe
-                                        ? const Color(0xFFB3E5FC)
-                                        : AppColors.accent,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  me: TextStyle(
-                                    color: isMe ? Colors.white : primary,
-                                    fontWeight: FontWeight.w700,
-                                    backgroundColor:
-                                        (isMe ? Colors.white : primary)
-                                            .withValues(alpha: 0.16),
-                                  ),
-                                ),
-                                styles,
-                              ),
-                              shown,
-                              query,
-                              _found,
-                            ),
-                          ),
-                          style: TextStyle(
-                            color: textColor,
-                            fontSize: fontSize,
-                            height: 1.3,
-                          ),
-                        )
-                      else if (message.text.isNotEmpty)
-                        Text(
-                          message.text,
-                          style: TextStyle(
-                            color: muted ? metaColor : textColor,
-                            fontSize: fontSize,
-                            fontStyle: muted
-                                ? FontStyle.italic
-                                : FontStyle.normal,
-                            height: 1.3,
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: meta,
+                if (showSender && !isMe && message.senderName != null)
+                  _padded(
+                    compact,
+                    Text(
+                      message.senderName!,
+                      style: TextStyle(
+                        color: primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
                       ),
-                    ],
+                    ),
                   ),
-                ),
-            ],
+                if (hasReply)
+                  _ReplyQuote(
+                    reply: message.replyTo!,
+                    name: nameOf?.call(message.replyTo!.senderId),
+                    isMe: isMe,
+                    onTap: onOpenQuote == null
+                        ? null
+                        : () => onOpenQuote!(message.replyTo!.messageId),
+                  ),
+                if (hasFile) ...[
+                  AttachmentView(
+                    key: ValueKey('file-${message.id}'),
+                    message: message,
+                    textColor: textColor,
+                    metaColor: metaColor,
+                    author: author,
+                    footer: isVoice ? meta : null,
+                    onOpenPhoto: onOpenPhoto,
+                  ),
+                  if (!isVoice) const SizedBox(height: 4),
+                ],
+                if (!isVoice)
+                  _padded(
+                    compact,
+                    _messageBody(
+                      hasReply: hasReply && !hasFile,
+                      shown: shown,
+                      query: query,
+                      styles: styles,
+                      muted: muted,
+                      hasMentions: hasMentions,
+                      found: found,
+                      isMe: isMe,
+                      primary: primary,
+                      textColor: textColor,
+                      metaColor: metaColor,
+                      meta: meta,
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -387,10 +349,114 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  /// Text next to a photo keeps the bubble's usual padding.
-  static Widget _padded(bool hasFile, Widget child) => hasFile
-      ? Padding(padding: const EdgeInsets.fromLTRB(8, 2, 6, 2), child: child)
+  /// Text next to a photo or quote keeps the bubble's usual padding.
+  static Widget _padded(bool compact, Widget child) => compact
+      ? Padding(padding: const EdgeInsets.fromLTRB(9, 2, 7, 1), child: child)
       : child;
+
+  static Widget _wrapBubbleContent({
+    required bool stretchReply,
+    required Widget child,
+  }) {
+    if (!stretchReply) return child;
+    return IntrinsicWidth(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 168),
+        child: child,
+      ),
+    );
+  }
+
+  Widget _messageBody({
+    required bool hasReply,
+    required String shown,
+    required String query,
+    required List<StyledRange> styles,
+    required bool muted,
+    required bool hasMentions,
+    required bool found,
+    required bool isMe,
+    required Color primary,
+    required Color textColor,
+    required Color metaColor,
+    required Widget meta,
+  }) {
+    Widget? textWidget;
+    if (message.text.isNotEmpty &&
+        !muted &&
+        (hasMentions || found || styles.isNotEmpty)) {
+      textWidget = Text.rich(
+        TextSpan(
+          children: highlightSpans(
+            styleSpans(
+              mentionSpans(
+                shown,
+                message.mentions,
+                myId: myId,
+                mention: TextStyle(
+                  color: isMe ? const Color(0xFFB3E5FC) : AppColors.accent,
+                  fontWeight: FontWeight.w600,
+                ),
+                me: TextStyle(
+                  color: isMe ? Colors.white : primary,
+                  fontWeight: FontWeight.w700,
+                  backgroundColor: (isMe ? Colors.white : primary).withValues(
+                    alpha: 0.16,
+                  ),
+                ),
+              ),
+              styles,
+            ),
+            shown,
+            query,
+            _found,
+          ),
+        ),
+        style: TextStyle(color: textColor, fontSize: fontSize, height: 1.3),
+      );
+    } else if (message.text.isNotEmpty) {
+      textWidget = Text(
+        message.text,
+        style: TextStyle(
+          color: muted ? metaColor : textColor,
+          fontSize: fontSize,
+          fontStyle: muted ? FontStyle.italic : FontStyle.normal,
+          height: 1.3,
+        ),
+      );
+    }
+
+    final metaWidget = Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: meta,
+    );
+
+    if (textWidget == null) {
+      return hasReply
+          ? Align(alignment: Alignment.centerRight, child: metaWidget)
+          : metaWidget;
+    }
+
+    // For short single-line replies, keep the text left and timestamp bottom-right.
+    if (hasReply && !shown.contains('\n') && shown.length <= 22) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Flexible(child: textWidget),
+          const SizedBox(width: 12),
+          metaWidget,
+        ],
+      );
+    }
+
+    return Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.end,
+      spacing: 8,
+      children: [textWidget, metaWidget],
+    );
+  }
 }
 
 /// The reactions to a message, on the edge of its bubble as on WhatsApp:
@@ -452,50 +518,79 @@ class _ReplyQuote extends StatelessWidget {
   final ReplyTo reply;
   final String? name;
   final bool isMe;
-  final Color textColor;
-  final Color metaColor;
   final VoidCallback? onTap;
 
   const _ReplyQuote({
     required this.reply,
     required this.name,
     required this.isMe,
-    required this.textColor,
-    required this.metaColor,
     this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final accent = isMe ? Colors.white : Theme.of(context).colorScheme.primary;
-    final quote = Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border(left: BorderSide(color: accent, width: 3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (name != null)
-            Text(
-              name!,
-              style: TextStyle(
-                color: accent,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
+    final accent = isMe
+        ? Theme.of(context).colorScheme.secondary
+        : (context.isDark
+              ? Theme.of(context).colorScheme.secondary
+              : Theme.of(context).colorScheme.primary);
+    final bg = isMe
+        ? Colors.black.withValues(alpha: 0.22)
+        : (context.isDark
+              ? Colors.black.withValues(alpha: 0.24)
+              : Colors.black.withValues(alpha: 0.06));
+    final previewColor = isMe
+        ? Colors.white.withValues(alpha: 0.8)
+        : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.72);
+
+    final quote = Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: ColoredBox(
+          color: bg,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(width: 4, color: accent),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 6, 12, 7),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (name != null)
+                          Text(
+                            name!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        if (name != null) const SizedBox(height: 1),
+                        Text(
+                          reply.preview.isEmpty ? 'Message' : reply.preview,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: previewColor,
+                            fontSize: 13,
+                            height: 1.25,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-          Text(
-            reply.preview.isEmpty ? 'Message' : reply.preview,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: metaColor, fontSize: 13),
           ),
-        ],
+        ),
       ),
     );
     if (onTap == null) return quote;
