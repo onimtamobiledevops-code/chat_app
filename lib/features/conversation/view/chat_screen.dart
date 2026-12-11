@@ -38,6 +38,7 @@ import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/message_input.dart';
 import '../widgets/message_search.dart';
+import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
 import 'forward_screen.dart';
@@ -919,6 +920,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       nameOf: nameOf,
                       authorOf: authorOf,
                       senderOf: senderName,
+                      typing: typing,
+                      typists: typists,
                     ),
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
@@ -1072,6 +1075,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required String Function(String?) nameOf,
     required User? Function(Message) authorOf,
     required String Function(Message) senderOf,
+    required bool typing,
+    required List<String> typists,
   }) {
     // Reversed so the list starts at the bottom (newest message). A row is
     // one message, or an album of photos sent together.
@@ -1082,22 +1087,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           for (final m in row.skip(1)) m.id: row.first.id,
     };
     if (reversed.isEmpty) {
-      return Center(
-        child: Container(
-          margin: const EdgeInsets.all(32),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: context.surface,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Text(
-            '🔒 Messages are end-to-end encrypted. Say hi!',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: context.subtext),
-          ),
+      final notice = Container(
+        margin: const EdgeInsets.all(32),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: context.surface,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Text(
+          '🔒 Messages are end-to-end encrypted. Say hi!',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: context.subtext),
         ),
       );
+      if (!typing) return Center(child: notice);
+      return Stack(
+        children: [
+          Center(child: notice),
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: 12,
+            child: TypingBubble(
+              typists: typists,
+              isGroup: isGroup,
+              animate: typists.isNotEmpty,
+            ),
+          ),
+        ],
+      );
     }
+    final typingOffset = typing ? 1 : 0;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification.metrics.extentAfter < 400) {
@@ -1109,19 +1129,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         controller: _scroll,
         reverse: true,
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        itemCount: reversed.length + (state.loadingOlder ? 1 : 0),
+        itemCount: reversed.length + typingOffset + (state.loadingOlder ? 1 : 0),
         itemBuilder: (_, i) {
-          if (i == reversed.length) {
+          if (typing && i == 0) {
+            return TypingBubble(
+              typists: typists,
+              isGroup: isGroup,
+              animate: typists.isNotEmpty,
+            );
+          }
+          final index = i - typingOffset;
+          if (index == reversed.length) {
             return const Padding(
               padding: EdgeInsets.all(16),
               child: Center(child: CircularProgressIndicator()),
             );
           }
-          final row = reversed[i];
+          final row = reversed[index];
           final m = row.first;
-          final Message? newer = i > 0 ? reversed[i - 1].first : null;
-          final Message? older = i < reversed.length - 1
-              ? reversed[i + 1].last
+          final Message? newer = index > 0 ? reversed[index - 1].first : null;
+          final Message? older = index < reversed.length - 1
+              ? reversed[index + 1].last
               : null;
 
           final showDay = older == null || !_sameDay(older.time, m.time);
