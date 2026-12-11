@@ -156,6 +156,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
     final chats = ref.watch(filteredChatsProvider);
     final query = ref.watch(searchQueryProvider);
+    final filter = ref.watch(chatFilterProvider);
     final unread = ref.watch(totalUnreadProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final newStatuses = ref.watch(
@@ -201,6 +202,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       count: chats.value?.length,
                     ),
                   ),
+                  const SliverToBoxAdapter(child: _ChatFilters()),
                   ...chats.when(
                     data: (list) => list.isEmpty
                         ? [
@@ -209,7 +211,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 color: context.surface,
                                 child: _EmptyChats(
                                   isSearching: query.isNotEmpty,
+                                  filter: filter,
                                   onClearSearch: _clearSearch,
+                                  onShowAll: () => ref
+                                      .read(chatFilterProvider.notifier)
+                                      .set(ChatFilter.all),
                                 ),
                               ),
                             ),
@@ -468,14 +474,91 @@ class _SectionLabel extends StatelessWidget {
   }
 }
 
+/// The chips above the chat list, as on WhatsApp: All, Unread (with how
+/// many chats have unread messages) and Groups.
+class _ChatFilters extends ConsumerWidget {
+  const _ChatFilters();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final chosen = ref.watch(chatFilterProvider);
+    final unread = ref.watch(unreadChatsProvider);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    Widget chip(ChatFilter filter, String label) {
+      final selected = filter == chosen;
+      return ChoiceChip(
+        key: ValueKey('chat-filter-${filter.name}'),
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (_) => ref.read(chatFilterProvider.notifier).set(filter),
+        shape: const StadiumBorder(),
+        side: BorderSide.none,
+        backgroundColor: context.subtext.withValues(alpha: 0.12),
+        selectedColor: primary.withValues(alpha: 0.16),
+        labelStyle: TextStyle(
+          color: selected ? primary : context.subtext,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        ),
+      );
+    }
+
+    return ColoredBox(
+      color: context.surface,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Row(
+          spacing: 8,
+          children: [
+            chip(ChatFilter.all, 'All'),
+            chip(ChatFilter.unread, unread > 0 ? 'Unread $unread' : 'Unread'),
+            chip(ChatFilter.groups, 'Groups'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _EmptyChats extends StatelessWidget {
   final bool isSearching;
+  final ChatFilter filter;
   final VoidCallback onClearSearch;
+  final VoidCallback onShowAll;
 
-  const _EmptyChats({required this.isSearching, required this.onClearSearch});
+  const _EmptyChats({
+    required this.isSearching,
+    required this.filter,
+    required this.onClearSearch,
+    required this.onShowAll,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final (icon, title, message) = switch ((isSearching, filter)) {
+      (true, _) => (
+        Icons.search_off_rounded,
+        'No chats found',
+        'Try another name or clear your search.',
+      ),
+      (_, ChatFilter.unread) => (
+        Icons.mark_chat_read_outlined,
+        'No unread chats',
+        "You're all caught up.",
+      ),
+      (_, ChatFilter.groups) => (
+        Icons.groups_outlined,
+        'No groups yet',
+        'Groups you create or are added to show up here.',
+      ),
+      _ => (
+        Icons.forum_outlined,
+        'No conversations yet',
+        'Your conversations will show up here.',
+      ),
+    };
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 56, 28, 72),
       child: Column(
@@ -491,22 +574,20 @@ class _EmptyChats extends StatelessWidget {
               shape: BoxShape.circle,
             ),
             child: Icon(
-              isSearching ? Icons.search_off_rounded : Icons.forum_outlined,
+              icon,
               color: Theme.of(context).colorScheme.primary,
               size: 34,
             ),
           ),
           const SizedBox(height: 18),
           Text(
-            isSearching ? 'No chats found' : 'No conversations yet',
+            title,
             style: Theme.of(context).textTheme.titleMedium,
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 8),
           Text(
-            isSearching
-                ? 'Try another name or clear your search.'
-                : 'Your conversations will show up here.',
+            message,
             style: TextStyle(color: context.subtext, height: 1.4),
             textAlign: TextAlign.center,
           ),
@@ -515,6 +596,12 @@ class _EmptyChats extends StatelessWidget {
             TextButton(
               onPressed: onClearSearch,
               child: const Text('Clear search'),
+            ),
+          ] else if (filter != ChatFilter.all) ...[
+            const SizedBox(height: 14),
+            TextButton(
+              onPressed: onShowAll,
+              child: const Text('View all chats'),
             ),
           ],
         ],

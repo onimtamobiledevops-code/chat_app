@@ -108,15 +108,47 @@ final searchQueryProvider = NotifierProvider<SearchQueryNotifier, String>(
   SearchQueryNotifier.new,
 );
 
-/// Chats filtered by the search query, pinned first, then newest first.
+/// The chat list's chips, as on WhatsApp: every chat, those with unread
+/// messages, or groups.
+enum ChatFilter {
+  all,
+  unread,
+  groups;
+
+  bool keeps(Chat chat) => switch (this) {
+    all => true,
+    unread => chat.unreadCount > 0,
+    groups => chat.isGroup,
+  };
+}
+
+class ChatFilterNotifier extends Notifier<ChatFilter> {
+  @override
+  ChatFilter build() {
+    // Back to all chats for whoever signs in next.
+    ref.watch(authProvider.select((account) => account.value?.user.id));
+    return ChatFilter.all;
+  }
+
+  void set(ChatFilter filter) => state = filter;
+}
+
+final chatFilterProvider = NotifierProvider<ChatFilterNotifier, ChatFilter>(
+  ChatFilterNotifier.new,
+);
+
+/// Chats filtered by the search query and the chip chosen, pinned first,
+/// then newest first.
 final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   final query = ref.watch(searchQueryProvider).toLowerCase();
+  final filter = ref.watch(chatFilterProvider);
   return ref.watch(chatsProvider).whenData((chats) {
     final list = chats
         .where(
           (c) =>
-              c.user.name.toLowerCase().contains(query) ||
-              c.user.id.contains(query),
+              filter.keeps(c) &&
+              (c.user.name.toLowerCase().contains(query) ||
+                  c.user.id.contains(query)),
         )
         .toList();
     list.sort((a, b) {
@@ -130,4 +162,10 @@ final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
 final totalUnreadProvider = Provider<int>((ref) {
   final chats = ref.watch(chatsProvider).value ?? const [];
   return chats.fold(0, (sum, c) => sum + c.unreadCount);
+});
+
+/// How many chats have unread messages, for the "Unread" chip.
+final unreadChatsProvider = Provider<int>((ref) {
+  final chats = ref.watch(chatsProvider).value ?? const [];
+  return chats.where(ChatFilter.unread.keeps).length;
 });

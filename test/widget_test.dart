@@ -3155,6 +3155,69 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('the chat list shows all chats, the unread ones or groups', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    List<String> listed() => [
+      for (final tile in tester.widgetList<ChatTile>(find.byType(ChatTile)))
+        tile.chat.user.name,
+    ];
+    expect(listed(), containsAll(['Nimali Perera', 'Team Ballys']));
+    expect(listed().length, greaterThan(3));
+
+    // Two chats have unread messages.
+    await tester.tap(find.text('Unread 2'));
+    await tester.pumpAndSettle();
+    expect(listed(), unorderedEquals(['Nimali Perera', 'Kasun Silva']));
+
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(listed(), ['Team Ballys']);
+
+    // Read one: one left.
+    await tester.tap(find.byKey(const ValueKey('chat-filter-unread')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(listed(), ['Nimali Perera']);
+    expect(find.text('Unread 1'), findsOneWidget);
+
+    // Searching stays within the chip.
+    await tester.enterText(find.byType(TextField), 'Kasun');
+    await tester.pumpAndSettle();
+    expect(listed(), isEmpty);
+    expect(find.text('No chats found'), findsOneWidget);
+    await tester.tap(find.text('Clear search'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(listed(), contains('Kasun Silva'));
+  });
+
+  testWidgets('with no unread chats, the chip says so and leads back', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    for (final name in ['Nimali Perera', 'Kasun Silva']) {
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Unread'));
+    await tester.pumpAndSettle();
+    expect(find.text('No unread chats'), findsOneWidget);
+    await tester.tap(find.text('View all chats'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nimali Perera'), findsOneWidget);
+  });
+
   group('statuses', () {
     Future<void> login(WidgetTester tester, FakeStatusServer server) async {
       await _pumpApp(tester, api: ApiClient(httpClient: server.client));
