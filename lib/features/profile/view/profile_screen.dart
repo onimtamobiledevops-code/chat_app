@@ -105,7 +105,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           Center(
             child: Stack(
               children: [
-                Avatar(user: user, size: 112, showOnline: false),
+                Avatar(
+                  user: user,
+                  size: 112,
+                  showOnline: false,
+                  previewOnTap: true,
+                ),
                 Positioned(
                   right: 0,
                   bottom: 0,

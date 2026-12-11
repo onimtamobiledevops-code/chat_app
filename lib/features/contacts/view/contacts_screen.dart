@@ -155,7 +155,11 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               horizontal: 20,
               vertical: 4,
             ),
-            leading: Avatar(user: contact.user, size: 48),
+            leading: Avatar(
+              user: contact.user.copyWith(name: contact.displayName),
+              size: 48,
+              previewOnTap: true,
+            ),
             title: Text(contact.displayName),
             subtitle: Text(
               about.isEmpty ? contact.user.id : about,

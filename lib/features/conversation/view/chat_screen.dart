@@ -828,8 +828,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     Hero(
                       tag: 'avatar-${header.id}',
                       child: isGroup || user == null
-                          ? Avatar(user: header, size: 40, showOnline: false)
-                          : PresenceAvatar(user: header, size: 40),
+                          ? Avatar(
+                              user: header,
+                              size: 40,
+                              showOnline: false,
+                              previewOnTap: true,
+                            )
+                          : PresenceAvatar(
+                              user: header,
+                              size: 40,
+                              previewOnTap: true,
+                            ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(

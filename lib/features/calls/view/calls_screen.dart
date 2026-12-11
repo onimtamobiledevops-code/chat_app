@@ -115,7 +115,12 @@ class _CallTile extends ConsumerWidget {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      leading: Avatar(user: peer, size: 48, showOnline: false),
+      leading: Avatar(
+        user: peer,
+        size: 48,
+        showOnline: false,
+        previewOnTap: true,
+      ),
       title: Text(
         peer.name,
         maxLines: 1,

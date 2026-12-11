@@ -51,8 +51,12 @@ class ChatTile extends ConsumerWidget {
             Hero(
               tag: 'avatar-${chat.user.id}',
               child: chat.isGroup
-                  ? Avatar(user: chat.user, showOnline: false)
-                  : PresenceAvatar(user: chat.user),
+                  ? Avatar(
+                      user: chat.user,
+                      showOnline: false,
+                      previewOnTap: true,
+                    )
+                  : PresenceAvatar(user: chat.user, previewOnTap: true),
             ),
             const SizedBox(width: 14),
             Expanded(

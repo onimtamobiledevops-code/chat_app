@@ -270,15 +270,20 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
         children: [
           const SizedBox(height: 20),
           Center(
-            child: GestureDetector(
-              onTap: iAmAdmin && !_busy ? () => _changePhoto(group) : null,
-              child: Stack(
-                children: [
-                  Avatar(user: group.asUser, size: 104, showOnline: false),
-                  if (iAmAdmin)
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
+            child: Stack(
+              children: [
+                Avatar(
+                  user: group.asUser,
+                  size: 104,
+                  showOnline: false,
+                  previewOnTap: true,
+                ),
+                if (iAmAdmin)
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: GestureDetector(
+                      onTap: _busy ? null : () => _changePhoto(group),
                       child: CircleAvatar(
                         radius: 16,
                         backgroundColor: Theme.of(context).colorScheme.primary,
@@ -289,8 +294,8 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -362,8 +367,17 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
           for (final member in members)
             ListTile(
               leading: member.user.id == myId
-                  ? Avatar(user: member.user, size: 40, showOnline: false)
-                  : PresenceAvatar(user: member.user, size: 40),
+                  ? Avatar(
+                      user: member.user,
+                      size: 40,
+                      showOnline: false,
+                      previewOnTap: true,
+                    )
+                  : PresenceAvatar(
+                      user: member.user,
+                      size: 40,
+                      previewOnTap: true,
+                    ),
               title: Text(member.user.id == myId ? 'You' : member.user.name),
               subtitle: _MemberStatus(
                 user: member.user,

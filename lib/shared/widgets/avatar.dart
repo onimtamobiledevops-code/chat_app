@@ -8,6 +8,8 @@ class Avatar extends StatelessWidget {
   final double size;
   final bool showOnline;
   final bool ring;
+  final bool previewOnTap;
+  final VoidCallback? onTap;
 
   const Avatar({
     super.key,
@@ -15,6 +17,8 @@ class Avatar extends StatelessWidget {
     this.size = 52,
     this.showOnline = true,
     this.ring = false,
+    this.previewOnTap = false,
+    this.onTap,
   });
 
   @override
@@ -83,7 +87,7 @@ class Avatar extends StatelessWidget {
       );
     }
 
-    return Stack(
+    final avatar = Stack(
       clipBehavior: Clip.none,
       children: [
         circle,
@@ -106,5 +110,97 @@ class Avatar extends StatelessWidget {
           ),
       ],
     );
+
+    final handleTap =
+        onTap ?? (previewOnTap ? () => showAvatarPopup(context, user) : null);
+    if (handleTap == null) return avatar;
+    return Semantics(
+      button: true,
+      label: 'View ${user.name} photo',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: handleTap,
+        child: avatar,
+      ),
+    );
   }
+}
+
+/// Opens [user]'s profile photo (or an enlarged avatar if none is set) in a
+/// zoomable popup dialog.
+Future<void> showAvatarPopup(BuildContext context, User user) {
+  final fallback = Avatar(user: user, size: 240, showOnline: false);
+  final Widget content;
+  if (user.photoBytes != null) {
+    content = Image.memory(user.photoBytes!, fit: BoxFit.contain);
+  } else if (user.photoUrl != null && user.photoUrl!.isNotEmpty) {
+    content = Image.network(
+      user.photoUrl!,
+      fit: BoxFit.contain,
+      loadingBuilder: (context, child, progress) => progress == null
+          ? child
+          : const SizedBox.square(
+              dimension: 240,
+              child: Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            ),
+      errorBuilder: (_, _, _) => fallback,
+    );
+  } else {
+    content = fallback;
+  }
+
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black87,
+    builder: (dialogContext) => Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                child: Text(
+                  user.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black54,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Flexible(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: InteractiveViewer(
+                minScale: 1,
+                maxScale: 4,
+                child: content,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

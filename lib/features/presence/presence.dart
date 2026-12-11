@@ -89,12 +89,16 @@ class PresenceAvatar extends ConsumerWidget {
   final User user;
   final double size;
   final bool ring;
+  final bool previewOnTap;
+  final VoidCallback? onTap;
 
   const PresenceAvatar({
     super.key,
     required this.user,
     this.size = 52,
     this.ring = false,
+    this.previewOnTap = false,
+    this.onTap,
   });
 
   @override
@@ -102,5 +106,7 @@ class PresenceAvatar extends ConsumerWidget {
     user: user.copyWith(isOnline: isOnlineNow(ref, user)),
     size: size,
     ring: ring,
+    previewOnTap: previewOnTap,
+    onTap: onTap,
   );
 }
