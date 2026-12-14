@@ -1078,6 +1078,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required bool typing,
     required List<String> typists,
   }) {
+    Widget withSenderAvatar(
+      Message message,
+      Widget child, {
+      required bool show,
+    }) {
+      if (!show || message.isMe) return child;
+      final author = authorOf(message);
+      if (author == null) return child;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Avatar(
+              user: author,
+              size: 26,
+              showOnline: false,
+              previewOnTap: true,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(child: child),
+        ],
+      );
+    }
+
     // Reversed so the list starts at the bottom (newest message). A row is
     // one message, or an album of photos sent together.
     final reversed = albumRows(state.messages).reversed.toList();
@@ -1129,7 +1155,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         controller: _scroll,
         reverse: true,
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        itemCount: reversed.length + typingOffset + (state.loadingOlder ? 1 : 0),
+        itemCount:
+            reversed.length + typingOffset + (state.loadingOlder ? 1 : 0),
         itemBuilder: (_, i) {
           if (typing && i == 0) {
             return TypingBubble(
@@ -1166,25 +1193,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               key: _keyFor(m.id),
               children: [
                 if (showDay) _DayChip(label: formatDayHeader(m.time)),
-                AlbumBubble(
-                  key: ValueKey('album-of-${m.id}'),
-                  messages: row,
-                  fontSize: fontSize,
-                  isFirstInGroup: first,
-                  isLastInGroup: last,
-                  showSender: isGroup && first,
-                  myId: myId,
-                  highlighted: row.any(
-                    (x) =>
-                        _highlighted == x.id || (_searching && _match == x.id),
+                withSenderAvatar(
+                  m,
+                  AlbumBubble(
+                    key: ValueKey('album-of-${m.id}'),
+                    messages: row,
+                    fontSize: fontSize,
+                    isFirstInGroup: first,
+                    isLastInGroup: last,
+                    showSender: isGroup && first,
+                    myId: myId,
+                    highlighted: row.any(
+                      (x) =>
+                          _highlighted == x.id ||
+                          (_searching && _match == x.id),
+                    ),
+                    onOpenPhoto: (photo) =>
+                        _openPhotos(state.messages, photo, senderOf),
+                    onLongPress: (photo, anchor) =>
+                        _onLongPress(photo, myId, anchor),
+                    onShowReactions: (photo) =>
+                        _showReactions(photo, myId, nameOf),
+                    onForward: _canForwardFast(row)
+                        ? () => _forward(row)
+                        : null,
                   ),
-                  onOpenPhoto: (photo) =>
-                      _openPhotos(state.messages, photo, senderOf),
-                  onLongPress: (photo, anchor) =>
-                      _onLongPress(photo, myId, anchor),
-                  onShowReactions: (photo) =>
-                      _showReactions(photo, myId, nameOf),
-                  onForward: _canForwardFast(row) ? () => _forward(row) : null,
+                  show: isGroup && m.kind != MessageKind.system,
                 ),
               ],
             );
@@ -1194,26 +1228,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             key: _keyFor(m.id),
             children: [
               if (showDay) _DayChip(label: formatDayHeader(m.time)),
-              MessageBubble(
-                key: ValueKey(m.id),
-                message: m,
-                fontSize: fontSize,
-                isFirstInGroup: first,
-                isLastInGroup: last,
-                showSender: isGroup && first,
-                onRetry: () => _retry(m),
-                onLongPress: (anchor) => _onLongPress(m, myId, anchor),
-                onReply: canReply ? () => _reply(m) : null,
-                onOpenQuote: _jumpTo,
-                onShowReactions: () => _showReactions(m, myId, nameOf),
-                nameOf: nameOf,
-                myId: myId,
-                author: authorOf(m),
-                highlighted:
-                    _highlighted == m.id || (_searching && _match == m.id),
-                searchQuery: _searching && _query.isNotEmpty ? _query : null,
-                onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
-                onForward: _canForwardFast(row) ? () => _forward(row) : null,
+              withSenderAvatar(
+                m,
+                MessageBubble(
+                  key: ValueKey(m.id),
+                  message: m,
+                  fontSize: fontSize,
+                  isFirstInGroup: first,
+                  isLastInGroup: last,
+                  showSender: isGroup && first,
+                  onRetry: () => _retry(m),
+                  onLongPress: (anchor) => _onLongPress(m, myId, anchor),
+                  onReply: canReply ? () => _reply(m) : null,
+                  onOpenQuote: _jumpTo,
+                  onShowReactions: () => _showReactions(m, myId, nameOf),
+                  nameOf: nameOf,
+                  myId: myId,
+                  author: authorOf(m),
+                  highlighted:
+                      _highlighted == m.id || (_searching && _match == m.id),
+                  searchQuery: _searching && _query.isNotEmpty ? _query : null,
+                  onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
+                  onForward: _canForwardFast(row) ? () => _forward(row) : null,
+                ),
+                show: isGroup && m.kind != MessageKind.system,
               ),
             ],
           );
