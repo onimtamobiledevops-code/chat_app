@@ -222,6 +222,9 @@ Future<void> _notify(Ref ref, PushEvent event) async {
         .value
         ?.where((chat) => chat.id == push.chatId)
         .firstOrNull;
+    // The server sends a muted chat's messages silently; this is in case
+    // one comes with a sound anyway.
+    if (chat?.isMuted ?? false) return;
     String? text;
     if (push.envelope == null && account.canUseApp) {
       // Too big for the push: read it from the server.

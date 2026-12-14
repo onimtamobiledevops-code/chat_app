@@ -361,6 +361,25 @@ class DummyChatRepository implements ChatRepository {
     if (chat != null) _chats[chatId] = chat.copyWith(isPinned: pinned);
   }
 
+  /// Each mute asked for, by chat, and each unmute (`null`).
+  final mutes = <(String, MuteFor?)>[];
+
+  @override
+  Future<DateTime?> mute(String chatId, MuteFor duration) async {
+    mutes.add((chatId, duration));
+    final until = duration.endsAfter(DateTime.now());
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.withMute(muted: true, until: until);
+    return until;
+  }
+
+  @override
+  Future<void> unmute(String chatId) async {
+    mutes.add((chatId, null));
+    final chat = _chats[chatId];
+    if (chat != null) _chats[chatId] = chat.withMute(muted: false);
+  }
+
   @override
   Future<void> hide(String chatId) async => _chats.remove(chatId);
 

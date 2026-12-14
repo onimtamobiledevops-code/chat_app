@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
+
 import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
 
@@ -866,6 +868,27 @@ class ChatMember {
   bool get isAdmin => role == GroupRole.admin;
 }
 
+/// How long to mute a chat for (`POST /chats/{chatId}/mute`).
+enum MuteFor {
+  eightHours('8h', '8 hours', Duration(hours: 8)),
+  week('1w', '1 week', Duration(days: 7)),
+  year('1y', '1 year', Duration(days: 365)),
+  always('always', 'Always', null);
+
+  const MuteFor(this.id, this.label, this.duration);
+
+  /// As the API takes it.
+  final String id;
+  final String label;
+  final Duration? duration;
+
+  /// When a mute from [now] ends; `null` for [always].
+  DateTime? endsAfter(DateTime now) {
+    final duration = this.duration;
+    return duration == null ? null : now.add(duration);
+  }
+}
+
 /// A 1:1 chat or a group, as the chat list shows it. Messages are loaded
 /// separately, a page at a time.
 class Chat {
@@ -890,6 +913,13 @@ class Chat {
   /// Groups: only admins can send messages.
   final bool adminOnlyMessaging;
 
+  /// Muted by the user, on all their devices (MOBILE_INTEGRATION §7
+  /// "Muting a chat"): see [isMuted].
+  final bool muted;
+
+  /// When the mute ends; `null` while [muted] means until unmuted.
+  final DateTime? mutedUntil;
+
   const Chat({
     required this.id,
     required this.user,
@@ -902,7 +932,16 @@ class Chat {
     this.members = const [],
     this.role = GroupRole.member,
     this.adminOnlyMessaging = false,
+    this.muted = false,
+    this.mutedUntil,
   });
+
+  /// Muted now: its messages come without a sound or a notification, and
+  /// its unread messages don't count in the app's badge.
+  bool get isMuted {
+    final until = mutedUntil;
+    return muted && (until == null || until.isAfter(clock.now()));
+  }
 
   /// For sorting: the newest message, else when the chat changed.
   DateTime get time =>
@@ -932,6 +971,25 @@ class Chat {
     members: members,
     role: role,
     adminOnlyMessaging: adminOnlyMessaging,
+    muted: muted,
+    mutedUntil: mutedUntil,
+  );
+
+  /// Muted [until] a time, or until unmuted; or not muted.
+  Chat withMute({required bool muted, DateTime? until}) => Chat(
+    id: id,
+    user: user,
+    isGroup: isGroup,
+    lastMessage: lastMessage,
+    lastActivity: lastActivity,
+    unreadCount: unreadCount,
+    isPinned: isPinned,
+    isTyping: isTyping,
+    members: members,
+    role: role,
+    adminOnlyMessaging: adminOnlyMessaging,
+    muted: muted,
+    mutedUntil: muted ? until : null,
   );
 }
 

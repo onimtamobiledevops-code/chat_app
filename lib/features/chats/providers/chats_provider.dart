@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -74,6 +75,38 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
       rethrow;
     }
   }
+
+  /// Mutes the chat on all the user's devices (MOBILE_INTEGRATION §7):
+  /// its new messages come silently, and its unread messages leave the
+  /// app's badge. Other devices see it on their next refresh.
+  Future<void> mute(String chatId, MuteFor duration) async {
+    final before = _chat(chatId);
+    _updateChat(
+      chatId,
+      (c) => c.withMute(muted: true, until: duration.endsAfter(clock.now())),
+    );
+    try {
+      final until = await _repository.mute(chatId, duration);
+      _updateChat(chatId, (c) => c.withMute(muted: true, until: until));
+    } catch (_) {
+      if (before != null) _updateChat(chatId, (_) => before);
+      rethrow;
+    }
+  }
+
+  Future<void> unmute(String chatId) async {
+    final before = _chat(chatId);
+    _updateChat(chatId, (c) => c.withMute(muted: false));
+    try {
+      await _repository.unmute(chatId);
+    } catch (_) {
+      if (before != null) _updateChat(chatId, (_) => before);
+      rethrow;
+    }
+  }
+
+  Chat? _chat(String chatId) =>
+      state.value?.where((c) => c.id == chatId).firstOrNull;
 
   /// Hides the chat until a new message arrives in it.
   Future<void> hide(String chatId) async {
@@ -159,13 +192,17 @@ final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   });
 });
 
+/// Unread messages for the Chats tab's badge, muted chats left out.
 final totalUnreadProvider = Provider<int>((ref) {
   final chats = ref.watch(chatsProvider).value ?? const [];
-  return chats.fold(0, (sum, c) => sum + c.unreadCount);
+  return chats
+      .where((c) => !c.isMuted)
+      .fold(0, (sum, c) => sum + c.unreadCount);
 });
 
-/// How many chats have unread messages, for the "Unread" chip.
+/// How many chats have unread messages, for the "Unread" chip. Muted ones
+/// still show under it, but aren't counted.
 final unreadChatsProvider = Provider<int>((ref) {
   final chats = ref.watch(chatsProvider).value ?? const [];
-  return chats.where(ChatFilter.unread.keeps).length;
+  return chats.where((c) => !c.isMuted && ChatFilter.unread.keeps(c)).length;
 });

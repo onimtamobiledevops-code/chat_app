@@ -26,6 +26,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
+import '../../chats/widgets/mute_dialog.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../../links/link_previews.dart';
 import '../../presence/presence.dart';
@@ -906,6 +907,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       value: _openSearch,
                       child: const Text('Search'),
                     ),
+                    if (chat != null)
+                      PopupMenuItem(
+                        value: () => toggleMute(context, ref, chat),
+                        child: Text(
+                          chat.isMuted
+                              ? 'Unmute notifications'
+                              : 'Mute notifications',
+                        ),
+                      ),
                   ],
                 ),
               ],

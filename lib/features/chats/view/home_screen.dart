@@ -18,6 +18,7 @@ import '../../status/providers/statuses_provider.dart';
 import '../../status/view/status_screen.dart';
 import '../providers/chats_provider.dart';
 import '../widgets/chat_tile.dart';
+import '../widgets/mute_dialog.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -113,6 +114,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               onTap: () => Navigator.of(context).pop('pin'),
             ),
             ListTile(
+              leading: Icon(
+                chat.isMuted
+                    ? Icons.volume_up_outlined
+                    : Icons.volume_off_outlined,
+              ),
+              title: Text(
+                chat.isMuted ? 'Unmute notifications' : 'Mute notifications',
+              ),
+              subtitle: chat.isMuted ? Text(muteLabel(chat)) : null,
+              onTap: () => Navigator.of(context).pop('mute'),
+            ),
+            ListTile(
               leading: const Icon(Icons.visibility_off_outlined),
               title: const Text('Hide chat'),
               subtitle: const Text('It comes back when a new message arrives'),
@@ -123,6 +136,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ),
     );
     if (action == null || !mounted) return;
+    if (action == 'mute') return toggleMute(context, ref, chat);
     final chats = ref.read(chatsProvider.notifier);
     try {
       if (action == 'pin') {

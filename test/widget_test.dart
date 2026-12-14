@@ -3264,6 +3264,61 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a chat is muted and unmuted from the list or its menu', (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    String idOf(String name) => tester.widget<ChatTile>(tile(name)).chat.id;
+    Finder mutedIcon(String name) => find.descendant(
+      of: tile(name),
+      matching: find.byKey(const ValueKey('muted')),
+    );
+    final nimali = idOf('Nimali Perera');
+    expect(find.text('Unread 2'), findsOneWidget);
+
+    await tester.longPress(tile('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mute notifications'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Calls still ring'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mute-1w')));
+    await tester.tap(find.text('Mute'));
+    await tester.pumpAndSettle();
+    expect(chats.mutes, [(nimali, MuteFor.week)]);
+    expect(mutedIcon('Nimali Perera'), findsOneWidget);
+    // Still unread, but not counted.
+    expect(find.text('Unread 1'), findsOneWidget);
+
+    await tester.longPress(tile('Nimali Perera'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Muted until'), findsOneWidget);
+    await tester.tap(find.text('Unmute notifications'));
+    await tester.pumpAndSettle();
+    expect(chats.mutes.last, (nimali, null));
+    expect(mutedIcon('Nimali Perera'), findsNothing);
+    expect(find.text('Unread 2'), findsOneWidget);
+
+    // From the chat's own menu.
+    final kasun = idOf('Kasun Silva');
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mute notifications'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mute-always')));
+    await tester.tap(find.text('Mute'));
+    await tester.pumpAndSettle();
+    expect(chats.mutes.last, (kasun, MuteFor.always));
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unmute notifications'), findsOneWidget);
+  });
+
   testWidgets('the chat list shows all chats, the unread ones or groups', (
     tester,
   ) async {

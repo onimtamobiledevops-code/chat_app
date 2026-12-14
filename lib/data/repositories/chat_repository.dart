@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
@@ -87,6 +88,12 @@ abstract class ChatRepository {
 
   Future<void> setPinned(String chatId, bool pinned);
 
+  /// Mutes the chat on all the user's devices; returns when the mute ends
+  /// (`null`: until unmuted).
+  Future<DateTime?> mute(String chatId, MuteFor duration);
+
+  Future<void> unmute(String chatId);
+
   /// Hidden chats come back when a new message arrives.
   Future<void> hide(String chatId);
 
@@ -159,6 +166,8 @@ class ChatWBeeChatRepository implements ChatRepository {
       ],
       role: GroupRole.parse(json['role']),
       adminOnlyMessaging: json['adminOnlyMessaging'] == true,
+      muted: json['isMuted'] == true,
+      mutedUntil: _time(json['mutedUntil']),
     );
   }
 
@@ -597,6 +606,25 @@ class ChatWBeeChatRepository implements ChatRepository {
   @override
   Future<void> setPinned(String chatId, bool pinned) =>
       _api.post('/chats/${pathSegment(chatId)}/${pinned ? 'pin' : 'unpin'}');
+
+  @override
+  Future<DateTime?> mute(String chatId, MuteFor duration) async {
+    final asked = clock.now();
+    final body = await _api.post(
+      '/chats/${pathSegment(chatId)}/mute',
+      body: {'duration': duration.id},
+    );
+    // The server's end, if it says; else counted from now.
+    final chat = body['chat'];
+    final said = chat is Map ? chat.cast<String, dynamic>() : body;
+    return said.containsKey('mutedUntil')
+        ? _time(said['mutedUntil'])
+        : duration.endsAfter(asked);
+  }
+
+  @override
+  Future<void> unmute(String chatId) =>
+      _api.post('/chats/${pathSegment(chatId)}/unmute');
 
   @override
   Future<void> hide(String chatId) =>

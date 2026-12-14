@@ -33,6 +33,11 @@ class ChatTile extends ConsumerWidget {
     final typing = typists.isNotEmpty || chat.isTyping;
     final last = chat.lastMessage;
     final hasUnread = chat.unreadCount > 0;
+    final muted = chat.isMuted;
+    // A muted chat's unread messages are grey, as on WhatsApp.
+    final unreadColor = muted
+        ? context.subtext
+        : Theme.of(context).colorScheme.primary;
     final mentioned =
         hasUnread && chat.isGroup && (last?.mentionsUser(myId) ?? false);
     final preview = last == null
@@ -80,9 +85,7 @@ class ChatTile extends ConsumerWidget {
                           fontWeight: hasUnread
                               ? FontWeight.w700
                               : FontWeight.w400,
-                          color: hasUnread
-                              ? Theme.of(context).colorScheme.primary
-                              : context.subtext,
+                          color: hasUnread ? unreadColor : context.subtext,
                         ),
                       ),
                     ],
@@ -120,6 +123,17 @@ class ChatTile extends ConsumerWidget {
                           ),
                         ),
                       ),
+                      if (muted)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, right: 4),
+                          child: Icon(
+                            Icons.volume_off_rounded,
+                            key: const ValueKey('muted'),
+                            semanticLabel: 'Muted',
+                            size: 17,
+                            color: context.subtext,
+                          ),
+                        ),
                       if (chat.isPinned && !hasUnread)
                         Icon(
                           Icons.push_pin_rounded,
@@ -154,7 +168,7 @@ class ChatTile extends ConsumerWidget {
                           ),
                           constraints: const BoxConstraints(minWidth: 22),
                           decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.primary,
+                            color: unreadColor,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
