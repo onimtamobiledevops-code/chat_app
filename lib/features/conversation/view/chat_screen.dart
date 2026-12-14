@@ -26,6 +26,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
+import '../../chats/widgets/chat_actions.dart';
 import '../../chats/widgets/mute_dialog.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../../links/link_previews.dart';
@@ -148,6 +149,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         link: link,
       ),
     );
+  }
+
+  /// Deletes the chat or exits the group, as [ask]ed, then goes back to
+  /// the chat list.
+  Future<void> _leaveChat(
+    Future<bool> Function(BuildContext, WidgetRef, Chat) ask,
+    Chat chat,
+  ) async {
+    if (await ask(context, ref, chat) && mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
   }
 
   /// The chat's photos, full screen, at [photo]: as on WhatsApp.
@@ -915,6 +927,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               ? 'Unmute notifications'
                               : 'Mute notifications',
                         ),
+                      ),
+                    if (chat != null && chat.canDelete)
+                      PopupMenuItem(
+                        value: () => _leaveChat(deleteChatAsked, chat),
+                        child: const Text('Delete chat'),
+                      )
+                    else if (chat != null && chat.isGroup && !removed)
+                      PopupMenuItem(
+                        value: () => _leaveChat(exitGroupAsked, chat),
+                        child: const Text('Exit group'),
                       ),
                   ],
                 ),

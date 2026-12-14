@@ -341,6 +341,20 @@ class MessageCache {
     if (_payloads.remove(messageId) != null) _scheduleSave();
   }
 
+  /// Forgets the messages [test] picks, e.g. a deleted chat's. Returns
+  /// their ids.
+  List<String> removeWhere(
+    bool Function(String messageId, Map<String, dynamic> payload) test,
+  ) {
+    final gone = [
+      for (final entry in _payloads.entries)
+        if (test(entry.key, entry.value)) entry.key,
+    ];
+    gone.forEach(_payloads.remove);
+    if (gone.isNotEmpty) _scheduleSave();
+    return gone;
+  }
+
   Future<void> wipe() async {
     _payloads.clear();
     await _writes.run(_vault.delete);

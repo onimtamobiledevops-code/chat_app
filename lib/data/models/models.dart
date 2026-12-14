@@ -920,6 +920,11 @@ class Chat {
   /// When the mute ends; `null` while [muted] means until unmuted.
   final DateTime? mutedUntil;
 
+  /// The read-only chat for messages from the ChatWBee team: a group the
+  /// server made (`createdBy: "system"`), with the user as its only member
+  /// (MOBILE_INTEGRATION §7 "The ChatWBee chat").
+  final bool isSystem;
+
   const Chat({
     required this.id,
     required this.user,
@@ -934,7 +939,12 @@ class Chat {
     this.adminOnlyMessaging = false,
     this.muted = false,
     this.mutedUntil,
+    this.isSystem = false,
   });
+
+  /// "Delete chat" clears the user's copy: one-to-one chats and the
+  /// ChatWBee chat only. A group is left with "Exit group" instead.
+  bool get canDelete => !isGroup || isSystem;
 
   /// Muted now: its messages come without a sound or a notification, and
   /// its unread messages don't count in the app's badge.
@@ -973,6 +983,7 @@ class Chat {
     adminOnlyMessaging: adminOnlyMessaging,
     muted: muted,
     mutedUntil: mutedUntil,
+    isSystem: isSystem,
   );
 
   /// Muted [until] a time, or until unmuted; or not muted.
@@ -990,6 +1001,7 @@ class Chat {
     adminOnlyMessaging: adminOnlyMessaging,
     muted: muted,
     mutedUntil: muted ? until : null,
+    isSystem: isSystem,
   );
 }
 

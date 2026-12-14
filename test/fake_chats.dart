@@ -383,6 +383,19 @@ class DummyChatRepository implements ChatRepository {
   @override
   Future<void> hide(String chatId) async => _chats.remove(chatId);
 
+  /// Chats deleted, with the message ids the app knew of.
+  final deleted = <(String, List<String>)>[];
+
+  @override
+  Future<void> deleteChat(
+    String chatId, {
+    Iterable<String> messageIds = const [],
+  }) async {
+    deleted.add((chatId, messageIds.toList()));
+    _chats.remove(chatId);
+    _messages.remove(chatId);
+  }
+
   @override
   Future<void> setTyping(String chatId, bool typing) async {}
 }

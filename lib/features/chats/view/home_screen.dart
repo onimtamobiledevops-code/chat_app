@@ -17,6 +17,7 @@ import '../../settings/view/settings_screen.dart';
 import '../../status/providers/statuses_provider.dart';
 import '../../status/view/status_screen.dart';
 import '../providers/chats_provider.dart';
+import '../widgets/chat_actions.dart';
 import '../widgets/chat_tile.dart';
 import '../widgets/mute_dialog.dart';
 
@@ -97,6 +98,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _chatMenu(Chat chat) async {
+    final danger = Theme.of(context).colorScheme.error;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -131,12 +133,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               subtitle: const Text('It comes back when a new message arrives'),
               onTap: () => Navigator.of(context).pop('hide'),
             ),
+            if (chat.canDelete)
+              ListTile(
+                leading: Icon(Icons.delete_outline_rounded, color: danger),
+                title: Text('Delete chat', style: TextStyle(color: danger)),
+                onTap: () => Navigator.of(context).pop('delete'),
+              )
+            else if (chat.isGroup)
+              ListTile(
+                leading: Icon(Icons.logout_rounded, color: danger),
+                title: Text('Exit group', style: TextStyle(color: danger)),
+                onTap: () => Navigator.of(context).pop('exit'),
+              ),
           ],
         ),
       ),
     );
     if (action == null || !mounted) return;
     if (action == 'mute') return toggleMute(context, ref, chat);
+    if (action == 'delete') {
+      await deleteChatAsked(context, ref, chat);
+      return;
+    }
+    if (action == 'exit') {
+      await exitGroupAsked(context, ref, chat);
+      return;
+    }
     final chats = ref.read(chatsProvider.notifier);
     try {
       if (action == 'pin') {

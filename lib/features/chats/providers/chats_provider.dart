@@ -105,6 +105,24 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     }
   }
 
+  /// Deletes the user's copy of a one-to-one chat, or of the ChatWBee
+  /// chat, on all their devices. It leaves the list, pinned or not, and
+  /// comes back only with newer messages if someone writes again.
+  /// [messageIds]: those this device has shown, to forget here too.
+  Future<void> deleteChat(
+    String chatId, {
+    Iterable<String> messageIds = const [],
+  }) async {
+    final before = state.value;
+    remove(chatId);
+    try {
+      await _repository.deleteChat(chatId, messageIds: messageIds);
+    } catch (_) {
+      if (before != null) state = AsyncData(before);
+      rethrow;
+    }
+  }
+
   Chat? _chat(String chatId) =>
       state.value?.where((c) => c.id == chatId).firstOrNull;
 

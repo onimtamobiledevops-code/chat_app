@@ -569,6 +569,36 @@ void main() {
     expect(edited?.link, isNull);
   });
 
+  test("each phone remembers which chat a message is in, to forget a "
+      'deleted chat', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    const id = 'e3f4a5b6-c7d8-4e9f-8a0b-1c2d3e4f5a6b';
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: id,
+      payload: {'text': 'Bye'},
+    );
+    expect(await _read(bobPhone, server, 0, bob), {'text': 'Bye'});
+    // The chat it's in stays inside the phone.
+    expect(await alicePhone.payloadOf(id), {'text': 'Bye'});
+    expect(await bobPhone.payloadOf(id), {'text': 'Bye'});
+
+    expect(await bobPhone.forgetChat('another-chat'), isEmpty);
+    expect(await bobPhone.forgetChat(FakeServer.chatId), [id]);
+    expect(await bobPhone.payloadOf(id), isNull);
+    expect(await alicePhone.forgetChat(FakeServer.chatId), [id]);
+  });
+
   test('an edit and a forward are encrypted again for every device', () async {
     final server = FakeServer();
     final alicePhone = _phone(server, alice);

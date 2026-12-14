@@ -3319,6 +3319,54 @@ void main() {
     expect(find.text('Unmute notifications'), findsOneWidget);
   });
 
+  testWidgets('a one-to-one chat is deleted, from the list or its menu; a '
+      'group offers "Exit group" instead', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    String idOf(String name) => tester.widget<ChatTile>(tile(name)).chat.id;
+
+    // A group can't be deleted: it's left.
+    await tester.longPress(tile('Team Ballys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete chat'), findsNothing);
+    expect(find.text('Exit group'), findsOneWidget);
+    await tester.tapAt(const Offset(20, 20)); // close the sheet
+    await tester.pumpAndSettle();
+
+    final nimali = idOf('Nimali Perera');
+    await tester.longPress(tile('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this chat?'), findsOneWidget);
+    expect(
+      find.textContaining('Nimali Perera will still have them'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Delete chat'));
+    await tester.pumpAndSettle();
+    expect(chats.deleted.single.$1, nimali);
+    expect(find.text('Nimali Perera'), findsNothing);
+
+    // From inside the chat: what it showed is forgotten too.
+    final kasun = idOf('Kasun Silva');
+    await tester.tap(find.text('Kasun Silva'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Delete chat'));
+    await tester.pumpAndSettle();
+    expect(chats.deleted.last.$1, kasun);
+    expect(chats.deleted.last.$2, isNotEmpty);
+    expect(find.byType(ChatTile), findsWidgets); // back at the list
+    expect(find.text('Kasun Silva'), findsNothing);
+  });
+
   testWidgets('the chat list shows all chats, the unread ones or groups', (
     tester,
   ) async {

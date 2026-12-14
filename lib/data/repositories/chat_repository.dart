@@ -1,4 +1,5 @@
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
@@ -97,6 +98,14 @@ abstract class ChatRepository {
   /// Hidden chats come back when a new message arrives.
   Future<void> hide(String chatId);
 
+  /// Clears the user's copy of every message in a one-to-one chat or the
+  /// ChatWBee chat, on all their devices, and forgets what this device
+  /// kept of it: its messages ([messageIds] too) and their files.
+  Future<void> deleteChat(
+    String chatId, {
+    Iterable<String> messageIds = const [],
+  });
+
   Future<void> setTyping(String chatId, bool typing);
 }
 
@@ -168,6 +177,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       adminOnlyMessaging: json['adminOnlyMessaging'] == true,
       muted: json['isMuted'] == true,
       mutedUntil: _time(json['mutedUntil']),
+      isSystem: isGroup && json['createdBy'] == 'system',
     );
   }
 
@@ -629,6 +639,25 @@ class ChatWBeeChatRepository implements ChatRepository {
   @override
   Future<void> hide(String chatId) =>
       _api.post('/chats/${pathSegment(chatId)}/hide');
+
+  @override
+  Future<void> deleteChat(
+    String chatId, {
+    Iterable<String> messageIds = const [],
+  }) async {
+    await _api.post('/chats/${pathSegment(chatId)}/delete');
+    // No push tells this device (MOBILE_INTEGRATION §7 "Deleting a chat"):
+    // what it kept goes now. Other devices drop the chat on their next
+    // `GET /chats`.
+    try {
+      final gone = await _e2ee.forgetChat(chatId, messageIds: messageIds);
+      for (final messageId in gone) {
+        await _attachments.forget(messageId);
+      }
+    } on Object catch (e) {
+      debugPrint('Forgetting the deleted chat $chatId failed: $e');
+    }
+  }
 
   @override
   Future<void> setTyping(String chatId, bool typing) => _api.post(

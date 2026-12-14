@@ -833,7 +833,7 @@ class E2eeRepository {
         },
       ),
     );
-    (await _openCache())[messageId] = payload;
+    (await _openCache())[messageId] = {...payload, _chatKey: chatId};
     return SentMessage(
       body['messageId'] as String? ?? messageId,
       (body['id'] as num?)?.toInt(),
@@ -862,7 +862,11 @@ class E2eeRepository {
     );
     // The server's copy has a new `editedAt`: until it's read back, this
     // is the newest text.
-    (await _openCache())[messageId] = {...payload, _editedAtKey: _editedHere};
+    (await _openCache())[messageId] = {
+      ...payload,
+      _editedAtKey: _editedHere,
+      _chatKey: chatId,
+    };
   });
 
   /// Sends the message [messageId] of [chatId], whose decrypted [payload]
@@ -910,7 +914,7 @@ class E2eeRepository {
           continue;
         }
         if (result['success'] == true) {
-          cache[pending[target]!] = payload;
+          cache[pending[target]!] = {...payload, _chatKey: target};
           continue;
         }
         final reason = result['error'];
@@ -1310,7 +1314,11 @@ class E2eeRepository {
         final json = jsonDecode(utf8.decode(plain));
         if (json is Map<String, dynamic>) {
           payload = json;
-          cache[messageId] = {...json, _editedAtKey: ?editedAt};
+          cache[messageId] = {
+            ...json,
+            _editedAtKey: ?editedAt,
+            _chatKey: chatId,
+          };
         }
       } on FormatException {
         // Not a payload this app wrote.
@@ -1335,14 +1343,32 @@ class E2eeRepository {
   Future<void> forgetMessage(String messageId) =>
       _queue.run(() async => (await _openCache()).remove(messageId));
 
+  /// Forgets every message of [chatId] this device remembers, and
+  /// [messageIds] too, e.g. ones read before messages said their chat.
+  /// Returns the ids forgotten, for their files to go as well.
+  Future<List<String>> forgetChat(
+    String chatId, {
+    Iterable<String> messageIds = const [],
+  }) => _queue.run(() async {
+    final known = messageIds.toSet();
+    return (await _openCache()).removeWhere(
+      (id, payload) => payload[_chatKey] == chatId || known.contains(id),
+    );
+  });
+
   /// Which edit a remembered payload is from.
   static const _editedAtKey = r'$editedAt';
+
+  /// Which chat a remembered payload is in.
+  static const _chatKey = r'$chat';
 
   /// An edit made on this device, before the server's `editedAt` is known.
   static const _editedHere = 'here';
 
   static Map<String, dynamic> _withoutVersion(Map<String, dynamic> cached) =>
-      {...cached}..remove(_editedAtKey);
+      {...cached}
+        ..remove(_editedAtKey)
+        ..remove(_chatKey);
 
   static Future<Uint8List?> _openEnvelope(
     E2eeStore store,
