@@ -8,79 +8,19 @@ import '../../../data/repositories/status_repository.dart';
 import '../../conversation/widgets/formatted_text.dart';
 import '../../links/link_widgets.dart';
 import 'status_screen.dart';
+import 'status_style.dart';
 
-/// A text status to post, on its background colour (0xAARRGGBB), in the
-/// font the user chose.
-typedef TextStatus = ({String text, int background, StatusFont font});
+/// A text status to post: on a plain colour (0xAARRGGBB), or on a [look]
+/// with that colour as its fallback, in the font the user chose.
+typedef TextStatus = ({
+  String text,
+  int background,
+  StatusLook? look,
+  StatusFont font,
+});
 
-/// The backgrounds a text status can have, the first by default.
-const statusBackgrounds = [
-  0xFF1F8A70,
-  0xFF128C7E,
-  0xFF5B6EE1,
-  0xFF1E88E5,
-  0xFF8E44AD,
-  0xFFB03A6E,
-  0xFFC0392B,
-  0xFFE67E22,
-  0xFFC49A00,
-  0xFF5D4037,
-  0xFF2C3E50,
-  0xFF7F8C8D,
-];
-
-/// The fonts a text status can be written in, as on WhatsApp. They're the
-/// phone's own: Android's font names, else the iPhone fonts after them.
-enum StatusFont {
-  normal('normal', 'Normal', null, []),
-  serif('serif', 'Serif', 'serif', ['Georgia', 'Times New Roman']),
-  script('script', 'Script', 'cursive', ['Snell Roundhand', 'Noteworthy']),
-  typewriter('typewriter', 'Typewriter', 'serif-monospace', [
-    'Courier New',
-    'Courier',
-    'monospace',
-  ]),
-  bold('bold', 'Bold', 'sans-serif-condensed', [
-    'Avenir Next Condensed',
-    'Helvetica Neue',
-  ], weight: FontWeight.w800);
-
-  const StatusFont(
-    this.id,
-    this.label,
-    this.family,
-    this.fallback, {
-    this.weight = FontWeight.w500,
-  });
-
-  /// As the server keeps it.
-  final String id;
-  final String label;
-  final String? family;
-  final List<String> fallback;
-  final FontWeight weight;
-
-  /// The one with [id]; [normal] for none, or one this app doesn't know.
-  static StatusFont parse(Object? id) =>
-      values.firstWhere((font) => font.id == id, orElse: () => normal);
-
-  /// [base] in this font.
-  TextStyle style(TextStyle base) => base.copyWith(
-    fontFamily: family,
-    fontFamilyFallback: fallback.isEmpty ? null : fallback,
-    fontWeight: weight,
-  );
-}
-
-/// The text's size: smaller the more there is, as on WhatsApp.
-double statusTextSize(String text) => text.length > 300
-    ? 20
-    : text.length > 120
-    ? 24
-    : 30;
-
-/// Writes a text status, in a font and on a colour the user picks. Pops
-/// with it, or `null` if the user goes back.
+/// Writes a text status, in a font and on a colour or look the user picks.
+/// Pops with it, or `null` if the user goes back.
 class TextStatusScreen extends StatefulWidget {
   const TextStatusScreen({super.key});
 
@@ -92,7 +32,13 @@ class _TextStatusScreenState extends State<TextStatusScreen> {
   final _text = FormattingTextController();
   var _background = 0;
 
-  var _font = StatusFont.normal;
+  /// Chosen over the plain colour, if any.
+  StatusLook? _look;
+
+  var _font = StatusFont.modern;
+
+  /// The plain colour, or the look's fallback: for the buttons on it.
+  int get _colour => _look?.fallback ?? statusBackgrounds[_background];
 
   /// The first link, previewed as the others will see it once typing
   /// stops for a moment.
@@ -129,17 +75,19 @@ class _TextStatusScreenState extends State<TextStatusScreen> {
     if (text.isEmpty) return;
     Navigator.of(context).pop<TextStatus>((
       text: text,
-      background: statusBackgrounds[_background],
+      background: _colour,
+      look: _look,
       font: _font,
     ));
   }
 
   @override
   Widget build(BuildContext context) {
-    final background = Color(statusBackgrounds[_background]);
+    final background = Color(_colour);
     final hasText = _text.text.trim().isNotEmpty;
     return Scaffold(
       backgroundColor: background,
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         foregroundColor: Colors.white,
@@ -149,77 +97,85 @@ class _TextStatusScreenState extends State<TextStatusScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: TextField(
-                    controller: _text,
-                    autofocus: true,
-                    textAlign: TextAlign.center,
-                    minLines: 1,
-                    maxLines: null,
-                    keyboardType: TextInputType.multiline,
-                    textCapitalization: TextCapitalization.sentences,
-                    inputFormatters: [
-                      LengthLimitingTextInputFormatter(
-                        StatusRepository.maxText,
-                      ),
-                    ],
-                    cursorColor: Colors.white,
-                    style: _font.style(
-                      TextStyle(
-                        color: Colors.white,
-                        fontSize: statusTextSize(_text.text),
-                        height: 1.3,
-                      ),
+      body: StatusBackground(
+        color: statusBackgrounds[_background],
+        look: _look,
+        child: SafeArea(child: _composer(background, hasText: hasText)),
+      ),
+    );
+  }
+
+  Widget _composer(Color background, {required bool hasText}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: kToolbarHeight),
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: TextField(
+                  controller: _text,
+                  autofocus: true,
+                  textAlign: TextAlign.center,
+                  minLines: 1,
+                  maxLines: null,
+                  keyboardType: TextInputType.multiline,
+                  textCapitalization: TextCapitalization.sentences,
+                  inputFormatters: [
+                    LengthLimitingTextInputFormatter(StatusRepository.maxText),
+                  ],
+                  cursorColor: Colors.white,
+                  style: _font.style(
+                    TextStyle(
+                      color: Colors.white,
+                      fontSize: statusTextSize(_text.text),
+                      height: 1.3,
+                      shadows: _look == null ? null : statusTextShadows,
                     ),
-                    decoration: const InputDecoration(
-                      hintText: 'Type a status',
-                      hintStyle: TextStyle(color: Colors.white60),
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                    ),
+                  ),
+                  decoration: const InputDecoration(
+                    hintText: 'Type a status',
+                    hintStyle: TextStyle(color: Colors.white60),
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                   ),
                 ),
               ),
             ),
-            if (_link case final link?)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: LinkPreviewCard(url: link),
-              ),
-            _fonts(),
-            _palette(),
+          ),
+          if (_link case final link?)
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 16, 12),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      statusNotice,
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  FloatingActionButton(
-                    heroTag: null,
-                    tooltip: 'Send',
-                    onPressed: hasText ? _send : null,
-                    backgroundColor: hasText ? Colors.white : Colors.white38,
-                    foregroundColor: background,
-                    child: const Icon(Icons.send_rounded),
-                  ),
-                ],
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: LinkPreviewCard(url: link),
             ),
-          ],
-        ),
+          _fonts(),
+          _palette(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 16, 12),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    statusNotice,
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FloatingActionButton(
+                  heroTag: null,
+                  tooltip: 'Send',
+                  onPressed: hasText ? _send : null,
+                  backgroundColor: hasText ? Colors.white : Colors.white38,
+                  foregroundColor: background,
+                  child: const Icon(Icons.send_rounded),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -256,9 +212,7 @@ class _TextStatusScreenState extends State<TextStatusScreen> {
                     'Aa',
                     style: font.style(
                       TextStyle(
-                        color: selected
-                            ? Color(statusBackgrounds[_background])
-                            : Colors.white,
+                        color: selected ? Color(_colour) : Colors.white,
                         fontSize: 18,
                       ),
                     ),
@@ -272,46 +226,83 @@ class _TextStatusScreenState extends State<TextStatusScreen> {
     );
   }
 
-  /// The background colours; the one chosen is ringed and ticked.
+  /// The plain colours, then the looks; the one chosen is ringed and
+  /// ticked.
   Widget _palette() {
+    final colours = statusBackgrounds.length;
     return SizedBox(
       height: 52,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        itemCount: statusBackgrounds.length,
+        itemCount: colours + StatusLook.values.length,
         separatorBuilder: (_, _) => const SizedBox(width: 10),
         itemBuilder: (_, i) {
-          final selected = i == _background;
-          return Semantics(
-            button: true,
-            selected: selected,
-            label: 'Background colour ${i + 1}',
-            child: GestureDetector(
+          if (i < colours) {
+            return _swatch(
               key: ValueKey('status-colour-$i'),
-              onTap: () => setState(() => _background = i),
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: Color(statusBackgrounds[i]),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: selected ? Colors.white : Colors.white38,
-                    width: selected ? 3 : 1.5,
-                  ),
-                ),
-                child: selected
-                    ? const Icon(
-                        Icons.check_rounded,
-                        color: Colors.white,
-                        size: 18,
-                      )
-                    : null,
-              ),
-            ),
+              label: 'Background colour ${i + 1}',
+              selected: _look == null && i == _background,
+              onTap: () => setState(() {
+                _background = i;
+                _look = null;
+              }),
+              child: StatusBackground(color: statusBackgrounds[i]),
+            );
+          }
+          final look = StatusLook.values[i - colours];
+          return _swatch(
+            key: ValueKey('status-look-${look.id}'),
+            label: '${look.label} background',
+            selected: look == _look,
+            onTap: () => setState(() => _look = look),
+            child: StatusBackground(look: look),
           );
         },
+      ),
+    );
+  }
+
+  Widget _swatch({
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    required Widget child,
+  }) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: GestureDetector(
+        key: key,
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected ? Colors.white : Colors.white38,
+              width: selected ? 3 : 1.5,
+            ),
+          ),
+          child: ClipOval(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                child,
+                if (selected)
+                  const Icon(
+                    Icons.check_rounded,
+                    color: Colors.white,
+                    size: 18,
+                    shadows: statusTextShadows,
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

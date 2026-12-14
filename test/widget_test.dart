@@ -36,7 +36,9 @@ import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
 import 'package:chat_app/features/realtime/realtime.dart';
 import 'package:chat_app/features/links/link_previews.dart';
+import 'package:chat_app/features/links/page_previews.dart';
 import 'package:chat_app/features/status/view/status_screen.dart';
+import 'package:chat_app/features/status/view/status_style.dart';
 import 'package:chat_app/features/status/view/status_viewer_screen.dart';
 import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
@@ -346,12 +348,22 @@ class _FakeAddressBook implements AddressBook {
 
   final List<LocalContact> contacts;
   bool allowed;
+  var asked = 0;
 
   @override
-  Future<bool> requestAccess() async => allowed;
+  Future<bool> requestAccess() async {
+    asked++;
+    return allowed;
+  }
+
+  @override
+  Future<bool> hasAccess() async => allowed;
 
   @override
   Future<List<LocalContact>> read() async => contacts;
+
+  @override
+  Stream<void> get changes => const Stream.empty();
 }
 
 /// Answers every request with success, e.g. presence updates.
@@ -491,8 +503,10 @@ Future<FakeAuthRepository> _pumpApp(
       overrides: [
         authRepositoryProvider.overrideWithValue(repository),
         apiClientProvider.overrideWithValue(api ?? _okApi()),
-        if (addressBook != null)
-          addressBookProvider.overrideWithValue(addressBook),
+        // Never the phone's own: its plugin doesn't answer in tests.
+        addressBookProvider.overrideWithValue(
+          addressBook ?? _FakeAddressBook(const []),
+        ),
         chatRepositoryProvider.overrideWithValue(
           chats ?? DummyChatRepository(DummyChatSource()),
         ),
@@ -712,7 +726,7 @@ Future<List<VoiceNote>> _pumpInput(
           body: Column(
             children: [
               const Spacer(),
-              MessageInput(onSend: (_, _) {}, onVoice: sent.add),
+              MessageInput(onSend: (_, _, _) {}, onVoice: sent.add),
             ],
           ),
         ),
@@ -1330,6 +1344,77 @@ void main() {
     });
   });
 
+  testWidgets('a link being typed shows its preview, which goes with the '
+      'message unless closed', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final sent = <(String, MessageLink?)>[];
+    final asked = <String>[];
+    final previews = PagePreviews(
+      client: MockClient((request) async {
+        asked.add('${request.url}');
+        return http.Response(
+          '<html><head>'
+          '<meta property="og:title" content="Ballys menu">'
+          '<meta property="og:description" content="Food">'
+          '</head></html>',
+          200,
+          headers: {'content-type': 'text/html'},
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          pagePreviewsProvider.overrideWithValue(previews),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                const Spacer(),
+                MessageInput(
+                  onSend: (text, _, link) => sent.add((text, link)),
+                  onVoice: (_) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> typeAndWait(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump();
+      // Not while still typing.
+      expect(find.byKey(const ValueKey('composer-link-preview')), findsNothing);
+      await tester.pump(const Duration(milliseconds: 800));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+    }
+
+    await typeAndWait('Menu https://ballys.lk/menu');
+    expect(find.text('Ballys menu'), findsOneWidget);
+    expect(asked, ['https://ballys.lk/menu']);
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent.single.$1, 'Menu https://ballys.lk/menu');
+    expect(sent.single.$2?.title, 'Ballys menu');
+    await tester.pump();
+    expect(find.text('Ballys menu'), findsNothing); // gone with the text
+
+    // Closed: the message goes without it.
+    await typeAndWait('Again https://ballys.lk/menu');
+    await tester.tap(find.byTooltip('Remove preview'));
+    await tester.pump();
+    expect(find.text('Ballys menu'), findsNothing);
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent.last.$1, 'Again https://ballys.lk/menu');
+    expect(sent.last.$2, isNull);
+  });
+
   testWidgets('a message too long to send says so and stays in the box', (
     tester,
   ) async {
@@ -1346,7 +1431,7 @@ void main() {
               children: [
                 const Spacer(),
                 MessageInput(
-                  onSend: (text, _) => sent.add(text),
+                  onSend: (text, _, _) => sent.add(text),
                   onVoice: (_) {},
                 ),
               ],
@@ -1982,6 +2067,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('end-to-end encrypted'), findsWidgets);
     expect(find.text('Nimal'), findsOneWidget);
+  });
+
+  testWidgets('once the chats show, the address book goes to the server '
+      'without asking, as only contacts see statuses', (tester) async {
+    final matched = <Object?>[];
+    final api = ApiClient(
+      httpClient: MockClient((request) async {
+        if (request.url.path.endsWith('/users/contacts/match')) {
+          matched.add((jsonDecode(request.body) as Map)['phoneNumbers']);
+          return http.Response(jsonEncode({'success': true, 'users': []}), 200);
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }),
+    );
+    final addressBook = _FakeAddressBook([
+      (name: 'Nimal', numbers: ['077 123 4568']),
+    ]);
+    await _pumpApp(tester, api: api, addressBook: addressBook);
+    await _login(tester);
+    await tester.pumpAndSettle();
+    expect(matched, [
+      ['077 123 4568'],
+    ]);
+    expect(addressBook.asked, 0);
   });
 
   test('easy PINs are refused before they reach the server', () {
@@ -3219,8 +3328,16 @@ void main() {
   });
 
   group('statuses', () {
-    Future<void> login(WidgetTester tester, FakeStatusServer server) async {
-      await _pumpApp(tester, api: ApiClient(httpClient: server.client));
+    Future<void> login(
+      WidgetTester tester,
+      FakeStatusServer server, {
+      AddressBook? addressBook,
+    }) async {
+      await _pumpApp(
+        tester,
+        api: ApiClient(httpClient: server.client),
+        addressBook: addressBook,
+      );
       await _login(tester);
     }
 
@@ -3339,6 +3456,21 @@ void main() {
       expect(find.text('Gallery'), findsOneWidget);
     });
 
+    testWidgets('posting asks to read contacts, and says why if not '
+        'allowed', (tester) async {
+      final addressBook = _FakeAddressBook(const [], allowed: false);
+      await login(tester, FakeStatusServer(), addressBook: addressBook);
+      await openTab(tester);
+      await tester.tap(find.byTooltip('Text status'));
+      await tester.pumpAndSettle();
+      expect(addressBook.asked, 1);
+      expect(
+        find.textContaining('Only your contacts see your status'),
+        findsOneWidget,
+      );
+      expect(find.text(statusNotice), findsOneWidget); // the composer opened
+    });
+
     testWidgets('posting a text status, seeing who saw it and deleting it', (
       tester,
     ) async {
@@ -3357,17 +3489,37 @@ void main() {
       );
       TextStyle typed() =>
           tester.widget<TextField>(find.byType(TextField)).style!;
-      expect(typed().fontFamily, isNot('cursive')); // normal till chosen
-      await tester.tap(find.byKey(const ValueKey('status-font-script')));
+      expect(typed().fontFamily, isNot('cursive')); // modern till chosen
+      await tester.tap(find.byKey(const ValueKey('status-font-cursive')));
       await tester.pump();
       expect(typed().fontFamily, 'cursive');
       expect(typed().fontFamilyFallback, contains('Snell Roundhand'));
+      // A look instead of the colour: its own colour is the fallback.
+      final sunset = find.byKey(const ValueKey('status-look-sunset'));
+      await tester.scrollUntilVisible(
+        sunset,
+        200,
+        scrollable: find
+            .ancestor(
+              of: find.byKey(const ValueKey('status-colour-0')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(sunset);
+      await tester.pump();
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold).last).backgroundColor,
+        Color(StatusLook.sunset.fallback),
+      );
+      expect(typed().shadows, statusTextShadows);
       await tester.tap(find.byTooltip('Send'));
       await tester.pumpAndSettle();
       expect(jsonDecode(server.posted.single), {
         'text': 'Hello *world*',
-        'backgroundColor': '#5B6EE1',
-        'fontStyle': 'script',
+        'backgroundColor': '#E8505B',
+        'font': 'cursive',
+        'background': 'sunset',
       });
       expect(find.text('Just now'), findsOneWidget);
 
@@ -3429,17 +3581,25 @@ void main() {
       final asked = <String>[];
       final launched = <Uri>[];
       final previews = LinkPreviews(
-        client: MockClient((request) async {
-          asked.add('${request.url}');
-          return http.Response(
-            '<html><head><title>Ballys</title>'
-            '<meta property="og:title" content="Ballys menu">'
-            '<meta property="og:description" content="Food &amp; drinks">'
-            '</head><body></body></html>',
-            200,
-            headers: {'content-type': 'text/html; charset=utf-8'},
-          );
-        }),
+        api: ApiClient(
+          httpClient: MockClient((request) async {
+            expect(request.url.path, '/api/link-preview');
+            asked.add(request.url.queryParameters['url']!);
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'preview': {
+                  'title': 'Ballys menu',
+                  'description': 'Food & drinks',
+                  'image': null,
+                  'siteName': null,
+                },
+              }),
+              200,
+            );
+          }),
+        )..token = 'session',
+        client: MockClient((_) async => fail('not the website')),
       );
       await _pumpApp(
         tester,

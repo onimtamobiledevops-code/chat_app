@@ -8,17 +8,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/media/voice_recorder.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/utils/links.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../links/page_previews.dart';
 import 'formatted_text.dart';
+import 'link_preview_bubble.dart';
 
 /// A recorded voice message, ready to send: how loud it was every tenth
 /// of a second (0–1) draws its waveform.
 typedef VoiceNote = ({String path, int seconds, List<double> levels});
 
-/// The text to send, and the group members "@"-mentioned in it.
-typedef SendText = void Function(String text, List<Mention> mentions);
+/// The text to send, the group members "@"-mentioned in it, and the
+/// preview of a link in it, if one was made and not closed.
+typedef SendText =
+    void Function(String text, List<Mention> mentions, MessageLink? link);
 
 class MessageInput extends ConsumerStatefulWidget {
   final SendText onSend;
@@ -86,6 +91,15 @@ class _MessageInputState extends ConsumerState<MessageInput>
   String? _mentionQuery;
   int _mentionStart = 0;
 
+  /// The first link typed, once typing stops for a moment: its preview
+  /// shows above the text box, as on WhatsApp. Not while editing.
+  Uri? _link;
+  Timer? _linkDelay;
+  static const _linkAfter = Duration(milliseconds: 700);
+
+  /// Links whose preview the user closed: they go without one.
+  final _closedLinks = <Uri>{};
+
   VoiceRecorder? _recorder;
   _Recording _recording = _Recording.off;
   bool _paused = false;
@@ -120,10 +134,32 @@ class _MessageInputState extends ConsumerState<MessageInput>
       if (text != _lastText) {
         _lastText = text;
         if (widget.editingText == null) widget.onTextChanged?.call(text);
+        _findLink(text);
       }
       _findMentionQuery();
     });
   }
+
+  void _findLink(String text) {
+    _linkDelay?.cancel();
+    final link = widget.editingText != null
+        ? null
+        : findLinks(text).firstOrNull?.uri;
+    if (link == null || _closedLinks.contains(link)) {
+      if (_link != null) setState(() => _link = null);
+      return;
+    }
+    if (link == _link) return;
+    _linkDelay = Timer(_linkAfter, () {
+      if (mounted) setState(() => _link = link);
+    });
+  }
+
+  void _closeLink() => setState(() {
+    final link = _link;
+    if (link != null) _closedLinks.add(link);
+    _link = null;
+  });
 
   /// "@" at the start or after a space, then the start of a name, right
   /// before the cursor.
@@ -194,6 +230,7 @@ class _MessageInputState extends ConsumerState<MessageInput>
 
   @override
   void dispose() {
+    _linkDelay?.cancel();
     _ticker?.cancel();
     _amplitude?.cancel();
     _blink.dispose();
@@ -217,8 +254,14 @@ class _MessageInputState extends ConsumerState<MessageInput>
       // Kept, to shorten or split.
       return _tell('This message is too long. Send it in parts.');
     }
-    widget.onSend(text, Mention.stillIn(text, _picked));
+    // The preview, if it's ready: the message doesn't wait for it.
+    final url = _link;
+    final link = url == null || widget.editingText != null
+        ? null
+        : ref.read(pagePreviewProvider(url)).value;
+    widget.onSend(text, Mention.stillIn(text, _picked), link);
     _picked.clear();
+    _closedLinks.clear();
     _controller.clear();
   }
 
@@ -376,6 +419,13 @@ class _MessageInputState extends ConsumerState<MessageInput>
             if (suggestions.isNotEmpty)
               _MentionList(members: suggestions, onPick: _mention),
             if (widget.banner != null && !_isRecording) widget.banner!,
+            if (_link case final link?
+                when widget.editingText == null && !_isRecording)
+              ComposerLinkPreview(
+                key: ValueKey(link),
+                url: link,
+                onClose: _closeLink,
+              ),
             if (_recording == _Recording.locked)
               _LockedRecording(
                 recorded: _recorded,

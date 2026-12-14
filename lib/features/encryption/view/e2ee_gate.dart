@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/widgets/auth_layout.dart';
 import '../../chats/view/home_screen.dart';
+import '../../contacts/providers/contacts_provider.dart';
 import '../providers/e2ee_provider.dart';
 import 'recovery_code_entry_screen.dart';
 import 'recovery_code_setup_screen.dart';
@@ -30,6 +33,14 @@ class _E2eeGateState extends ConsumerState<E2eeGate> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(e2eeProvider.notifier).check();
     });
+    // Once the chats show, the server gets the address book: only the
+    // user's contacts see their statuses (MOBILE_INTEGRATION §6).
+    ref.listenManual(e2eeProvider.select((e2ee) => e2ee.value is E2eeReady), (
+      _,
+      ready,
+    ) {
+      if (ready) unawaited(ref.read(contactsSyncProvider).start());
+    }, fireImmediately: true);
   }
 
   @override

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
+import '../../contacts/providers/contacts_provider.dart';
 import '../../encryption/view/e2ee_gate.dart';
 import '../../encryption/view/recovery_code_entry_screen.dart';
 import '../../presence/presence_heartbeat.dart';
@@ -58,6 +59,8 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       (_, open) {
         final heartbeat = ref.read(presenceHeartbeatProvider);
         open ? heartbeat.start() : heartbeat.cancel();
+        // Started once the chats show (E2eeGate).
+        if (!open) ref.read(contactsSyncProvider).stop();
       },
       fireImmediately: true,
     );

@@ -228,6 +228,7 @@ class FakeServer {
       message
         ..['envelopes'] = (json['envelopes'] as List).cast<Map>()
         ..['history'] = (json['history'] as Map).cast<String, dynamic>()
+        ..['isEdited'] = true
         ..['editedAt'] = DateTime.now().toIso8601String();
       return (200, {'success': true});
     }
@@ -516,6 +517,56 @@ void main() {
     expect(await _read(bobAgain, server, 0, bob, envelope: false), {
       'text': 'Hi Bob',
     });
+  });
+
+  test("a link's preview goes inside the message; an edit that takes the "
+      'link out drops it', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    await alicePhone.bootstrap(_account(alice));
+    await alicePhone.setUpHistory(_account(alice), aliceCode);
+    await bobPhone.bootstrap(_account(bob));
+    await bobPhone.setUpHistory(_account(bob), bobCode);
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    const messageId = 'b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e';
+    final sent = Message(
+      id: messageId,
+      text: 'Menu: https://ballys.lk/menu',
+      time: DateTime.now(),
+      isMe: true,
+      link: MessageLink(
+        url: 'https://ballys.lk/menu',
+        title: 'Ballys menu',
+        siteName: 'Ballys',
+        thumbnail: base64Encode([1, 2, 3]),
+        width: 400,
+        height: 200,
+      ),
+    );
+    await chatsOf(alice, alicePhone).send(FakeServer.chatId, sent);
+    // Nothing about the link reaches the server in the clear.
+    expect(jsonEncode(server.messages.single), isNot(contains('ballys')));
+
+    final bobs = chatsOf(bob, bobPhone);
+    final received = await bobs.fetchMessage(FakeServer.chatId, messageId);
+    expect(received?.link?.title, 'Ballys menu');
+    expect(received?.link?.image, [1, 2, 3]);
+    expect(received?.link?.isWide, isTrue);
+
+    await chatsOf(alice, alicePhone).edit(FakeServer.chatId, sent, 'Closed');
+    final edited = await bobs.fetchMessage(FakeServer.chatId, messageId);
+    expect(edited?.text, 'Closed');
+    expect(edited?.link, isNull);
   });
 
   test('an edit and a forward are encrypted again for every device', () async {

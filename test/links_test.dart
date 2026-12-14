@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/utils/links.dart';
 import 'package:chat_app/features/links/link_previews.dart';
 import 'package:chat_app/features/links/link_widgets.dart';
@@ -41,90 +43,115 @@ void main() {
   group('LinkPreviews', () {
     final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 1, 2]);
 
-    test('reads Open Graph tags and the picture', () async {
-      final asked = <String>[];
-      final previews = LinkPreviews(
-        client: MockClient((request) async {
-          asked.add('${request.url}');
-          if (request.url.path.endsWith('.png')) {
-            return http.Response.bytes(
-              png,
+    /// The API's `GET /link-preview`, answering with [preview], and the
+    /// requests it got.
+    ApiClient api(Map<String, Object?>? preview, List<http.Request> asked) =>
+        ApiClient(
+          httpClient: MockClient((request) async {
+            asked.add(request);
+            if (request.url.path == '/api/files/cover.png') {
+              return http.Response.bytes(png, 200);
+            }
+            return http.Response(
+              jsonEncode({'success': true, 'preview': preview}),
               200,
-              headers: {'content-type': 'image/png'},
             );
-          }
-          return http.Response(
-            '<html><head>'
-            '<meta property="og:title" content="  Ballys\n menu ">'
-            '<meta name="description" content="Food &amp; drinks">'
-            '<meta property="og:image" content="/img/cover.png">'
-            '</head><body>${'x' * 1000}</body></html>',
+          }),
+        )..token = 'session';
+
+    test('asks the server, not the website, and fetches the picture', () async {
+      final asked = <http.Request>[];
+      final pictures = <String>[];
+      final previews = LinkPreviews(
+        api: api({
+          'url': 'https://ballys.lk/menu',
+          'title': '  Ballys\n menu ',
+          'description': 'Food & drinks',
+          'image': '/img/cover.png',
+          'siteName': 'Ballys',
+        }, asked),
+        client: MockClient((request) async {
+          pictures.add('${request.url}');
+          return http.Response.bytes(
+            png,
             200,
-            headers: {'content-type': 'text/html; charset=utf-8'},
+            headers: {'content-type': 'image/png'},
           );
         }),
       );
-      final url = Uri.parse('https://ballys.lk/menu');
+      final url = Uri.parse('https://ballys.lk/menu?a=1&b=2');
       final preview = await previews.of(url);
       expect(preview!.title, 'Ballys menu');
       expect(preview.description, 'Food & drinks');
+      expect(preview.siteName, 'Ballys');
       expect(preview.image, png);
-      expect(asked, [
-        'https://ballys.lk/menu',
-        'https://ballys.lk/img/cover.png', // relative to the page
-      ]);
+      final request = asked.single;
+      expect(request.url.path, '/api/link-preview');
+      expect(request.url.queryParameters, {'url': '$url'});
+      expect(request.headers['Authorization'], 'Bearer session');
+      // A picture link relative to the page.
+      expect(pictures, ['https://ballys.lk/img/cover.png']);
 
       // Once each.
       expect(await previews.of(url), same(preview));
-      expect(asked, hasLength(2));
+      expect(asked, hasLength(1));
     });
 
-    test('falls back to the title, and skips what is no page', () async {
+    test("a picture on the API goes with the session token", () async {
+      final asked = <http.Request>[];
       final previews = LinkPreviews(
-        client: MockClient((request) async {
-          return switch (request.url.path) {
-            '/page' => http.Response(
-              '<title>Just a title</title>',
-              200,
-              headers: {'content-type': 'text/html'},
-            ),
-            '/file.pdf' => http.Response(
-              '%PDF',
-              200,
-              headers: {'content-type': 'application/pdf'},
-            ),
-            _ => http.Response('gone', 404),
-          };
-        }),
-      );
-      final page = await previews.of(Uri.parse('https://a.lk/page'));
-      expect(page!.title, 'Just a title');
-      expect(page.image, isNull);
-      expect(await previews.of(Uri.parse('https://a.lk/file.pdf')), isNull);
-      expect(await previews.of(Uri.parse('https://a.lk/missing')), isNull);
-    });
-
-    test('leaves out a picture that is too big', () async {
-      final previews = LinkPreviews(
-        client: MockClient((request) async {
-          if (request.url.path == '/big.jpg') {
-            return http.Response.bytes(
-              Uint8List(1024 * 1024 + 1),
-              200,
-              headers: {'content-type': 'image/jpeg'},
-            );
-          }
-          return http.Response(
-            '<meta property="og:title" content="Big">'
-            '<meta property="og:image" content="https://a.lk/big.jpg">',
-            200,
-            headers: {'content-type': 'text/html'},
-          );
-        }),
+        api: api({
+          'title': 'Cover',
+          'image':
+              '${Uri.parse(chatWBeeApiBaseUrl).origin}/api/files/cover.png',
+        }, asked),
+        client: MockClient((_) async => fail('not the website')),
       );
       final preview = await previews.of(Uri.parse('https://a.lk/'));
+      expect(preview!.image, png);
+      expect(asked.last.headers['Authorization'], 'Bearer session');
+    });
+
+    test('nothing to show, no page, or a picture that is too big', () async {
+      final asked = <http.Request>[];
+      expect(
+        await LinkPreviews(api: api(null, asked)).of(Uri.parse('https://a.lk')),
+        isNull,
+      );
+      // Not a web link: the server isn't asked.
+      expect(
+        await LinkPreviews(
+          api: api(null, asked),
+        ).of(Uri.parse('mailto:a@b.lk')),
+        isNull,
+      );
+      expect(asked, hasLength(1));
+
+      final big = LinkPreviews(
+        api: api({'title': 'Big', 'image': 'https://a.lk/big.jpg'}, asked),
+        client: MockClient(
+          (_) async => http.Response.bytes(
+            Uint8List(1024 * 1024 + 1),
+            200,
+            headers: {'content-type': 'image/jpeg'},
+          ),
+        ),
+      );
+      final preview = await big.of(Uri.parse('https://a.lk/'));
       expect(preview!.title, 'Big');
       expect(preview.image, isNull);
+
+      final failing = LinkPreviews(
+        api: ApiClient(
+          httpClient: MockClient(
+            (_) async => http.Response(
+              jsonEncode({'success': false, 'error': 'Not public'}),
+              400,
+            ),
+          ),
+        )..token = 'session',
+      );
+      expect(await failing.of(Uri.parse('https://10.0.0.1/')), isNull);
     });
   });
 

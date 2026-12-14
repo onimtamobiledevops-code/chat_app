@@ -73,6 +73,7 @@ dependencies:
   gal: ^2.3.3
   pdfx: ^2.11.1
   url_launcher: ^6.3.2
+  image: ^4.10.1
   html: ^0.15.7
 
 dev_dependencies:
@@ -110,6 +111,7 @@ flutter:
     - asset/chat4.png
     - asset/chat5.jpeg
     - asset/chat6.jpeg
+    - asset/fonts/VarelaRound-OFL.txt
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
 
@@ -135,6 +137,12 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+  fonts:
+    # The "friendly" status font (MOBILE_INTEGRATION §6): phones have no
+    # rounded font of their own. SIL Open Font License, registered in main.
+    - family: VarelaRound
+      fonts:
+        - asset: asset/fonts/VarelaRound-Regular.ttf
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: true

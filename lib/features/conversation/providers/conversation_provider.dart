@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
+import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
 
@@ -193,12 +195,20 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   /// Shows [text] as sending, then sends it end-to-end encrypted.
   /// [mentions]: the group members picked with "@"; only those still in
-  /// [text] are sent.
+  /// [text] are sent. [link]: the preview of a link in it, made on this
+  /// phone; sent without its picture if the message would be too big.
   Future<void> send(
     String text, {
     Message? replyTo,
     List<Mention> mentions = const [],
+    MessageLink? link,
   }) async {
+    if (link != null && !link.isIn(text)) link = null;
+    if (link != null &&
+        utf8.encode(text).length + (link.thumbnail?.length ?? 0) >
+            E2eeRepository.maxPayloadBytes - 8000) {
+      link = link.withoutImage();
+    }
     final pending = Message(
       id: newUuid(),
       text: text,
@@ -208,6 +218,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       senderId: _myId,
       replyTo: _quote(replyTo),
       mentions: Mention.stillIn(text, mentions),
+      link: link,
     );
     _put(pending);
     await _send(pending);
@@ -359,7 +370,15 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }) async {
     final before = _byId(message.id) ?? message;
     final kept = Mention.stillIn(text, [...before.mentions, ...mentions]);
-    _put(before.copyWith(text: text, isEdited: true, mentions: kept));
+    _put(
+      before.copyWith(
+        text: text,
+        isEdited: true,
+        mentions: kept,
+        // An edit that takes the link out drops its preview.
+        dropLink: !(before.link?.isIn(text) ?? true),
+      ),
+    );
     try {
       await _repository.edit(chatId, before, text, mentions: kept);
     } catch (_) {

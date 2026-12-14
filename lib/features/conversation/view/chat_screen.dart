@@ -27,6 +27,7 @@ import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../groups/view/group_info_screen.dart';
+import '../../links/link_previews.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 import '../../realtime/typing_sender.dart';
@@ -126,7 +127,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     return reply;
   }
 
-  Future<void> _send(String text, List<Mention> mentions) async {
+  Future<void> _send(
+    String text,
+    List<Mention> mentions,
+    MessageLink? link,
+  ) async {
     unawaited(_typing.stop());
     final editing = _editing;
     if (editing != null) {
@@ -135,7 +140,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return _run(() => _conversation.edit(editing, text, mentions: mentions));
     }
     await _run(
-      () => _conversation.send(text, replyTo: _takeReply(), mentions: mentions),
+      () => _conversation.send(
+        text,
+        replyTo: _takeReply(),
+        mentions: mentions,
+        link: link,
+      ),
     );
   }
 
@@ -1250,6 +1260,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   searchQuery: _searching && _query.isNotEmpty ? _query : null,
                   onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
                   onForward: _canForwardFast(row) ? () => _forward(row) : null,
+                  onOpenLink: (url) => openLink(context, ref, url),
                 ),
                 show: isGroup && m.kind != MessageKind.system,
               ),

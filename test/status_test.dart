@@ -5,7 +5,8 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/utils/format.dart';
 import 'package:chat_app/data/models/status_models.dart';
 import 'package:chat_app/data/repositories/status_repository.dart';
-import 'package:chat_app/features/status/view/text_status_screen.dart';
+import 'package:chat_app/features/status/view/status_style.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -69,27 +70,101 @@ void main() {
     expect(parseHexColor('#ZZZZZZ'), isNull);
   });
 
-  test('sends the chosen font, and leaves it out for a server that '
-      'refuses it', () async {
+  test('sends the font and look by name, with the colour as fallback, and '
+      'leaves them out for a server that refuses them', () async {
     final server = FakeStatusServer();
-    final posted = await repository(
-      server.client,
-    ).postText('Fancy', fontStyle: 'serif');
-    expect(jsonDecode(server.posted.single)['fontStyle'], 'serif');
-    expect(posted!.fontStyle, 'serif');
+    final posted = await repository(server.client).postText(
+      'Fancy',
+      background: StatusLook.sunset.fallback,
+      look: 'sunset',
+      font: 'classic',
+    );
+    expect(jsonDecode(server.posted.single), {
+      'text': 'Fancy',
+      'backgroundColor': '#E8505B',
+      'font': 'classic',
+      'background': 'sunset',
+    });
+    expect(posted!.font, 'classic');
+    expect(posted.look, 'sunset');
+    expect(posted.background, 0xFFE8505B);
 
-    server.rejectFontStyle = true;
-    final plain = await repository(
-      server.client,
-    ).postText('Fancy again', fontStyle: 'serif');
-    expect(server.posted, hasLength(3)); // refused, then sent without it
-    expect(jsonDecode(server.posted.last), {'text': 'Fancy again'});
-    expect(plain!.fontStyle, isNull);
+    server.rejectStyle = true;
+    final plain = await repository(server.client).postText(
+      'Fancy again',
+      background: StatusLook.sunset.fallback,
+      look: 'sunset',
+      font: 'classic',
+    );
+    expect(server.posted, hasLength(3)); // refused, then sent without them
+    expect(jsonDecode(server.posted.last), {
+      'text': 'Fancy again',
+      'backgroundColor': '#E8505B',
+    });
+    expect(plain!.font, isNull);
+    expect(plain.look, isNull);
+  });
 
-    // One this app doesn't know shows in the normal font.
-    expect(StatusFont.parse('comic'), StatusFont.normal);
-    expect(StatusFont.parse(null), StatusFont.normal);
+  test("reads the server's font and look names", () {
+    expect(
+      [for (final f in StatusFont.values) f.id],
+      [
+        'modern',
+        'friendly',
+        'classic',
+        'cursive',
+        'handwritten',
+        'bold',
+        'typewriter',
+      ],
+    );
+    expect(StatusLook.values.map((l) => l.id), [
+      'sunset', 'ocean', 'forest', 'aurora', 'berry', 'midnight', //
+      'birthday', 'party', 'love', 'night', 'spring', 'hills', 'mountains',
+      'waves', 'northern', 'fireworks', 'balloons', 'bokeh', 'confetti',
+    ]);
+    // One this app doesn't know: the modern font, on the plain colour.
+    expect(StatusFont.parse('comic'), StatusFont.modern);
+    expect(StatusFont.parse(null), StatusFont.modern);
     expect(StatusFont.parse('typewriter'), StatusFont.typewriter);
+    expect(StatusLook.parse('glitter'), isNull);
+    expect(StatusLook.parse(null), isNull);
+    expect(StatusLook.parse('fireworks'), StatusLook.fireworks);
+
+    final status = StatusUpdate.fromJson({
+      ...FakeStatusServer.text(
+        's1',
+        'Hi',
+        backgroundColor: '#1F8A70',
+        background: 'ocean',
+        font: 'handwritten',
+      ),
+    });
+    expect(status.look, 'ocean');
+    expect(status.font, 'handwritten');
+    expect(status.background, 0xFF1F8A70);
+  });
+
+  testWidgets('draws every look, at any size', (tester) async {
+    for (final size in const [Size(36, 36), Size(390, 844)]) {
+      for (final look in StatusLook.values) {
+        await tester.pumpWidget(
+          Center(
+            child: SizedBox.fromSize(
+              size: size,
+              child: StatusBackground(look: look),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull, reason: look.id);
+      }
+    }
+    // A plain colour without a look.
+    await tester.pumpWidget(const StatusBackground(color: 0xFF5B6EE1));
+    expect(
+      tester.widget<ColoredBox>(find.byType(ColoredBox)).color,
+      const Color(0xFF5B6EE1),
+    );
   });
 
   test('posts a photo as it is, with its caption', () async {

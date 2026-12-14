@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/utils/links.dart';
 import '../../../core/utils/text_format.dart';
 
 /// A style over part of some text: from [start] to [end].
@@ -15,17 +16,20 @@ TextStyle? _styleOf(FormatRun run) => run.isFormatted
 
 /// [text] as a bubble shows it, as on WhatsApp: the `*`, `_` and `~`
 /// markers gone, and where bold, italic and strikethrough go in what's
-/// left.
+/// left. A web link is left as written: a `_` in it isn't formatting.
 ({String shown, List<StyledRange> styles}) formatForBubble(String text) {
   final runs = parseFormatting(text);
   if (!runs.any((run) => run.marker)) return (shown: text, styles: const []);
+  final links = findLinks(text);
+  bool inLink(int at) => links.any((l) => at >= l.start && at < l.end);
   final shown = StringBuffer();
   final styles = <StyledRange>[];
   for (final run in runs) {
-    if (run.marker) continue;
+    final linked = inLink(run.start);
+    if (run.marker && !linked) continue;
     final start = shown.length;
     shown.write(text.substring(run.start, run.end));
-    final style = _styleOf(run);
+    final style = linked ? null : _styleOf(run);
     if (style != null) {
       styles.add((start: start, end: shown.length, style: style));
     }

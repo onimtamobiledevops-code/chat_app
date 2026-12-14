@@ -14,6 +14,7 @@ import '../../../data/repositories/status_repository.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../contacts/providers/contacts_provider.dart';
 import '../../conversation/view/media_preview_screen.dart';
 import '../providers/statuses_provider.dart';
 import 'status_viewer_screen.dart';
@@ -432,6 +433,8 @@ Future<void> newStatus(
 Future<void> newTextStatus(BuildContext context, WidgetRef ref) async {
   final notifier = ref.read(statusesProvider.notifier);
   if (!_hasRoom(context, ref)) return;
+  await _reachContacts(context, ref);
+  if (!context.mounted) return;
   final status = await Navigator.of(context).push<TextStatus>(
     MaterialPageRoute(builder: (_) => const TextStatusScreen()),
   );
@@ -441,12 +444,30 @@ Future<void> newTextStatus(BuildContext context, WidgetRef ref) async {
     await notifier.postText(
       status.text,
       background: status.background,
-      // Left out for the normal one.
-      fontStyle: status.font == StatusFont.normal ? null : status.font.id,
+      look: status.look?.id,
+      font: status.font.id,
     );
   } on ApiException catch (e) {
     messenger.showSnackBar(SnackBar(content: Text(e.message)));
   }
+}
+
+/// Only the user's contacts see a status (MOBILE_INTEGRATION §6): asks to
+/// read the address book if needed, so the server knows who they are.
+/// Says so if the user doesn't allow it; the status can still go.
+Future<void> _reachContacts(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+  if (await ref.read(contactsSyncProvider).allow()) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Only your contacts see your status. Allow ChatWBee to read your '
+          'contacts so they can.',
+        ),
+      ),
+    );
 }
 
 /// How many more statuses the user can post now.
@@ -478,6 +499,8 @@ Future<void> _newPhotoStatus(
   required bool camera,
 }) async {
   if (!_hasRoom(context, ref)) return;
+  await _reachContacts(context, ref);
+  if (!context.mounted) return;
   final auth = ref.read(authProvider.notifier);
   final notifier = ref.read(statusesProvider.notifier);
   final messenger = ScaffoldMessenger.of(context);

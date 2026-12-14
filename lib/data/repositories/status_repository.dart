@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
@@ -31,30 +30,35 @@ class StatusRepository {
   Future<StatusFeed> fetch() async =>
       StatusFeed.fromJson(await _api.get('/statuses'));
 
-  /// The new status, if the server sends it back.
+  /// The new status, if the server sends it back. [background] is the
+  /// colour (0xAARRGGBB); with a [look], the colour an app that doesn't
+  /// know that look shows instead.
   Future<StatusUpdate?> postText(
     String text, {
     int? background,
-    String? fontStyle,
+    String? look,
+    String? font,
   }) async {
-    Future<StatusUpdate?> post({required bool withFont}) => _post(
+    Future<StatusUpdate?> post({required bool styled}) => _post(
       () => _api.post(
         '/statuses',
         body: {
           'text': text,
           if (background != null) 'backgroundColor': hexColor(background),
-          if (withFont && fontStyle != null) 'fontStyle': fontStyle,
+          if (styled && font != null) 'font': font,
+          if (styled && look != null) 'background': look,
         },
       ),
     );
     try {
-      return await post(withFont: true);
+      return await post(styled: true);
     } on ApiException catch (e) {
-      // `fontStyle` isn't in the API (MOBILE_INTEGRATION §6): a server that
-      // doesn't take it may refuse it. Without it, the others see the
-      // normal font.
-      if (fontStyle == null || e.statusCode != 400) rethrow;
-      return post(withFont: false);
+      // The server checks the font and look names (MOBILE_INTEGRATION §6),
+      // and its API spec doesn't list them yet: if it refuses them, the
+      // status still goes, in the plain font on the fallback colour.
+      if ((font == null && look == null) || e.statusCode != 400) rethrow;
+      debugPrint('Status font/background refused: $e');
+      return post(styled: false);
     }
   }
 

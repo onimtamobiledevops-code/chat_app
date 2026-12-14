@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/media/photo_picker.dart';
@@ -38,11 +40,18 @@ Future<void> onBackgroundPush(RemoteMessage message) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(_fontLicenses);
   useSystemPhotoPicker();
   await Firebase.initializeApp();
   PushRelay.listen();
   FirebaseMessaging.onBackgroundMessage(onBackgroundPush);
   runApp(const ProviderScope(child: ChatApp()));
+}
+
+/// The bundled fonts' licences, for the app's licence page.
+Stream<LicenseEntry> _fontLicenses() async* {
+  final ofl = await rootBundle.loadString('asset/fonts/VarelaRound-OFL.txt');
+  yield LicenseEntryWithLineBreaks(const ['Varela Round'], ofl);
 }
 
 class ChatApp extends ConsumerWidget {

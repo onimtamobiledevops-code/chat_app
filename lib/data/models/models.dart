@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
 
 class User {
@@ -380,6 +381,103 @@ class Reaction {
   const Reaction(this.userId, this.emoji);
 }
 
+/// A web page's preview in a message, as on WhatsApp. The sender's phone
+/// reads the page and sends this inside the encrypted payload (`link`), so
+/// the server never learns the link and whoever receives it asks no one
+/// (MOBILE_INTEGRATION §6 "Link previews").
+class MessageLink {
+  final String url;
+  final String? title;
+  final String? description;
+
+  /// The website's own name, e.g. "Ballys".
+  final String? siteName;
+
+  /// The page's picture: a small base64 JPEG, with its size.
+  final String? thumbnail;
+  final int? width;
+  final int? height;
+
+  MessageLink({
+    required this.url,
+    this.title,
+    this.description,
+    this.siteName,
+    this.thumbnail,
+    this.width,
+    this.height,
+  });
+
+  /// The payload's `link`, or `null` if it has none, or none that makes
+  /// sense.
+  static MessageLink? fromPayload(Object? json) {
+    if (json is! Map) return null;
+    final url = json['url'];
+    final uri = url is String ? Uri.tryParse(url) : null;
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return null;
+    }
+    String? text(Object? value) =>
+        value is String && value.trim().isNotEmpty ? value.trim() : null;
+    final link = MessageLink(
+      url: url as String,
+      title: text(json['title']),
+      description: text(json['description']),
+      siteName: text(json['siteName']),
+      thumbnail: text(json['thumbnail']),
+      width: (json['width'] as num?)?.toInt(),
+      height: (json['height'] as num?)?.toInt(),
+    );
+    return link.title == null && link.thumbnail == null ? null : link;
+  }
+
+  Map<String, dynamic> toPayload() => {
+    'url': url,
+    'title': ?title,
+    'description': ?description,
+    'siteName': ?siteName,
+    'thumbnail': ?thumbnail,
+    'width': ?width,
+    'height': ?height,
+  };
+
+  Uri get uri => Uri.parse(url);
+
+  /// Whether [text] still has this link: an edit that takes it out drops
+  /// the preview.
+  bool isIn(String text) => linkIsIn(text, url);
+
+  static bool linkIsIn(String text, Object? url) =>
+      findLinks(text).any((link) => '${link.uri}' == url);
+
+  /// [thumbnail], decoded once.
+  late final Uint8List? image = _decode(thumbnail);
+
+  /// Wide enough to show across the top of the bubble, as WhatsApp shows
+  /// a news story's photo; else small, beside the title.
+  bool get isWide {
+    final w = width, h = height;
+    return image != null && w != null && h != null && w >= 300 && w >= h * 1.3;
+  }
+
+  /// Without the picture, e.g. when the message would be too big with it.
+  MessageLink withoutImage() => MessageLink(
+    url: url,
+    title: title,
+    description: description,
+    siteName: siteName,
+  );
+
+  static Uint8List? _decode(String? base64) {
+    if (base64 == null) return null;
+    try {
+      return base64Decode(base64);
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
 /// The message a reply quotes. The server only stores its id; the quoted
 /// text travels inside the encrypted payload (MOBILE_INTEGRATION §8).
 class ReplyTo {
@@ -650,6 +748,9 @@ class Message {
   /// WhatsApp.
   final String? albumId;
 
+  /// The preview of a web link in the text, if the sender's phone made one.
+  final MessageLink? link;
+
   const Message({
     required this.id,
     required this.text,
@@ -667,6 +768,7 @@ class Message {
     this.reactions = const [],
     this.mentions = const [],
     this.albumId,
+    this.link,
   });
 
   /// Whether [userId] is named with "@".
@@ -703,6 +805,7 @@ class Message {
     bool? isEdited,
     List<Reaction>? reactions,
     List<Mention>? mentions,
+    bool dropLink = false,
   }) => Message(
     id: id,
     text: text ?? this.text,
@@ -720,6 +823,7 @@ class Message {
     reactions: reactions ?? this.reactions,
     mentions: mentions ?? this.mentions,
     albumId: albumId,
+    link: dropLink ? null : link,
   );
 }
 

@@ -243,6 +243,9 @@ class ChatWBeeChatRepository implements ChatRepository {
       albumId: kind == MessageKind.text && payload?['album'] is String
           ? payload!['album'] as String
           : null,
+      link: kind == MessageKind.text && attachment == null
+          ? MessageLink.fromPayload(payload?['link'])
+          : null,
       reactions: [
         for (final reaction in json['reactions'] as List? ?? const [])
           if (reaction is Map &&
@@ -425,8 +428,8 @@ class ChatWBeeChatRepository implements ChatRepository {
   ) => _attachments.uploadAll(chatId, attachments);
 
   /// What goes inside the envelopes (MOBILE_INTEGRATION §5.4): the text,
-  /// the quoted reply, the attachment's key, who is "@"-mentioned and
-  /// the album it was sent in.
+  /// the quoted reply, the attachment's key, who is "@"-mentioned, the
+  /// album it was sent in and a link's preview.
   static Map<String, dynamic> _payload(Message message) {
     final reply = message.replyTo;
     return {
@@ -440,6 +443,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       if (message.mentions.isNotEmpty)
         'mentions': [for (final mention in message.mentions) mention.toJson()],
       'album': ?message.albumId,
+      'link': ?message.link?.toPayload(),
     };
   }
 
@@ -485,6 +489,12 @@ class ChatWBeeChatRepository implements ChatRepository {
       messageId: message.id,
       payload: {...payload, 'text': text}
         ..remove('mentions')
+        // An edit that takes the link out drops its preview.
+        ..removeWhere(
+          (key, value) =>
+              key == 'link' &&
+              !(value is Map && MessageLink.linkIsIn(text, value['url'])),
+        )
         ..addAll({
           if (mentions.isNotEmpty)
             'mentions': [for (final mention in mentions) mention.toJson()],

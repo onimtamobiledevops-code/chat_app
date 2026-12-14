@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/utils/links.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
+import '../../links/link_widgets.dart';
 import 'attachment_view.dart';
 import 'formatted_text.dart';
 import 'forward_button.dart';
+import 'link_preview_bubble.dart';
 import 'message_actions.dart';
 import 'message_search.dart';
 import 'swipe_to_reply.dart';
@@ -65,6 +68,9 @@ class MessageBubble extends StatelessWidget {
   /// WhatsApp.
   final VoidCallback? onForward;
 
+  /// A link in the text, or its preview, was tapped: opens it.
+  final ValueChanged<Uri>? onOpenLink;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -84,6 +90,7 @@ class MessageBubble extends StatelessWidget {
     this.searchQuery,
     this.onOpenPhoto,
     this.onForward,
+    this.onOpenLink,
   });
 
   @override
@@ -157,7 +164,8 @@ class MessageBubble extends StatelessWidget {
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
     final hasReply = message.replyTo != null && !muted;
-    final compact = hasFile || hasReply;
+    final link = muted || hasFile ? null : message.link;
+    final compact = hasFile || hasReply || link != null;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
     final query = muted ? '' : searchQuery ?? '';
     final (:shown, :styles) = muted
@@ -221,6 +229,8 @@ class MessageBubble extends StatelessWidget {
           ),
           child: _wrapBubbleContent(
             stretchReply: hasReply && !hasFile,
+            // As wide as its link's preview, as on WhatsApp.
+            width: link == null ? null : linkCardWidth,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: hasReply && !hasFile
@@ -271,6 +281,19 @@ class MessageBubble extends StatelessWidget {
                         ? null
                         : () => onOpenQuote!(message.replyTo!.messageId),
                   ),
+                if (link != null) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: MessageLinkCard(
+                      link: link,
+                      isMe: isMe,
+                      onTap: onOpenLink == null
+                          ? null
+                          : () => onOpenLink!(link.uri),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                ],
                 if (hasFile) ...[
                   AttachmentView(
                     key: ValueKey('file-${message.id}'),
@@ -298,6 +321,11 @@ class MessageBubble extends StatelessWidget {
                       primary: primary,
                       textColor: textColor,
                       metaColor: metaColor,
+                      linkColor: isMe
+                          ? Colors.white
+                          : context.isDark
+                          ? const Color(0xFF64B5F6)
+                          : const Color(0xFF1565C0),
                       meta: meta,
                     ),
                   ),
@@ -356,8 +384,10 @@ class MessageBubble extends StatelessWidget {
 
   static Widget _wrapBubbleContent({
     required bool stretchReply,
+    double? width,
     required Widget child,
   }) {
+    if (width != null) return SizedBox(width: width, child: child);
     if (!stretchReply) return child;
     return IntrinsicWidth(
       child: ConstrainedBox(
@@ -379,41 +409,55 @@ class MessageBubble extends StatelessWidget {
     required Color primary,
     required Color textColor,
     required Color metaColor,
+    required Color linkColor,
     required Widget meta,
   }) {
     Widget? textWidget;
+    final onOpenLink = this.onOpenLink;
+    final hasLinks =
+        !muted && onOpenLink != null && findLinks(shown).isNotEmpty;
     if (message.text.isNotEmpty &&
         !muted &&
-        (hasMentions || found || styles.isNotEmpty)) {
-      textWidget = Text.rich(
-        TextSpan(
-          children: highlightSpans(
-            styleSpans(
-              mentionSpans(
-                shown,
-                message.mentions,
-                myId: myId,
-                mention: TextStyle(
-                  color: isMe ? const Color(0xFFB3E5FC) : AppColors.accent,
-                  fontWeight: FontWeight.w600,
-                ),
-                me: TextStyle(
-                  color: isMe ? Colors.white : primary,
-                  fontWeight: FontWeight.w700,
-                  backgroundColor: (isMe ? Colors.white : primary).withValues(
-                    alpha: 0.16,
-                  ),
-                ),
-              ),
-              styles,
-            ),
+        (hasMentions || found || styles.isNotEmpty || hasLinks)) {
+      final spans = highlightSpans(
+        styleSpans(
+          mentionSpans(
             shown,
-            query,
-            _found,
+            message.mentions,
+            myId: myId,
+            mention: TextStyle(
+              color: isMe ? const Color(0xFFB3E5FC) : AppColors.accent,
+              fontWeight: FontWeight.w600,
+            ),
+            me: TextStyle(
+              color: isMe ? Colors.white : primary,
+              fontWeight: FontWeight.w700,
+              backgroundColor: (isMe ? Colors.white : primary).withValues(
+                alpha: 0.16,
+              ),
+            ),
           ),
+          styles,
         ),
-        style: TextStyle(color: textColor, fontSize: fontSize, height: 1.3),
+        shown,
+        query,
+        _found,
       );
+      final style = TextStyle(
+        color: textColor,
+        fontSize: fontSize,
+        height: 1.3,
+      );
+      textWidget = hasLinks
+          // Links are underlined and open when tapped, as on WhatsApp.
+          ? TappableLinks(
+              text: shown,
+              spans: spans,
+              style: style,
+              linkStyle: TextStyle(color: linkColor),
+              onOpen: onOpenLink,
+            )
+          : Text.rich(TextSpan(children: spans), style: style);
     } else if (message.text.isNotEmpty) {
       textWidget = Text(
         message.text,

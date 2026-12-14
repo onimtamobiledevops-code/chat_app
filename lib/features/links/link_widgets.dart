@@ -3,14 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/utils/links.dart';
-import '../../core/utils/text_format.dart';
 import '../conversation/widgets/formatted_text.dart';
 import 'link_previews.dart';
 
 /// [text] formatted as WhatsApp shows it, with its links underlined and
 /// opened by [onOpen] when tapped. A link is left as written: a `_` in it
 /// isn't formatting.
-class LinkText extends StatefulWidget {
+class LinkText extends StatelessWidget {
   final String text;
   final TextStyle? style;
   final TextAlign? textAlign;
@@ -25,10 +24,44 @@ class LinkText extends StatefulWidget {
   });
 
   @override
-  State<LinkText> createState() => _LinkTextState();
+  Widget build(BuildContext context) {
+    final (:shown, :styles) = formatForBubble(text);
+    return TappableLinks(
+      text: shown,
+      spans: styleSpans([TextSpan(text: shown)], styles),
+      style: style,
+      textAlign: textAlign,
+      onOpen: onOpen,
+    );
+  }
 }
 
-class _LinkTextState extends State<LinkText> {
+/// [spans], which together read [text], with the web links in it
+/// underlined (in [linkStyle], if given) and opened by [onOpen] when
+/// tapped, as on WhatsApp.
+class TappableLinks extends StatefulWidget {
+  final String text;
+  final List<InlineSpan> spans;
+  final TextStyle? style;
+  final TextStyle? linkStyle;
+  final TextAlign? textAlign;
+  final ValueChanged<Uri> onOpen;
+
+  const TappableLinks({
+    super.key,
+    required this.text,
+    required this.spans,
+    this.style,
+    this.linkStyle,
+    this.textAlign,
+    required this.onOpen,
+  });
+
+  @override
+  State<TappableLinks> createState() => _TappableLinksState();
+}
+
+class _TappableLinksState extends State<TappableLinks> {
   final _taps = <TapGestureRecognizer>[];
 
   @override
@@ -46,52 +79,12 @@ class _LinkTextState extends State<LinkText> {
 
   @override
   Widget build(BuildContext context) {
-    final text = widget.text;
-    final links = findLinks(text);
-    if (links.isEmpty) {
-      return formattedText(
-        text,
-        style: widget.style,
-        textAlign: widget.textAlign,
-      );
-    }
-    bool inLink(int at) => links.any((l) => at >= l.start && at < l.end);
-
-    // The text as shown, and where each written character went in it.
-    final shown = StringBuffer();
-    final styles = <StyledRange>[];
-    final shownAt = List.filled(text.length + 1, 0);
-    for (final run in parseFormatting(text)) {
-      final linked = inLink(run.start);
-      if (run.marker && !linked) {
-        shownAt[run.start] = shown.length;
-        continue;
-      }
-      final start = shown.length;
-      for (var i = run.start; i < run.end; i++) {
-        shownAt[i] = start + i - run.start;
-      }
-      shown.write(text.substring(run.start, run.end));
-      if (run.isFormatted && !run.marker && !linked) {
-        styles.add((
-          start: start,
-          end: shown.length,
-          style: TextStyle(
-            fontWeight: run.bold ? FontWeight.w700 : null,
-            fontStyle: run.italic ? FontStyle.italic : null,
-            decoration: run.strike ? TextDecoration.lineThrough : null,
-          ),
-        ));
-      }
-    }
-    shownAt[text.length] = shown.length;
-
     _forgetTaps();
-    var spans = styleSpans([TextSpan(text: shown.toString())], styles);
-    for (final link in links) {
+    var spans = widget.spans;
+    for (final link in findLinks(widget.text)) {
       final tap = TapGestureRecognizer()..onTap = () => widget.onOpen(link.uri);
       _taps.add(tap);
-      spans = _linkSpans(spans, shownAt[link.start], shownAt[link.end], tap);
+      spans = linkSpans(spans, link.start, link.end, tap, widget.linkStyle);
     }
     return Text.rich(
       TextSpan(children: spans),
@@ -99,48 +92,65 @@ class _LinkTextState extends State<LinkText> {
       textAlign: widget.textAlign,
     );
   }
+}
 
-  /// [spans] with the part from [start] to [end] underlined and tappable.
-  static List<InlineSpan> _linkSpans(
-    List<InlineSpan> spans,
-    int start,
-    int end,
-    TapGestureRecognizer tap,
-  ) {
-    const underline = TextStyle(decoration: TextDecoration.underline);
-    final out = <InlineSpan>[];
-    var offset = 0;
-    for (final span in spans) {
-      final piece = span is TextSpan ? span.text : null;
-      if (piece == null || piece.isEmpty) {
-        out.add(span);
-        continue;
-      }
-      final from = offset;
-      final to = offset + piece.length;
-      offset = to;
-      if (end <= from || start >= to) {
-        out.add(span);
-        continue;
-      }
-      final a = (start < from ? from : start) - from;
-      final b = (end > to ? to : end) - from;
-      if (a > 0) {
-        out.add(TextSpan(text: piece.substring(0, a), style: span.style));
-      }
+/// [spans] with the part from [start] to [end] underlined, in [style] if
+/// given, and tapped with [tap].
+List<InlineSpan> linkSpans(
+  List<InlineSpan> spans,
+  int start,
+  int end,
+  GestureRecognizer tap, [
+  TextStyle? style,
+]) {
+  final link = const TextStyle(
+    decoration: TextDecoration.underline,
+  ).merge(style);
+  final out = <InlineSpan>[];
+  var offset = 0;
+  for (final span in spans) {
+    final piece = span is TextSpan ? span.text : null;
+    if (piece == null || piece.isEmpty) {
+      out.add(span);
+      continue;
+    }
+    final from = offset;
+    final to = offset + piece.length;
+    offset = to;
+    if (end <= from || start >= to) {
+      out.add(span);
+      continue;
+    }
+    final a = (start < from ? from : start) - from;
+    final b = (end > to ? to : end) - from;
+    final own = span as TextSpan;
+    if (a > 0) {
       out.add(
         TextSpan(
-          text: piece.substring(a, b),
-          style: span.style?.merge(underline) ?? underline,
-          recognizer: tap,
+          text: piece.substring(0, a),
+          style: own.style,
+          recognizer: own.recognizer,
         ),
       );
-      if (b < piece.length) {
-        out.add(TextSpan(text: piece.substring(b), style: span.style));
-      }
     }
-    return out;
+    out.add(
+      TextSpan(
+        text: piece.substring(a, b),
+        style: own.style?.merge(link) ?? link,
+        recognizer: tap,
+      ),
+    );
+    if (b < piece.length) {
+      out.add(
+        TextSpan(
+          text: piece.substring(b),
+          style: own.style,
+          recognizer: own.recognizer,
+        ),
+      );
+    }
   }
+  return out;
 }
 
 /// A small card for a link, as WhatsApp shows one under a status or
@@ -226,7 +236,7 @@ class LinkPreviewCard extends ConsumerWidget {
                                 RegExp('^https?://'),
                                 '',
                               )
-                            : linkHost(url),
+                            : preview?.siteName ?? linkHost(url),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

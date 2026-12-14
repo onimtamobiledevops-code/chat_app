@@ -1,6 +1,6 @@
 import 'models.dart';
 
-/// A text or a photo that the poster's chat partners can see for 24 hours
+/// A text or a photo that the poster's contacts can see for 24 hours
 /// (MOBILE_INTEGRATION §6, Statuses). Not end-to-end encrypted: the server
 /// and the community's admins can see it.
 class StatusUpdate {
@@ -11,12 +11,15 @@ class StatusUpdate {
   /// The text, or the photo's caption.
   final String? text;
 
-  /// A text status's background, as 0xAARRGGBB.
+  /// A text status's background colour, as 0xAARRGGBB: the fallback when
+  /// it has a [look].
   final int? background;
 
-  /// A text status's font, e.g. `serif`, if the poster chose one and the
-  /// server keeps it.
-  final String? fontStyle;
+  /// A text status's background look, e.g. `sunset`, if it has one.
+  final String? look;
+
+  /// A text status's font, e.g. `classic`.
+  final String? font;
 
   final DateTime createdAt;
   final DateTime expiresAt;
@@ -33,7 +36,8 @@ class StatusUpdate {
     this.isPhoto = false,
     this.text,
     this.background,
-    this.fontStyle,
+    this.look,
+    this.font,
     required this.createdAt,
     required this.expiresAt,
     this.viewCount = 0,
@@ -48,7 +52,8 @@ class StatusUpdate {
       isPhoto: json['type'] == 'image',
       text: text == null || text.trim().isEmpty ? null : text,
       background: parseHexColor(json['backgroundColor']),
-      fontStyle: json['fontStyle'] as String?,
+      look: json['background'] as String?,
+      font: json['font'] as String?,
       createdAt: DateTime.parse(json['createdAt'] as String).toLocal(),
       expiresAt: DateTime.parse(json['expiresAt'] as String).toLocal(),
       viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
@@ -64,7 +69,8 @@ class StatusUpdate {
     isPhoto: isPhoto,
     text: text,
     background: background,
-    fontStyle: fontStyle,
+    look: look,
+    font: font,
     createdAt: createdAt,
     expiresAt: expiresAt,
     viewCount: viewCount ?? this.viewCount,
@@ -95,7 +101,7 @@ class PersonStatus {
 }
 
 /// `GET /statuses`: the user's own live statuses and those of the people
-/// they share a chat with.
+/// who have the user in their contacts.
 class StatusFeed {
   /// Oldest first.
   final List<StatusUpdate> mine;

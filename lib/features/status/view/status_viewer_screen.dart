@@ -13,7 +13,7 @@ import '../../../shared/widgets/avatar.dart';
 import '../../links/link_previews.dart';
 import '../../links/link_widgets.dart';
 import '../providers/statuses_provider.dart';
-import 'text_status_screen.dart';
+import 'status_style.dart';
 
 /// Plays statuses full screen, as on WhatsApp: each for a few seconds,
 /// then the next, then the next person's. Tap the right of the screen for
@@ -320,8 +320,10 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
   Widget _content(StatusUpdate update) {
     if (!update.isPhoto) {
       final text = update.text ?? '';
-      return ColoredBox(
-        color: Color(update.background ?? statusBackgrounds.first),
+      final look = StatusLook.parse(update.look);
+      return StatusBackground(
+        color: update.background,
+        look: look,
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(28, 96, 28, 96),
@@ -332,11 +334,12 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
                   text,
                   onOpen: _openLink,
                   textAlign: TextAlign.center,
-                  style: StatusFont.parse(update.fontStyle).style(
+                  style: StatusFont.parse(update.font).style(
                     TextStyle(
                       color: Colors.white,
                       fontSize: statusTextSize(text),
                       height: 1.3,
+                      shadows: look == null ? null : statusTextShadows,
                     ),
                   ),
                 ),

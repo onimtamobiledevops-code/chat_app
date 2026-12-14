@@ -1,27 +1,29 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/network/api_client.dart';
 import '../auth/providers/auth_provider.dart';
 
-/// What a web page says about itself, for a small preview of a link: its
-/// Open Graph tags, else its `<title>` and description.
+/// What a web page says about itself, for a small preview of a link.
 class LinkPreview {
   final Uri url;
   final String? title;
   final String? description;
+
+  /// The website's own name, e.g. "Ballys".
+  final String? siteName;
   final Uint8List? image;
 
   const LinkPreview({
     required this.url,
     this.title,
     this.description,
+    this.siteName,
     this.image,
   });
 }
@@ -30,17 +32,24 @@ class LinkPreview {
 String linkHost(Uri url) =>
     url.host.startsWith('www.') ? url.host.substring(4) : url.host;
 
-/// Looks up link previews, each once, from the page itself: the phone asks
-/// the website, as the API has nowhere to keep a preview.
+/// Looks up link previews, each once, through the server's
+/// `GET /link-preview` (MOBILE_INTEGRATION §6): the server reads the page,
+/// so the website doesn't learn who is looking.
+///
+/// Only for statuses, which the server can already read. Never ask it
+/// about a link in a message: that would tell it what an end-to-end
+/// encrypted message says.
 class LinkPreviews {
-  LinkPreviews({http.Client? client}) : _http = client ?? http.Client();
+  LinkPreviews({required ApiClient api, http.Client? client})
+    : _api = api,
+      _http = client ?? http.Client();
 
+  final ApiClient _api;
+
+  /// For the picture, which the preview gives as a link.
   final http.Client _http;
 
   static const _timeout = Duration(seconds: 8);
-
-  /// A page's tags are near its top.
-  static const _maxPage = 512 * 1024;
   static const _maxImage = 1024 * 1024;
   static const _maxKept = 50;
 
@@ -61,42 +70,24 @@ class LinkPreviews {
   Future<LinkPreview?> _fetch(Uri url) async {
     if (url.scheme != 'https' && url.scheme != 'http') return null;
     try {
-      final page = await _get(url, _maxPage, type: 'html');
-      if (page == null) return null;
-      var text = utf8.decode(page, allowMalformed: true);
-      final head = text.toLowerCase().indexOf('</head>');
-      if (head > 0) text = text.substring(0, head);
-      final document = html.parse(text);
-
-      String? tag(List<String> names) {
-        for (final name in names) {
-          final content = document
-              .querySelector('meta[property="$name"], meta[name="$name"]')
-              ?.attributes['content'];
-          final cleaned = _clean(content);
-          if (cleaned != null) return cleaned;
-        }
-        return null;
-      }
-
-      final title =
-          tag(['og:title', 'twitter:title']) ??
-          _clean(document.querySelector('title')?.text);
-      final description = tag([
-        'og:description',
-        'twitter:description',
-        'description',
-      ]);
-      final imageAt = tag(['og:image', 'og:image:url', 'twitter:image']);
+      final body = await _api.get(
+        '/link-preview?url=${Uri.encodeQueryComponent('$url')}',
+      );
+      final preview = body['preview'];
+      // `null` when the page has nothing to show.
+      if (preview is! Map) return null;
+      final title = _clean(preview['title']);
+      final imageAt = _clean(preview['image']);
       final imageUrl = imageAt == null ? null : Uri.tryParse(imageAt);
       final image = imageUrl == null
           ? null
-          : await _get(url.resolveUri(imageUrl), _maxImage, type: 'image/');
+          : await _picture(url.resolveUri(imageUrl));
       if (title == null && image == null) return null;
       return LinkPreview(
         url: url,
         title: title,
-        description: description,
+        description: _clean(preview['description']),
+        siteName: _clean(preview['siteName']),
         image: image,
       );
     } on Object catch (e) {
@@ -105,22 +96,28 @@ class LinkPreviews {
     }
   }
 
-  /// [url]'s body, up to [max] bytes, if its type has [type] in it. An
-  /// image any bigger isn't wanted.
-  Future<Uint8List?> _get(Uri url, int max, {required String type}) async {
+  /// The preview's picture, if it is one and not too big. One on the API
+  /// itself goes with the session token.
+  Future<Uint8List?> _picture(Uri url) async {
     if (url.scheme != 'https' && url.scheme != 'http') return null;
-    final request = http.Request('GET', url)
-      ..headers['User-Agent'] = 'Mozilla/5.0 (compatible; LinkPreview)'
-      ..headers['Accept'] = type == 'html' ? 'text/html' : 'image/*';
-    final response = await _http.send(request).timeout(_timeout);
-    final contentType = response.headers['content-type'] ?? '';
-    if (response.statusCode != 200 || !contentType.contains(type)) {
-      await response.stream.listen(null).cancel();
+    try {
+      if (url.host == Uri.parse(_api.baseUrl).host) {
+        final bytes = await _api.download('$url').timeout(_timeout);
+        return bytes.length > _maxImage ? null : bytes;
+      }
+      final request = http.Request('GET', url)..headers['Accept'] = 'image/*';
+      final response = await _http.send(request).timeout(_timeout);
+      final type = response.headers['content-type'] ?? '';
+      if (response.statusCode != 200 || !type.startsWith('image/')) {
+        await response.stream.listen(null).cancel();
+        return null;
+      }
+      final bytes = await _read(response.stream, _maxImage).timeout(_timeout);
+      return bytes.length >= _maxImage ? null : bytes;
+    } on Object catch (e) {
+      debugPrint('Link preview picture failed: $e');
       return null;
     }
-    final bytes = await _read(response.stream, max).timeout(_timeout);
-    if (type != 'html' && bytes.length >= max) return null;
-    return bytes;
   }
 
   /// Up to [max] bytes of [body]. Leaving the loop early stops the
@@ -135,8 +132,10 @@ class LinkPreviews {
   }
 
   /// One line, not too long; `null` if there's nothing.
-  static String? _clean(String? text) {
-    final line = text?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+  static String? _clean(Object? text) {
+    final line = text is String
+        ? text.replaceAll(RegExp(r'\s+'), ' ').trim()
+        : '';
     if (line.isEmpty) return null;
     return line.length > 300 ? '${line.substring(0, 300)}…' : line;
   }
@@ -145,7 +144,7 @@ class LinkPreviews {
 /// One for each user: what was looked up goes on logout.
 final linkPreviewsProvider = Provider<LinkPreviews>((ref) {
   ref.watch(authProvider.select((auth) => auth.value?.user.id));
-  final previews = LinkPreviews();
+  final previews = LinkPreviews(api: ref.watch(apiClientProvider));
   ref.onDispose(previews.close);
   return previews;
 });

@@ -28,8 +28,9 @@ class FakeStatusServer {
   /// Statuses that answer `404`: expired, deleted, or out of sight.
   final gone = <String>{};
 
-  /// Like a server that doesn't know `fontStyle`, which isn't in the API.
-  var rejectFontStyle = false;
+  /// Like a server that refuses `font` and `background`, which its API
+  /// spec doesn't list yet.
+  var rejectStyle = false;
 
   /// What `GET /statuses/{id}/image` sends, and the headers it was asked
   /// with.
@@ -47,6 +48,8 @@ class FakeStatusServer {
     bool viewed = false,
     int viewCount = 0,
     String? backgroundColor,
+    String? background,
+    String? font,
   }) {
     final created = clock.now().subtract(ago);
     return {
@@ -55,6 +58,8 @@ class FakeStatusServer {
       'type': 'text',
       'text': text,
       'backgroundColor': ?backgroundColor,
+      'background': ?background,
+      'font': ?font,
       'createdAt': created.toUtc().toIso8601String(),
       'expiresAt':
           (left == null
@@ -104,11 +109,14 @@ class FakeStatusServer {
         final json = type.startsWith('multipart')
             ? const <String, Object?>{}
             : jsonDecode(request.body) as Map<String, dynamic>;
-        if (rejectFontStyle && json.containsKey('fontStyle')) {
-          return _json({'success': false, 'error': 'Unknown field'}, 400);
+        if (rejectStyle &&
+            (json.containsKey('font') || json.containsKey('background'))) {
+          return _json({'success': false, 'error': 'Unknown font'}, 400);
         }
         final status = {
-          'fontStyle': ?json['fontStyle'],
+          'font': ?json['font'],
+          'background': ?json['background'],
+          'backgroundColor': ?json['backgroundColor'],
           ...text(
             'new-${_next++}',
             type.startsWith('multipart')
