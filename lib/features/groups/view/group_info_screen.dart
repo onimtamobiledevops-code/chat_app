@@ -480,9 +480,17 @@ class _MemberStatus extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!isMe && isOnlineNow(ref, user)) {
-      return const Text(
-        'online',
-        style: TextStyle(color: AppColors.accent, fontWeight: FontWeight.w600),
+      return Row(
+        children: [
+          const Text(
+            'online',
+            style: TextStyle(
+              color: AppColors.accent,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          OnlineOnIcons(onlineOnNow(ref, user), size: 16),
+        ],
       );
     }
     final about = user.about?.trim() ?? '';

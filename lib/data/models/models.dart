@@ -6,6 +6,20 @@ import 'package:clock/clock.dart';
 import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
 
+/// What someone is online on (MOBILE_INTEGRATION §6 "Presence").
+enum OnlineOn {
+  mobile,
+  web;
+
+  /// The server's `onlineOn` list; anything this app doesn't know is left
+  /// out.
+  static List<OnlineOn> parse(Object? value) => [
+    if (value is List)
+      for (final device in values)
+        if (value.contains(device.name)) device,
+  ];
+}
+
 /// The app's own logo, also the picture of the ChatWBee chat.
 const chatWBeeLogo = 'asset/chat6.jpeg';
 
@@ -15,6 +29,10 @@ class User {
   final String id;
   final String name;
   final bool isOnline;
+
+  /// While [isOnline]: their phone, a computer or both. Empty if the
+  /// server doesn't say.
+  final List<OnlineOn> onlineOn;
 
   /// When they were last online, if the server says.
   final DateTime? lastSeen;
@@ -29,6 +47,7 @@ class User {
     required this.id,
     required this.name,
     this.isOnline = false,
+    this.onlineOn = const [],
     this.lastSeen,
     this.about,
     this.photoUrl,
@@ -44,6 +63,7 @@ class User {
       id: id,
       name: name.isEmpty ? id : name,
       isOnline: json['isOnline'] == true,
+      onlineOn: OnlineOn.parse(json['onlineOn']),
       lastSeen: json['lastSeen'] is String
           ? DateTime.tryParse(json['lastSeen'] as String)?.toLocal()
           : null,
@@ -71,6 +91,7 @@ class User {
     id: id,
     name: name ?? this.name,
     isOnline: isOnline ?? this.isOnline,
+    onlineOn: onlineOn,
     lastSeen: lastSeen ?? this.lastSeen,
     about: about ?? this.about,
     photoUrl: photoUrl ?? this.photoUrl,

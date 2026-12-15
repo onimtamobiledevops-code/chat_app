@@ -87,10 +87,12 @@ void main() {
       source.setDocument('users/$_kasun', {
         'name': 'Kasun',
         'isOnline': true,
+        'onlineOn': ['web'],
         'lastSeen': clock.now(),
       });
       await tester.pump();
       expect(users.last.isOnline, isTrue);
+      expect(users.last.onlineOn, [OnlineOn.web]);
       // Not awaited: in a widget test that waits on fake time.
       unawaited(listening.cancel());
       await tester.pump();

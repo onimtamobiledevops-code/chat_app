@@ -30,4 +30,15 @@ void main() {
     expect(user.lastSeen, DateTime.utc(2026, 12, 7, 4, 11).toLocal());
     expect(User.fromJson({'userId': '1', 'name': 'A'}).lastSeen, isNull);
   });
+
+  test('a user says what they are online on, if the server does', () {
+    List<OnlineOn> on(Object? value) =>
+        User.fromJson({'userId': '1', 'name': 'A', 'onlineOn': value}).onlineOn;
+    expect(on(['mobile']), [OnlineOn.mobile]);
+    expect(on(['web', 'mobile']), [OnlineOn.mobile, OnlineOn.web]);
+    expect(on(['web', 'web', 'watch']), [OnlineOn.web]);
+    expect(on(const []), isEmpty);
+    expect(on(null), isEmpty);
+    expect(on('mobile'), isEmpty);
+  });
 }

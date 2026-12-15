@@ -124,6 +124,7 @@ class Realtime {
               data['isOnline'] == true &&
               seen != null &&
               clock.now().difference(seen) < lease,
+          'onlineOn': data['onlineOn'],
           'lastSeen': seen?.toUtc().toIso8601String(),
         }),
       );

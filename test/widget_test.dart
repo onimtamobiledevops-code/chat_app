@@ -2934,10 +2934,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('last seen today at 12:05 AM'), findsOneWidget);
 
-    users['2'] = {...users['2']!, 'isOnline': true};
+    final phone = find.byIcon(Icons.smartphone_rounded);
+    final computer = find.byIcon(Icons.computer_rounded);
+    // What's left of before isn't shown while they're away.
+    users['2'] = {
+      ...users['2']!,
+      'onlineOn': ['mobile'],
+    };
     await tester.pump(presenceEvery);
     await tester.pumpAndSettle();
-    expect(find.text('online'), findsOneWidget);
+    expect(phone, findsNothing);
+
+    // On what, when the server says.
+    for (final (on, onPhone, onComputer) in [
+      (null, findsNothing, findsNothing),
+      (['mobile'], findsOneWidget, findsNothing),
+      (['web'], findsNothing, findsOneWidget),
+      (['mobile', 'web'], findsOneWidget, findsOneWidget),
+    ]) {
+      users['2'] = {...users['2']!, 'isOnline': true, 'onlineOn': on};
+      await tester.pump(presenceEvery);
+      await tester.pumpAndSettle();
+      expect(find.text('online'), findsOneWidget);
+      expect(phone, onPhone);
+      expect(computer, onComputer);
+    }
   });
 
   testWidgets('group info shows which members are online', (tester) async {
@@ -2947,7 +2968,12 @@ void main() {
       chats: chats,
       groups: _FakeGroups(chats),
       api: _presenceApi({
-        '1': {'userId': '1', 'name': 'Nimali Perera', 'isOnline': true},
+        '1': {
+          'userId': '1',
+          'name': 'Nimali Perera',
+          'isOnline': true,
+          'onlineOn': ['web'],
+        },
         '2': {'userId': '2', 'name': 'Kasun Silva', 'isOnline': false},
       }),
     );
@@ -2967,6 +2993,13 @@ void main() {
     );
     expect(
       find.descendant(of: nimali, matching: find.text('online')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: nimali,
+        matching: find.byIcon(Icons.computer_rounded),
+      ),
       findsOneWidget,
     );
     expect(
@@ -4310,11 +4343,13 @@ void main() {
       source.setDocument('users/2', {
         'name': 'Kasun Silva',
         'isOnline': true,
+        'onlineOn': ['mobile'],
         'lastSeen': clock.now(),
       });
       await tester.tap(find.text('Kasun Silva').last);
       await tester.pumpAndSettle();
       expect(find.text('online'), findsOneWidget);
+      expect(find.byIcon(Icons.smartphone_rounded), findsOneWidget);
 
       source.setCollection('chats/c2/typing', [
         {'userId': '2', 'userName': 'Kasun Silva', 'updatedAt': clock.now()},
@@ -4322,6 +4357,7 @@ void main() {
       await settle();
       expect(find.text('typing…'), findsOneWidget);
       expect(find.text('online'), findsNothing);
+      expect(find.byIcon(Icons.smartphone_rounded), findsNothing);
 
       source.setDocument('users/2', {
         'name': 'Kasun Silva',

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/format.dart';
 import '../../data/models/models.dart';
 import '../../data/repositories/profile_repository.dart';
@@ -76,12 +77,51 @@ Stream<User> _polled(ProfileRepository profiles, String userId) {
 bool isOnlineNow(WidgetRef ref, User user) =>
     ref.watch(presenceProvider(user.id)).value?.isOnline ?? user.isOnline;
 
+/// What [user] is online on now. Empty when they aren't, or the server
+/// doesn't say.
+List<OnlineOn> onlineOnNow(WidgetRef ref, User user) {
+  final live = ref.watch(presenceProvider(user.id)).value ?? user;
+  return live.isOnline ? live.onlineOn : const [];
+}
+
 /// "online", "last seen today at 9:41 AM", or `null` if not known.
 String? presenceLabel(WidgetRef ref, User user) {
   final live = ref.watch(presenceProvider(user.id)).value ?? user;
   if (live.isOnline) return 'online';
   final seen = live.lastSeen;
   return seen == null ? null : formatLastSeen(seen);
+}
+
+/// A phone, a computer or both, beside "online" (MOBILE_INTEGRATION §6
+/// "Presence"). Nothing when it isn't known.
+class OnlineOnIcons extends StatelessWidget {
+  final List<OnlineOn> devices;
+  final double size;
+
+  const OnlineOnIcons(this.devices, {super.key, this.size = 14});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final device in devices)
+        Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Icon(
+            switch (device) {
+              OnlineOn.mobile => Icons.smartphone_rounded,
+              OnlineOn.web => Icons.computer_rounded,
+            },
+            size: size,
+            color: AppColors.accent,
+            semanticLabel: switch (device) {
+              OnlineOn.mobile => 'on their phone',
+              OnlineOn.web => 'on a computer',
+            },
+          ),
+        ),
+    ],
+  );
 }
 
 /// [Avatar] with the green dot while [user] is online.

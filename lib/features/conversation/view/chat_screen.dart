@@ -855,6 +855,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? null
         : presenceLabel(ref, header);
     final online = presence == 'online';
+    final onlineOn = online && !typing
+        ? onlineOnNow(ref, header)
+        : const <OnlineOn>[];
     final subtitle = official
         ? 'Messages from the ChatWBee team'
         : blocked
@@ -912,16 +915,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          Text(
-                            subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: !blocked && (online || typing)
-                                  ? AppColors.accent
-                                  : context.subtext,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: !blocked && (online || typing)
+                                        ? AppColors.accent
+                                        : context.subtext,
+                                  ),
+                                ),
+                              ),
+                              OnlineOnIcons(onlineOn),
+                            ],
                           ),
                         ],
                       ),
