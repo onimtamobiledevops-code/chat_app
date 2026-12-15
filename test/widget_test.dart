@@ -2513,6 +2513,55 @@ void main() {
     expect(find.text('Delete for me'), findsOneWidget);
   });
 
+  testWidgets('a message can be deleted for everyone only as long as the '
+      'server allows', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource())
+      ..deleteForEveryoneMinutes = 35;
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Nimali Perera').last);
+    await tester.pumpAndSettle();
+    const older = 'Mama hondin, oyata?'; // 40 minutes ago
+    const newer = 'Ow, 3.00 ta. Mama slides tika ready karannam.'; // 30
+    final option = find.text('Delete for everyone');
+    final asked = find.text('Delete for everyone?');
+    Future<void> menu(String text) async {
+      await tester.longPress(find.text(text));
+      await tester.pumpAndSettle();
+      expect(option, findsOneWidget);
+    }
+
+    // Too late: the option is there, but does nothing.
+    await menu(older);
+    expect(find.text('Only within 35 minutes'), findsOneWidget);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(asked, findsNothing);
+    expect(option, findsOneWidget);
+    expect(find.text('Delete for me'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5)); // close the menu
+    await tester.pumpAndSettle();
+
+    // An admin shortened it meanwhile: the server refuses, the message
+    // stays, and the menu knows from then on.
+    chats.deleteForEveryoneMinutes = 10;
+    await menu(newer);
+    expect(find.textContaining('Only within'), findsNothing);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(asked, findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This message is too old to delete for everyone.'),
+      findsOneWidget,
+    );
+    expect(find.text(newer), findsOneWidget);
+    expect(find.text(Message.deletedText), findsNothing);
+    await menu(newer);
+    expect(find.text('Only within 10 minutes'), findsOneWidget);
+  });
+
   testWidgets('swipe to reply, tap the quote, and see who reacted', (
     tester,
   ) async {

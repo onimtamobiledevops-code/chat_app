@@ -243,11 +243,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         .where((r) => r.userId == myId)
         .map((r) => r.emoji)
         .firstOrNull;
+    final chat = ref.read(conversationProvider(widget.chatId)).value;
     final choice = await showMessageActions(
       context,
       message,
       myReaction: mine,
       anchor: anchor,
+      disabled: {
+        if (chat != null && chat.tooLateToDelete(message))
+          MessageAction.deleteForEveryone:
+              'Only within ${formatMinutes(chat.deleteForEveryoneMinutes)}',
+      },
     );
     if (choice == null || !mounted) return;
     final emoji = choice.emoji;

@@ -54,6 +54,20 @@ String formatDuration(Duration duration) {
   return '$minutes:$seconds';
 }
 
+/// A time limit in words, in the largest unit that fits it exactly: "1
+/// hour", "90 minutes" or "2 days".
+String formatMinutes(int minutes) {
+  final (count, unit) = switch (minutes) {
+    _ when minutes > 0 && minutes % (24 * 60) == 0 => (
+      minutes ~/ (24 * 60),
+      'day',
+    ),
+    _ when minutes > 0 && minutes % 60 == 0 => (minutes ~/ 60, 'hour'),
+    _ => (minutes, 'minute'),
+  };
+  return '$count $unit${count == 1 ? '' : 's'}';
+}
+
 /// WhatsApp's "last seen": "last seen today at 9:41 AM", "… yesterday at
 /// …", or "… on 3/12/26". [now] is for tests.
 String formatLastSeen(DateTime t, {DateTime? now}) {

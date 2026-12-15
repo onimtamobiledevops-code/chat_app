@@ -241,9 +241,14 @@ class DummyChatRepository implements ChatRepository {
     return _hidden.values.toList();
   }
 
+  /// How long messages can be deleted for everyone, as an admin set it.
+  int deleteForEveryoneMinutes = 0;
+
   @override
   Future<MessagePage> fetchMessages(String chatId, {int? before}) async =>
-      MessagePage([...?_messages[chatId]]);
+      MessagePage([
+        ...?_messages[chatId],
+      ], deleteForEveryoneMinutes: deleteForEveryoneMinutes);
 
   @override
   Future<List<Message>> fetchNewer(String chatId, int after) async => const [];
@@ -315,12 +320,23 @@ class DummyChatRepository implements ChatRepository {
   );
 
   @override
-  Future<void> deleteForEveryone(String chatId, String messageId) async =>
-      _replace(
-        chatId,
-        messageId,
-        (m) => m.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+  Future<void> deleteForEveryone(String chatId, String messageId) async {
+    final sent = _find(chatId, messageId)?.time;
+    final limit = Duration(minutes: deleteForEveryoneMinutes);
+    if (limit > Duration.zero &&
+        sent != null &&
+        DateTime.now().difference(sent) >= limit) {
+      throw const ApiException(
+        'This message is too old to delete for everyone.',
+        statusCode: 403,
       );
+    }
+    _replace(
+      chatId,
+      messageId,
+      (m) => m.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
+    );
+  }
 
   @override
   Future<void> restore(String chatId, String messageId) async {}

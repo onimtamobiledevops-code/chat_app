@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -30,23 +31,36 @@ class ConversationState {
   final int? nextCursor;
   final bool loadingOlder;
 
+  /// See [MessagePage.deleteForEveryoneMinutes].
+  final int deleteForEveryoneMinutes;
+
   const ConversationState({
     this.messages = const [],
     this.hasMore = false,
     this.nextCursor,
     this.loadingOlder = false,
+    this.deleteForEveryoneMinutes = 0,
   });
+
+  /// [message] was sent too long ago to be deleted for everyone.
+  bool tooLateToDelete(Message message) =>
+      deleteForEveryoneMinutes > 0 &&
+      clock.now().difference(message.time) >=
+          Duration(minutes: deleteForEveryoneMinutes);
 
   ConversationState copyWith({
     List<Message>? messages,
     bool? hasMore,
     int? nextCursor,
     bool? loadingOlder,
+    int? deleteForEveryoneMinutes,
   }) => ConversationState(
     messages: messages ?? this.messages,
     hasMore: hasMore ?? this.hasMore,
     nextCursor: nextCursor ?? this.nextCursor,
     loadingOlder: loadingOlder ?? this.loadingOlder,
+    deleteForEveryoneMinutes:
+        deleteForEveryoneMinutes ?? this.deleteForEveryoneMinutes,
   );
 }
 
@@ -82,6 +96,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       messages: page.messages,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
+      deleteForEveryoneMinutes: page.deleteForEveryoneMinutes,
     );
   }
 
@@ -115,6 +130,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     try {
       final page = await _repository.fetchMessages(chatId);
       final fresh = page.messages;
+      state = AsyncData(
+        state.value!.copyWith(
+          deleteForEveryoneMinutes: page.deleteForEveryoneMinutes,
+        ),
+      );
       final cursors = fresh.map((m) => m.cursor).whereType<int>();
       // With nothing older than this page, it's all the chat has: its
       // oldest message, or its only one, can be gone too.
@@ -189,6 +209,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
           ],
           hasMore: page.hasMore,
           nextCursor: page.nextCursor,
+          deleteForEveryoneMinutes: page.deleteForEveryoneMinutes,
         ),
       );
     } on Object catch (e) {
@@ -412,9 +433,14 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       message.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
     );
     try {
-      await _repository.deleteForEveryone(chatId, message.id);
-    } catch (_) {
+       await _repository.deleteForEveryone(chatId, message.id);
+
+    } catch (e) {
       _put(message);
+      // Maybe too late, as an admin changed the limit since: read it again.
+      if (e is ApiException && e.statusCode == 403 && !e.changesAuthState) {
+        unawaited(reloadLatest());
+      }
       rethrow;
     }
   }

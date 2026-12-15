@@ -18,7 +18,16 @@ class MessagePage {
   /// Pass as `before` to load the next older page.
   final int? nextCursor;
 
-  const MessagePage(this.messages, {this.hasMore = false, this.nextCursor});
+  /// How long after sending a message can be deleted for everyone, as an
+  /// admin set it; 0 for no limit (MOBILE_INTEGRATION §8).
+  final int deleteForEveryoneMinutes;
+
+  const MessagePage(
+    this.messages, {
+    this.hasMore = false,
+    this.nextCursor,
+    this.deleteForEveryoneMinutes = 0,
+  });
 }
 
 /// The contract the UI depends on (MOBILE_INTEGRATION §7–§9).
@@ -63,6 +72,7 @@ abstract class ChatRepository {
   });
 
   /// The sender deletes [messageId] for everyone. [restore] undoes it.
+  /// Refused with a 403 once [MessagePage.deleteForEveryoneMinutes] passed.
   Future<void> deleteForEveryone(String chatId, String messageId);
 
   Future<void> restore(String chatId, String messageId);
@@ -405,6 +415,8 @@ class ChatWBeeChatRepository implements ChatRepository {
       await _messages(body, chatId, account),
       hasMore: body['hasMore'] == true,
       nextCursor: (body['nextCursor'] as num?)?.toInt(),
+      deleteForEveryoneMinutes:
+          (body['deleteForEveryoneMinutes'] as num?)?.toInt() ?? 0,
     );
   }
 

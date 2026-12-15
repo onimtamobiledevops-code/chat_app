@@ -66,12 +66,13 @@ bool canReactTo(Message message) =>
 
 /// The long-press menu, as on WhatsApp: the chat dims except the message
 /// ([anchor], its place on screen), with the quick reactions above it and
-/// the actions below.
+/// the actions below. Those in [disabled] show why they can't be used now.
 Future<MessageActionChoice?> showMessageActions(
   BuildContext context,
   Message message, {
   String? myReaction,
   Rect? anchor,
+  Map<MessageAction, String> disabled = const {},
 }) {
   final actions = actionsFor(message);
   final canReact = canReactTo(message);
@@ -87,6 +88,7 @@ Future<MessageActionChoice?> showMessageActions(
       pageBuilder: (_, _, _) => _MessageMenu(
         isMe: message.isMe,
         actions: actions,
+        disabled: disabled,
         canReact: canReact,
         myReaction: myReaction,
         anchor: anchor,
@@ -100,6 +102,7 @@ Future<MessageActionChoice?> showMessageActions(
 class _MessageMenu extends StatelessWidget {
   final bool isMe;
   final List<MessageAction> actions;
+  final Map<MessageAction, String> disabled;
   final bool canReact;
   final String? myReaction;
   final Rect? anchor;
@@ -107,6 +110,7 @@ class _MessageMenu extends StatelessWidget {
   const _MessageMenu({
     required this.isMe,
     required this.actions,
+    required this.disabled,
     required this.canReact,
     required this.myReaction,
     required this.anchor,
@@ -211,6 +215,7 @@ class _MessageMenu extends StatelessWidget {
                         ),
                       _ActionRow(
                         action: action,
+                        whyNot: disabled[action],
                         onTap: () => pop(MessageActionChoice.action(action)),
                       ),
                     ],
@@ -338,29 +343,60 @@ class _ActionRow extends StatelessWidget {
   final MessageAction action;
   final VoidCallback onTap;
 
-  const _ActionRow({required this.action, required this.onTap});
+  /// Greyed out, for this reason.
+  final String? whyNot;
+
+  const _ActionRow({required this.action, required this.onTap, this.whyNot});
 
   @override
   Widget build(BuildContext context) {
-    final color = _destructive(action)
+    final whyNot = this.whyNot;
+    final color = whyNot != null
+        ? context.subtext.withValues(alpha: 0.6)
+        : _destructive(action)
         ? Theme.of(context).colorScheme.error
         : null;
-    return InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        height: _MessageMenu._rowHeight - 0.5,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _label(action),
-                  style: TextStyle(color: color, fontSize: 15),
+    final label = Text(
+      _label(action),
+      style: TextStyle(color: color, fontSize: 15),
+    );
+    return Semantics(
+      button: true,
+      enabled: whyNot == null,
+      child: InkWell(
+        // Taps on a greyed out one do nothing, and don't close the menu.
+        onTap: whyNot == null ? onTap : null,
+        child: SizedBox(
+          height: _MessageMenu._rowHeight - 0.5,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: whyNot == null
+                      ? label
+                      // Both lines fit the row, however big the text is.
+                      : FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              label,
+                              Text(
+                                whyNot,
+                                style: TextStyle(
+                                  color: context.subtext,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                 ),
-              ),
-              Icon(_icon(action), size: 20, color: color ?? context.subtext),
-            ],
+                Icon(_icon(action), size: 20, color: color ?? context.subtext),
+              ],
+            ),
           ),
         ),
       ),
