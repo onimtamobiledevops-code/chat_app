@@ -26,9 +26,10 @@ class NotificationService: UNNotificationServiceExtension {
     {
       content.title = sender
       content.body = action == "mention" ? "Mentioned you" : Self.label(push["messageType"])
-      if let chatId = push["chatId"] {
-        content.threadIdentifier = chatId
-      }
+    }
+    // Alerts from ChatWBee come with their own title and text.
+    if let chatId = push["chatId"] {
+      content.threadIdentifier = chatId
     }
     contentHandler(content)
   }

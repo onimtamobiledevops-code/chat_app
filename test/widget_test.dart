@@ -4454,6 +4454,105 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
+    const fromChatWBee = {
+      'msg_type': '11',
+      'action': 'group_announcement',
+      'chatId': 'c6',
+    };
+
+    testWidgets('an alert from ChatWBee shows once, in a muted chat too, but '
+        'not in its open chat', (tester) async {
+      final push = FakePushService();
+      final notifications = FakeMessageNotifications();
+      final chats = DummyChatRepository(DummyChatSource());
+      await _pumpApp(
+        tester,
+        push: push,
+        notifications: notifications,
+        chats: chats,
+      );
+      await _login(tester);
+      Future<void> announce() async {
+        push.arrive(
+          fromChatWBee,
+          title: 'Team Ballys',
+          body: '📢 Closed on Friday',
+        );
+        // The copy that refreshes the chat.
+        push.arrive({...fromChatWBee, 'silent': 'true'});
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+      }
+
+      await announce();
+      expect(notifications.announced, [
+        (chatId: 'c6', title: 'Team Ballys', body: '📢 Closed on Friday'),
+      ]);
+      expect(notifications.shown, isEmpty);
+
+      await chats.mute('c6', MuteFor.always);
+      await announce();
+      expect(notifications.announced, hasLength(2));
+
+      // Tapped: its chat opens, where the next one is read.
+      notifications.onOpen!('c6');
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChatScreen>(find.byType(ChatScreen)).chatId, 'c6');
+      expect(notifications.cancelled, ['c6']);
+      await announce();
+      expect(notifications.announced, hasLength(2));
+    });
+
+    testWidgets("ChatWBee's first message opens its chat before the list has "
+        'it, with nothing to write in', (tester) async {
+      final push = FakePushService();
+      final chats = DummyChatRepository(DummyChatSource());
+      await _pumpApp(tester, push: push, chats: chats);
+      await _login(tester);
+      chats.serve(
+        const Chat(
+          id: 'bee',
+          user: User(id: 'bee', name: 'ChatWBee', photoAsset: chatWBeeLogo),
+          isGroup: true,
+          isSystem: true,
+          adminOnlyMessaging: true,
+        ),
+        [
+          Message(
+            id: 'w',
+            text: 'Welcome!',
+            time: DateTime.now(),
+            isMe: false,
+            kind: MessageKind.system,
+            systemEvent: 'welcome',
+            cursor: 1,
+            senderId: 'system',
+          ),
+        ],
+      );
+
+      push.tap({...fromChatWBee, 'action': 'group_welcome', 'chatId': 'bee'});
+      // Open, while the list is on its way (300 ms).
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(find.text('Only ChatWBee can send messages here.'), findsNothing);
+      expect(find.byType(MessageInput), findsNothing);
+      expect(find.byTooltip('Voice call'), findsNothing);
+      expect(find.text('End-to-end encrypted'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome!'), findsOneWidget);
+      expect(find.text('Messages from the ChatWBee team'), findsOneWidget);
+      expect(
+        find.text('Only ChatWBee can send messages here.'),
+        findsOneWidget,
+      );
+      expect(find.byType(MessageInput), findsNothing);
+    });
+
     testWidgets('a tapped notification opens its chat, even one that '
         'started the app before the PIN', (tester) async {
       final push = FakePushService();

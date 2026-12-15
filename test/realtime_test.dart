@@ -284,6 +284,35 @@ void main() {
       );
     });
 
+    test('an alert from ChatWBee shows as it came, its silent copy not at '
+        'all', () {
+      AnnouncementPush? from(
+        Map<String, String> details, {
+        String? title = 'Team Ballys',
+        String? body = '📢 Closed on Friday',
+        String msgType = '11',
+      }) {
+        final data = _push({'chatId': 'c6', ...details}, msgType: msgType).data;
+        return AnnouncementPush.from(
+          PushEvent.fromData(data, title: title, body: body),
+        );
+      }
+
+      for (final action in ['group_announcement', 'group_welcome']) {
+        final alert = from({'action': action})!;
+        expect(alert.chatId, 'c6');
+        expect(alert.title, 'Team Ballys');
+        expect(alert.body, '📢 Closed on Friday');
+        expect(from({'action': action, 'silent': 'true'}), isNull);
+        // Not marked silent, but with nothing to show.
+        expect(from({'action': action}, title: null, body: ' '), isNull);
+      }
+      expect(from({'action': 'group_welcome'}, title: null)!.title, 'ChatWBee');
+      expect(from({'action': 'group_member_added'}), isNull);
+      expect(from({'action': 'new_message'}), isNull);
+      expect(from({'action': 'group_welcome'}, msgType: '20'), isNull);
+    });
+
     test('a chat keeps its notification id in every isolate', () {
       expect(MessageNotifications.idFor('chat-1'), 1847519737);
       expect(
@@ -291,6 +320,11 @@ void main() {
         isNot(MessageNotifications.idFor('chat-1')),
       );
       expect(MessageNotifications.idFor('x'), greaterThanOrEqualTo(0));
+      // Apart from its messages, so neither replaces the other.
+      expect(
+        MessageNotifications.announcementIdFor('chat-1'),
+        isNot(MessageNotifications.idFor('chat-1')),
+      );
     });
 
     test(

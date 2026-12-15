@@ -66,11 +66,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (chatId == null) return;
     // From wherever the user was, e.g. another chat.
     Navigator.of(context).popUntil((route) => route.isFirst);
-    final chat = ref
-        .read(chatsProvider)
-        .value
-        ?.where((chat) => chat.id == chatId)
-        .firstOrNull;
+    final chats = ref.read(chatsProvider).value;
+    final chat = chats?.where((chat) => chat.id == chatId).firstOrNull;
+    // Maybe new, e.g. the first message from ChatWBee: find out what it is.
+    if (chats != null && chat == null) {
+      ref.read(chatsProvider.notifier).refresh();
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ChatScreen(chatId: chatId, peer: chat?.user),

@@ -78,11 +78,12 @@ class FakePushService implements PushNotificationService {
   final _foreground = StreamController<PushEvent>.broadcast();
   final _opened = StreamController<PushEvent>.broadcast();
 
-  /// A push that arrives while the app is open.
-  void arrive(Map<String, String> data) =>
-      _foreground.add(PushEvent.fromData(data));
+  /// A push that arrives while the app is open, with the [title] and [body]
+  /// of its alert if it has one.
+  void arrive(Map<String, String> data, {String? title, String? body}) =>
+      _foreground.add(PushEvent.fromData(data, title: title, body: body));
 
-  /// iOS: the user taps a push alert while the app is in the background.
+  /// The user taps a push alert while the app is in the background.
   void tap(Map<String, String> data) => _opened.add(PushEvent.fromData(data));
 
   @override
@@ -104,6 +105,9 @@ class FakePushService implements PushNotificationService {
 /// Records the notifications the app shows and takes away.
 class FakeMessageNotifications extends MessageNotifications {
   final shown = <MessageNotice>[];
+
+  /// Alerts from ChatWBee.
+  final announced = <({String chatId, String title, String body})>[];
   final cancelled = <String>[];
   String? launchChat;
 
@@ -112,6 +116,13 @@ class FakeMessageNotifications extends MessageNotifications {
 
   @override
   Future<void> show(MessageNotice notice) async => shown.add(notice);
+
+  @override
+  Future<void> showAnnouncement({
+    required String chatId,
+    required String title,
+    required String body,
+  }) async => announced.add((chatId: chatId, title: title, body: body));
 
   @override
   Future<void> cancel(String chatId) async => cancelled.add(chatId);

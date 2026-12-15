@@ -807,6 +807,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final isGroup = !official && (chat?.isGroup ?? _wasGroup);
     if (isGroup) _wasGroup = true;
     final removed = _wasGroup && chat == null;
+    // Opened from a notification before the chat list has it: maybe the
+    // ChatWBee chat, so nothing to write or call with yet.
+    final unknown = user == null && !removed && !official;
     final header = user ?? User(id: widget.chatId, name: 'Chat');
     // A chat that isn't on the list (no messages yet) doesn't say itself.
     final blocked = _blocked =
@@ -866,7 +869,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? typingLabel(typists, isGroup: isGroup)
         : isGroup
         ? _memberNames(chat, nameOf)
-        : presence ?? 'End-to-end encrypted';
+        : presence ?? (unknown ? '' : 'End-to-end encrypted');
 
     final loaded = conversation.value;
     final matches = _searching && loaded != null
@@ -943,6 +946,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 if (!removed &&
                     !official &&
                     !blocked &&
+                    !unknown &&
                     ref.watch(callingAvailableProvider))
                   for (final type in CallType.values)
                     IconButton(
@@ -1059,6 +1063,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             BlockedNotice(header)
           else if (chat != null && !chat.canSend)
             const _Notice('Only admins can send messages.')
+          else if (unknown)
+            const SizedBox.shrink()
           else
             MessageInput(
               focusNode: _inputFocus,

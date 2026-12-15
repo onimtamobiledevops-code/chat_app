@@ -36,7 +36,7 @@ class MessageNotifications {
     : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   final FlutterLocalNotificationsPlugin _plugin;
-  Future<bool?>? _ready;
+  Future<void>? _ready;
   bool _launchTaken = false;
 
   /// Told the chat of a notification the user taps while the app runs.
@@ -45,8 +45,19 @@ class MessageNotifications {
   /// How many of a chat's messages its notification lists.
   static const _keep = 7;
 
-  Future<void> init() async {
-    await (_ready ??= _plugin.initialize(
+  /// Android: also named in AndroidManifest.xml, for the alerts from
+  /// ChatWBee that the phone shows itself.
+  static const _channel = AndroidNotificationChannel(
+    'messages',
+    'Messages',
+    description: 'New messages',
+    importance: Importance.high,
+  );
+
+  Future<void> init() => _ready ??= _init();
+
+  Future<void> _init() async {
+    await _plugin.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('@drawable/ic_notification'),
         // FCM already asked for permission.
@@ -60,8 +71,16 @@ class MessageNotifications {
         final chatId = response.payload;
         if (chatId != null && chatId.isNotEmpty) onOpen?.call(chatId);
       },
-    ));
+    );
+    // Before the first message: the phone doesn't use a channel that isn't
+    // there yet.
+    await _android?.createNotificationChannel(_channel);
   }
+
+  AndroidFlutterLocalNotificationsPlugin? get _android => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
 
   Future<void> show(MessageNotice notice) async {
     await init();
@@ -79,10 +98,10 @@ class MessageNotifications {
       payload: notice.chatId,
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
-          'messages',
-          'Messages',
-          channelDescription: 'New messages',
-          importance: Importance.high,
+          _channel.id,
+          _channel.name,
+          channelDescription: _channel.description,
+          importance: _channel.importance,
           priority: Priority.high,
           category: AndroidNotificationCategory.message,
           when: notice.time.millisecondsSinceEpoch,
@@ -103,12 +122,37 @@ class MessageNotifications {
     );
   }
 
+  /// An alert from ChatWBee, with the title and text its push came with
+  /// (MOBILE_INTEGRATION §12). Apart from the chat's messages, so it looks
+  /// the same as when the phone shows it itself; a newer one replaces it.
+  Future<void> showAnnouncement({
+    required String chatId,
+    required String title,
+    required String body,
+  }) async {
+    await init();
+    await _plugin.show(
+      id: announcementIdFor(chatId),
+      title: title,
+      body: body,
+      payload: chatId,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channel.id,
+          _channel.name,
+          channelDescription: _channel.description,
+          importance: _channel.importance,
+          priority: Priority.high,
+          styleInformation: BigTextStyleInformation(body),
+        ),
+        iOS: DarwinNotificationDetails(threadIdentifier: chatId),
+      ),
+    );
+  }
+
   /// Android: the messages the chat's notification lists already.
   Future<List<Message>> _shownMessages(int id) async {
-    final android = _plugin
-        .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >();
+    final android = _android;
     if (android == null) return const [];
     try {
       final style = await android.getActiveNotificationMessagingStyle(id: id);
@@ -119,11 +163,12 @@ class MessageNotifications {
     }
   }
 
-  /// The chat was opened: its notification goes.
+  /// The chat was opened: its notifications go.
   Future<void> cancel(String chatId) async {
     try {
       await init();
       await _plugin.cancel(id: idFor(chatId));
+      await _plugin.cancel(id: announcementIdFor(chatId));
     } on Object catch (e) {
       debugPrint('Notification not cancelled: $e');
     }
@@ -148,6 +193,8 @@ class MessageNotifications {
     }
     return hash;
   }
+
+  static int announcementIdFor(String chatId) => idFor('announcement $chatId');
 }
 
 final messageNotificationsProvider = Provider<MessageNotifications>(

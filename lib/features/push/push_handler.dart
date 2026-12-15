@@ -181,6 +181,14 @@ void _handle(Ref ref, PushEvent event) {
     case 'pin_status_changed':
       // An admin reset the PIN or sent a one-time PIN: show its screen.
       ref.read(authProvider.notifier).refresh();
+    case 'group_announcement' || 'group_welcome' || 'group_admin_message':
+      // From ChatWBee: an alert, and a silent copy to refresh the chat. No
+      // one joined or left.
+      ref.read(chatsProvider.notifier).refresh();
+      if (isOpen(chatId)) {
+        ref.read(conversationProvider(chatId!).notifier).catchUp();
+      }
+      _announce(ref, event);
     case 'group_removed' || 'group_left' || 'group_deleted':
       // No longer in the group: it leaves the chat list.
       if (chatId != null) {
@@ -200,13 +208,8 @@ void _handle(Ref ref, PushEvent event) {
   }
 }
 
-/// A new message's notification, unless its chat is on screen.
-Future<void> _notify(Ref ref, PushEvent event) async {
-  final push = MessagePush.from(event);
-  final account = ref.read(authProvider).value;
-  if (push == null || account == null || push.senderId == account.user.id) {
-    return;
-  }
+/// Whether the user is looking at the chat.
+bool _isOnScreen(Ref ref, String chatId) {
   // Not "resumed" alone: with the notification shade pulled down the chat
   // is still on screen.
   final inForeground = switch (WidgetsBinding.instance.lifecycleState) {
@@ -215,7 +218,35 @@ Future<void> _notify(Ref ref, PushEvent event) async {
     AppLifecycleState.detached => false,
     _ => true,
   };
-  if (inForeground && ref.exists(conversationProvider(push.chatId))) return;
+  return inForeground && ref.exists(conversationProvider(chatId));
+}
+
+/// An alert from ChatWBee that came while the app is open, unless its chat
+/// is on screen. Muting the chat doesn't stop it (MOBILE_INTEGRATION §7).
+Future<void> _announce(Ref ref, PushEvent event) async {
+  final push = AnnouncementPush.from(event);
+  if (push == null || _isOnScreen(ref, push.chatId)) return;
+  try {
+    await ref
+        .read(messageNotificationsProvider)
+        .showAnnouncement(
+          chatId: push.chatId,
+          title: push.title,
+          body: push.body,
+        );
+  } on Object catch (e) {
+    debugPrint('Announcement not shown: $e');
+  }
+}
+
+/// A new message's notification, unless its chat is on screen.
+Future<void> _notify(Ref ref, PushEvent event) async {
+  final push = MessagePush.from(event);
+  final account = ref.read(authProvider).value;
+  if (push == null || account == null || push.senderId == account.user.id) {
+    return;
+  }
+  if (_isOnScreen(ref, push.chatId)) return;
   try {
     final chat = ref
         .read(chatsProvider)

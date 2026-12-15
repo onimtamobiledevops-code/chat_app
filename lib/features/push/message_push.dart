@@ -44,7 +44,7 @@ class MessagePush {
     final data = event.data;
     if (!event.isChatEvent ||
         !const {'new_message', 'mention'}.contains(event.action) ||
-        data['silent'] == 'true') {
+        event.isSilent) {
       return null;
     }
     final chatId = data['chatId'], messageId = data['messageId'];
@@ -110,6 +110,42 @@ class MessagePush {
       chatTitle: chatTitle,
       isGroup: isGroup,
       time: time,
+    );
+  }
+}
+
+/// An alert from ChatWBee (MOBILE_INTEGRATION §12): an announcement in a
+/// group, a welcome, or a message from its team to the user. Not encrypted:
+/// the push brings the title and text to show. While the app is in the
+/// background the phone shows it itself; while it's open the app does.
+class AnnouncementPush {
+  final String chatId;
+  final String title;
+  final String body;
+
+  const AnnouncementPush({
+    required this.chatId,
+    required this.title,
+    required this.body,
+  });
+
+  static const actions = {'group_announcement', 'group_welcome'};
+
+  /// `null` for the silent copy that comes too, to refresh the chat.
+  static AnnouncementPush? from(PushEvent event) {
+    final chatId = event.chatId;
+    final title = event.title?.trim() ?? '', body = event.body?.trim() ?? '';
+    if (!event.isChatEvent ||
+        !actions.contains(event.action) ||
+        event.isSilent ||
+        chatId == null ||
+        (title.isEmpty && body.isEmpty)) {
+      return null;
+    }
+    return AnnouncementPush(
+      chatId: chatId,
+      title: title.isEmpty ? 'ChatWBee' : title,
+      body: body,
     );
   }
 }

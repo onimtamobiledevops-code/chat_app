@@ -11,9 +11,18 @@ class PushEvent {
   final String? action;
   final Map<String, String> data;
 
-  const PushEvent(this.action, this.data);
+  /// The alert the push came with, if it did: ready to show for messages
+  /// from ChatWBee, a placeholder for encrypted ones.
+  final String? title;
+  final String? body;
 
-  factory PushEvent.fromData(Map<String, dynamic> raw) {
+  const PushEvent(this.action, this.data, {this.title, this.body});
+
+  factory PushEvent.fromData(
+    Map<String, dynamic> raw, {
+    String? title,
+    String? body,
+  }) {
     final data = <String, String>{
       for (final entry in raw.entries) entry.key: '${entry.value}',
     };
@@ -30,7 +39,7 @@ class PushEvent {
         // Keep the top-level fields.
       }
     }
-    return PushEvent(data['action'], data);
+    return PushEvent(data['action'], data, title: title, body: body);
   }
 
   String? get chatId => data['chatId'];
@@ -39,6 +48,9 @@ class PushEvent {
 
   /// Chat events (`msg_type` 11), not calls.
   bool get isChatEvent => data['msg_type'] == null || data['msg_type'] == '11';
+
+  /// Only to sync: never shown to the user.
+  bool get isSilent => data['silent'] == 'true';
 }
 
 /// Notification permission, this device's FCM token, and pushes that
@@ -76,7 +88,8 @@ class PushNotificationService {
   // ignore: deprecated_member_use
   Stream<String> get tokenRefreshes => _messaging.onTokenRefresh;
 
-  /// iOS: the push alert that started the app, if one did.
+  /// The push alert that started the app, if one did: any on iOS, those
+  /// from ChatWBee on Android.
   Future<PushEvent?> openedFrom() async {
     if (_openedTaken) return null;
     _openedTaken = true;
@@ -84,7 +97,7 @@ class PushNotificationService {
     return message == null ? null : PushEvent.fromData(message.data);
   }
 
-  /// iOS: push alerts tapped while the app runs in the background.
+  /// Push alerts tapped while the app runs in the background.
   Stream<PushEvent> get opened => FirebaseMessaging.onMessageOpenedApp.map(
     (message) => PushEvent.fromData(message.data),
   );
@@ -92,7 +105,11 @@ class PushNotificationService {
   /// Pushes that arrive while the app is in the foreground.
   Stream<PushEvent> get foregroundEvents =>
       FirebaseMessaging.onMessage.map((message) {
-        final event = PushEvent.fromData(message.data);
+        final event = PushEvent.fromData(
+          message.data,
+          title: message.notification?.title,
+          body: message.notification?.body,
+        );
         debugPrint('Push: ${event.action}');
         return event;
       });
