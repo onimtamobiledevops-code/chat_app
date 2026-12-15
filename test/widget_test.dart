@@ -95,6 +95,12 @@ class FakeAuthRepository implements AuthRepository {
   OtpMethod method = OtpMethod.firebase;
 
   String? codeSentTo;
+
+  /// Why no code is sent, e.g. too many requested.
+  AuthException? codeError;
+
+  /// How many codes were asked for.
+  int codeRequests = 0;
   SignUpDetails? signUp;
 
   /// `false`: the number never signed up, so a log-in finds no account.
@@ -157,6 +163,9 @@ class FakeAuthRepository implements AuthRepository {
     required void Function(PhoneCredential credential) onVerified,
     required void Function(AuthException error) onFailed,
   }) async {
+    codeRequests++;
+    final error = codeError;
+    if (error != null) return onFailed(error);
     codeSentTo = phoneNumber;
     onCodeSent(
       SentCode(
@@ -896,6 +905,79 @@ void main() {
     expect(find.text('Resend code in 1:00'), findsOneWidget);
     await _enterCode(tester, FakeAuthRepository.validCode);
     expect(find.text('Enter your one-time PIN'), findsOneWidget);
+  });
+
+  testWidgets('too many codes requested: the number waits for the countdown, '
+      'another one does not', (tester) async {
+    final auth = await _pumpApp(tester);
+    const why = 'Please wait before requesting another code.';
+    auth.codeError = AuthException(
+      why,
+      retryAt: clock.now().add(const Duration(seconds: 75)),
+    );
+    ElevatedButton button() =>
+        tester.widget<ElevatedButton>(find.byType(ElevatedButton));
+    Future<void> type(String number) async {
+      await tester.enterText(find.byType(TextFormField), number);
+      await tester.pump();
+    }
+
+    await type('771234567');
+    await tester.tap(find.text('Send code'));
+    await tester.pump();
+    expect(find.text(why), findsOneWidget);
+    expect(find.text('Send code in 1:15'), findsOneWidget);
+    expect(button().onPressed, isNull);
+    // Nor from the keyboard.
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(auth.codeRequests, 1);
+
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text('Send code in 0:45'), findsOneWidget);
+
+    // The number was wrong: the right one needn't wait.
+    await type('771234568');
+    expect(find.text(why), findsNothing);
+    expect(find.text('Send code'), findsOneWidget);
+    expect(button().onPressed, isNotNull);
+    await type('0771234567');
+    expect(find.text('Send code in 0:45'), findsOneWidget);
+
+    // Over.
+    await tester.pump(const Duration(seconds: 45));
+    expect(find.text(why), findsNothing);
+    auth.codeError = null;
+    await tester.tap(find.text('Send code'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter the code'), findsOneWidget);
+  });
+
+  testWidgets('too many codes requested on a resend: it counts down again', (
+    tester,
+  ) async {
+    final auth = await _pumpApp(tester);
+    await _sendCodeTo(tester, '771234567');
+    await tester.pump(const Duration(seconds: 31));
+    const why = 'Too many codes for this number.';
+    auth.codeError = AuthException(
+      why,
+      retryAt: clock.now().add(const Duration(minutes: 20)),
+    );
+    await tester.tap(find.text('Resend code'));
+    await tester.pump();
+    expect(find.text(why), findsOneWidget);
+    expect(find.text('Resend code in 20:00'), findsOneWidget);
+    expect(find.text('Resend code'), findsNothing);
+
+    // Back at the number, it's the same wait.
+    await tester.tap(find.text('Change number').last);
+    await tester.pump();
+    expect(find.text(why), findsOneWidget);
+    expect(find.text('Send code in 20:00'), findsOneWidget);
+    await tester.pump(const Duration(minutes: 20));
+    expect(find.text('Send code'), findsOneWidget);
+    expect(find.text(why), findsNothing);
   });
 
   testWidgets('creating a PIN asks for it twice and refuses easy PINs', (
@@ -2218,6 +2300,61 @@ void main() {
       expect(intents, ['login', 'signup']);
       expect(account.status, AccountStatus.pending);
       expect(account.community, isNull); // not approved into one yet
+    });
+
+    test('too many codes requested says why and when to try again', () async {
+      Future<AuthException> refused(
+        Map<String, dynamic> answer, {
+        Map<String, String> headers = const {},
+      }) async {
+        final repository = ChatWBeeAuthRepository(
+          api: ApiClient(
+            httpClient: MockClient((request) async {
+              final sms = request.url.path.endsWith('/auth/otp-method');
+              return http.Response(
+                jsonEncode(
+                  sms
+                      ? {'success': true, 'method': 'sms'}
+                      : {'success': false, ...answer},
+                ),
+                sms ? 200 : 429,
+                headers: {'content-type': 'application/json', ...headers},
+              );
+            }),
+          ),
+          storage: SessionStorage(),
+          firebaseAuth: _NoFirebase(),
+        );
+        final failed = Completer<AuthException>();
+        await repository.sendCode(
+          '+94771234567',
+          onCodeSent: (_) => fail('No code was sent'),
+          onVerified: (_) => fail('Only Firebase verifies by itself'),
+          onFailed: failed.complete,
+        );
+        return failed.future;
+      }
+
+      int secondsLeft(AuthException error) =>
+          error.retryAt!.difference(DateTime.now()).inSeconds;
+
+      const why = 'Please wait before requesting another code.';
+      final inBody = await refused({'error': why, 'retryAfterSeconds': 45});
+      expect(inBody.message, why);
+      expect(secondsLeft(inBody), inInclusiveRange(43, 45));
+
+      final inHeader = await refused(
+        {'error': why},
+        headers: {'retry-after': '1800'},
+      );
+      expect(secondsLeft(inHeader), inInclusiveRange(1798, 1800));
+
+      final neither = await refused({});
+      expect(
+        neither.message,
+        'Too many codes requested. Please try again later.',
+      );
+      expect(neither.retryAt, isNull);
     });
 
     test("signs in with the server's own SMS code, not Firebase", () async {

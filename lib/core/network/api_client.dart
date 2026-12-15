@@ -73,7 +73,8 @@ class ApiException implements Exception {
       isPinBlocked ||
       isDeviceLinkRequired;
 
-  /// When a [isPinBlocked] pause ends.
+  /// On a `429`, when the server takes the request again, e.g. when an
+  /// [isPinBlocked] pause ends.
   DateTime? get blockedUntil {
     final until = DateTime.tryParse(body['blockedUntil'] as String? ?? '');
     if (until != null) return until.toLocal();

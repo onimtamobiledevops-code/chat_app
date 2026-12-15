@@ -19,7 +19,10 @@ class AuthException implements Exception {
   /// react to it.
   final String? code;
 
-  const AuthException(this.message, {this.code});
+  /// Too many codes requested: when the server sends another.
+  final DateTime? retryAt;
+
+  const AuthException(this.message, {this.code, this.retryAt});
 
   @override
   String toString() => message;
@@ -555,23 +558,18 @@ class ChatWBeeAuthRepository implements AuthRepository {
 
   static AuthException _ownSmsError(ApiException e) {
     debugPrint('SMS code error: ${e.statusCode} ${e.code} $e');
+    final tooMany = e.statusCode == 429;
     return AuthException(switch (e.statusCode) {
       400 => 'That mobile number is not valid.',
-      429 => _tooManyCodes(e.retryAfter),
+      // The server says which limit: a minute between codes, or so many an
+      // hour for the number or the network (MOBILE_INTEGRATION §3).
+      429 =>
+        e.body['error'] as String? ??
+            'Too many codes requested. Please try again later.',
       502 ||
       503 => "We couldn't send the SMS right now. Please try again later.",
       _ => e.message,
-    });
-  }
-
-  static String _tooManyCodes(Duration? retryAfter) {
-    if (retryAfter == null) {
-      return 'Too many codes requested. Please try again later.';
-    }
-    final minutes = (retryAfter.inSeconds / 60).ceil();
-    return minutes <= 1
-        ? 'Too many codes requested. Please try again in a minute.'
-        : 'Too many codes requested. Please try again in $minutes minutes.';
+    }, retryAt: tooMany ? e.blockedUntil : null);
   }
 
   /// Uploads the sign-up selfie once the account may change its profile:

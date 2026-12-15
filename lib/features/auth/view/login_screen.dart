@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../shared/widgets/app_logo.dart';
@@ -51,14 +53,31 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   /// are ignored.
   int _request = 0;
 
-  Timer? _resendTimer;
-  int _resendIn = 0;
+  /// When another code can be sent to the number in [_sent].
+  DateTime? _resendAt;
+
+  /// Numbers the server won't text yet, until when, and why
+  /// (MOBILE_INTEGRATION §3). A limit can be the number's own, so another
+  /// number can still be tried.
+  final _limits = <String, ({DateTime until, String message})>{};
+
+  /// Runs while there is something to count down to.
+  Timer? _countdown;
 
   bool get _busy => _sendingCode || _verifying;
 
   @override
+  void initState() {
+    super.initState();
+    // Another number may not have to wait.
+    _mobileNumber.addListener(() {
+      if (_limits.isNotEmpty) setState(() {});
+    });
+  }
+
+  @override
   void dispose() {
-    _resendTimer?.cancel();
+    _countdown?.cancel();
     _name.dispose();
     _mobileNumber.dispose();
     _code.dispose();
@@ -79,6 +98,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         return;
       }
       phoneNumber = _fullMobileNumber;
+      // From the keyboard, as the button is off.
+      if (_waitFor(_limits[phoneNumber]?.until) != null) return;
     }
 
     final request = ++_request;
@@ -101,8 +122,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 _sent = sent;
                 _sendingCode = false;
                 _step = _Step.code;
+                _resendAt = clock.now().add(sent.resendAfter);
               });
-              _startResendTimer(sent.resendAfter);
+              _countDown();
             },
             // Android can read a Firebase SMS (or verify the number) by
             // itself.
@@ -112,10 +134,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             },
             onFailed: (error) {
               if (!isCurrent()) return;
+              final retryAt = error.retryAt;
               setState(() {
                 _sendingCode = false;
                 _error = error.message;
+                if (retryAt == null || _waitFor(retryAt) == null) return;
+                _limits[phoneNumber] = (until: retryAt, message: error.message);
+                if (resend) {
+                  _resendAt = retryAt;
+                } else {
+                  // Shown with the number it's about.
+                  _error = null;
+                }
               });
+              _countDown();
             },
           );
     } catch (e) {
@@ -205,23 +237,41 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
-  void _startResendTimer(Duration delay) {
-    _resendTimer?.cancel();
-    setState(() => _resendIn = delay.inSeconds);
-    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+  /// Updates what's left to wait every second, by the time of day: it's
+  /// still right after the app was in the background.
+  void _countDown() {
+    _countdown?.cancel();
+    _countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return timer.cancel();
-      setState(() => _resendIn--);
-      if (_resendIn <= 0) timer.cancel();
+      setState(() {
+        _limits.removeWhere((_, limit) {
+          final over = _waitFor(limit.until) == null;
+          if (over && _error == limit.message) _error = null;
+          return over;
+        });
+      });
+      if (_limits.isEmpty && _waitFor(_resendAt) == null) timer.cancel();
     });
+  }
+
+  /// What's left until [time] in whole seconds, e.g. "0:45", or `null` once
+  /// it has come.
+  String? _waitFor(DateTime? time) {
+    if (time == null) return null;
+    final left = time.difference(clock.now());
+    if (left <= Duration.zero) return null;
+    final seconds = (left.inMilliseconds / Duration.millisecondsPerSecond)
+        .ceil();
+    return formatDuration(Duration(seconds: seconds));
   }
 
   void _changeNumber() {
     _request++;
-    _resendTimer?.cancel();
     _code.clear();
     setState(() {
       _step = _Step.details;
       _sent = null;
+      _resendAt = null;
       _sendingCode = false;
       _error = null;
     });
@@ -307,6 +357,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   Widget _detailsStep() {
     final textTheme = Theme.of(context).textTheme;
+    final limit = _limits[_fullMobileNumber];
+    final wait = _waitFor(limit?.until);
+    final error = wait != null ? limit!.message : _error;
 
     return Form(
       key: _formKey,
@@ -359,15 +412,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             validator: _validateMobileNumber,
           ),
           const SizedBox(height: 18),
-          if (_error != null) ...[
-            _ErrorBanner(message: _error!),
+          if (error != null) ...[
+            _ErrorBanner(message: error),
             const SizedBox(height: 12),
           ],
           const SizedBox(height: 8),
           _PrimaryButton(
-            label: 'Send code',
+            label: wait == null ? 'Send code' : 'Send code in $wait',
             loading: _busy,
-            onPressed: () => _sendCode(),
+            onPressed: wait == null ? () => _sendCode() : null,
           ),
           const SizedBox(height: 28),
           Wrap(
@@ -456,8 +509,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   Widget _codeStep() {
     final scheme = Theme.of(context).colorScheme;
-    final resendIn =
-        '${_resendIn ~/ 60}:${(_resendIn % 60).toString().padLeft(2, '0')}';
+    final resendIn = _waitFor(_resendAt);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -525,7 +577,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ),
         const SizedBox(height: 20),
         Center(
-          child: _resendIn > 0
+          child: resendIn != null
               ? Text(
                   'Resend code in $resendIn',
                   style: TextStyle(color: context.subtext),
@@ -786,7 +838,9 @@ class _ErrorBanner extends StatelessWidget {
 class _PrimaryButton extends StatelessWidget {
   final String label;
   final bool loading;
-  final VoidCallback onPressed;
+
+  /// `null`: it can't be pressed yet, and looks faded.
+  final VoidCallback? onPressed;
 
   const _PrimaryButton({
     required this.label,
@@ -796,7 +850,7 @@ class _PrimaryButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    final button = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
         gradient: LinearGradient(
@@ -825,6 +879,7 @@ class _PrimaryButton extends StatelessWidget {
           disabledBackgroundColor: Colors.transparent,
           shadowColor: Colors.transparent,
           foregroundColor: Colors.white,
+          disabledForegroundColor: Colors.white,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -839,8 +894,14 @@ class _PrimaryButton extends StatelessWidget {
                   color: Colors.white,
                 ),
               )
-            : Text(label),
+            : Text(
+                label,
+                style: const TextStyle(
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
       ),
     );
+    return onPressed == null ? Opacity(opacity: 0.7, child: button) : button;
   }
 }
