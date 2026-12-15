@@ -20,6 +20,7 @@ import '../providers/chats_provider.dart';
 import '../widgets/chat_actions.dart';
 import '../widgets/chat_tile.dart';
 import '../widgets/mute_dialog.dart';
+import 'hidden_chats_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -160,19 +161,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       return;
     }
     final chats = ref.read(chatsProvider.notifier);
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text, {SnackBarAction? action}) => messenger
+      ..hideCurrentSnackBar()
+      // With an action (Undo), Flutter keeps it up until tapped unless told.
+      ..showSnackBar(
+        SnackBar(content: Text(text), action: action, persist: false),
+      );
     try {
       if (action == 'pin') {
         await chats.setPinned(chat.id, !chat.isPinned);
       } else {
         await chats.hide(chat.id);
+        say(
+          'Chat hidden',
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => chats.unhide(chat).catchError((Object e) {
+              say('$e');
+            }),
+          ),
+        );
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(e.toString())));
-      }
+      say('$e');
     }
+  }
+
+  Future<void> _openHidden() async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const HiddenChatsScreen()));
+    if (mounted) ref.read(chatsProvider.notifier).refresh();
   }
 
   void _newChat() {
@@ -410,6 +430,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       onSelected: (v) {
         if (v == 'group') startNewGroup(context);
+        if (v == 'hidden') _openHidden();
         if (v == 'logout') confirmLogOut(context, ref);
       },
       itemBuilder: (_) => [
@@ -432,6 +453,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               Icon(Icons.group_add_outlined),
               SizedBox(width: 12),
               Text('New group'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'hidden',
+          child: Row(
+            children: [
+              Icon(Icons.visibility_off_outlined),
+              SizedBox(width: 12),
+              Text('Hidden chats'),
             ],
           ),
         ),

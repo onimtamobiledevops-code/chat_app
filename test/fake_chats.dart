@@ -212,6 +212,15 @@ class DummyChatRepository implements ChatRepository {
     return _chats.values.toList();
   }
 
+  /// Chats hidden, until unhidden.
+  final _hidden = <String, Chat>{};
+
+  @override
+  Future<List<Chat>> fetchHiddenChats() async {
+    await Future.delayed(_latency);
+    return _hidden.values.toList();
+  }
+
   @override
   Future<MessagePage> fetchMessages(String chatId, {int? before}) async =>
       MessagePage([...?_messages[chatId]]);
@@ -381,7 +390,25 @@ class DummyChatRepository implements ChatRepository {
   }
 
   @override
-  Future<void> hide(String chatId) async => _chats.remove(chatId);
+  Future<void> hide(String chatId) async {
+    final chat = _chats.remove(chatId);
+    if (chat != null) _hidden[chatId] = chat;
+  }
+
+  @override
+  Future<void> unhide(String chatId) async {
+    final chat = _hidden.remove(chatId);
+    if (chat != null) _chats[chatId] = chat;
+  }
+
+  /// A new message brings a hidden chat back, as on the server.
+  void receive(String chatId) => unhide(chatId);
+
+  /// The user left [chatId], a group: it's on neither list.
+  void left(String chatId) {
+    _chats.remove(chatId);
+    _hidden.remove(chatId);
+  }
 
   /// Chats deleted, with the message ids the app knew of.
   final deleted = <(String, List<String>)>[];
@@ -393,6 +420,7 @@ class DummyChatRepository implements ChatRepository {
   }) async {
     deleted.add((chatId, messageIds.toList()));
     _chats.remove(chatId);
+    _hidden.remove(chatId);
     _messages.remove(chatId);
   }
 

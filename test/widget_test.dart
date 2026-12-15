@@ -470,7 +470,7 @@ class _FakeGroups extends GroupsRepository {
   @override
   Future<void> leave(String groupId) async {
     calls.add('leave');
-    await chats.hide(groupId);
+    chats.left(groupId);
   }
 }
 
@@ -3365,6 +3365,81 @@ void main() {
     expect(chats.deleted.last.$2, isNotEmpty);
     expect(find.byType(ChatTile), findsWidgets); // back at the list
     expect(find.text('Kasun Silva'), findsNothing);
+  });
+
+  testWidgets('a hidden chat waits under "Hidden chats", opens from there, '
+      'and comes back on Undo, when unhidden or with a new message', (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    final team = tester.widget<ChatTile>(tile('Team Ballys')).chat.id;
+    Future<void> hide(String name) async {
+      await tester.longPress(tile(name));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hide chat'));
+      await tester.pumpAndSettle();
+      expect(tile(name), findsNothing);
+    }
+
+    Future<void> openHidden() async {
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hidden chats'));
+      await tester.pump(const Duration(milliseconds: 400)); // fetched
+      await tester.pumpAndSettle();
+    }
+
+    // Undo puts it straight back.
+    await hide('Nimali Perera');
+    expect(find.text('Chat hidden'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(tile('Nimali Perera'), findsOneWidget);
+
+    await hide('Nimali Perera');
+    await hide('Team Ballys');
+    // Undo goes away by itself after 4 s.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Undo'), findsNothing);
+    await openHidden();
+    expect(tile('Nimali Perera'), findsOneWidget);
+    expect(tile('Team Ballys'), findsOneWidget);
+
+    // Opened from there, a hidden group is still a group.
+    await tester.tap(tile('Team Ballys'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exit group'), findsOneWidget);
+    await tester.tapAt(const Offset(200, 700)); // close the menu
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(tile('Team Ballys'), findsOneWidget); // still hidden
+
+    await tester.longPress(tile('Nimali Perera'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unhide chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nimali Perera is back in your chats'), findsOneWidget);
+    expect(tile('Nimali Perera'), findsNothing);
+
+    // A new message brings the group back too.
+    chats.receive(team);
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 400)); // refreshed
+    await tester.pumpAndSettle();
+    expect(tile('Nimali Perera'), findsOneWidget);
+    expect(tile('Team Ballys'), findsOneWidget);
+
+    await openHidden();
+    expect(find.text('No hidden chats'), findsOneWidget);
   });
 
   testWidgets('the chat list shows all chats, the unread ones or groups', (

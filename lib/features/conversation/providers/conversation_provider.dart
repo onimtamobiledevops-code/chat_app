@@ -12,13 +12,14 @@ import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
 
-/// One chat from the chat list, for the chat screen's header.
+/// One chat from the chat list, or from Hidden chats, for the chat screen.
 final chatByIdProvider = Provider.family<Chat?, String>((ref, chatId) {
-  final chats = ref.watch(chatsProvider).value ?? const [];
-  for (final c in chats) {
-    if (c.id == chatId) return c;
-  }
-  return null;
+  bool isIt(Chat chat) => chat.id == chatId;
+  return (ref.watch(chatsProvider).value ?? const []).where(isIt).firstOrNull ??
+      // Only looked for (and fetched) when it isn't on the list.
+      (ref.watch(hiddenChatsProvider).value ?? const [])
+          .where(isIt)
+          .firstOrNull;
 });
 
 /// The messages loaded so far in one chat, oldest first.

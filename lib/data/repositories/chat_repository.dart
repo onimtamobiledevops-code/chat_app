@@ -26,6 +26,9 @@ abstract class ChatRepository {
   /// Pinned first, then by latest activity, with decrypted previews.
   Future<List<Chat>> fetchChats();
 
+  /// The chats the user hid, in the same shape.
+  Future<List<Chat>> fetchHiddenChats();
+
   /// The newest page, or the page older than [before].
   Future<MessagePage> fetchMessages(String chatId, {int? before});
 
@@ -98,6 +101,9 @@ abstract class ChatRepository {
   /// Hidden chats come back when a new message arrives.
   Future<void> hide(String chatId);
 
+  /// Puts a hidden chat back on the list.
+  Future<void> unhide(String chatId);
+
   /// Clears the user's copy of every message in a one-to-one chat or the
   /// ChatWBee chat, on all their devices, and forgets what this device
   /// kept of it: its messages ([messageIds] too) and their files.
@@ -134,9 +140,14 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   @override
-  Future<List<Chat>> fetchChats() async {
+  Future<List<Chat>> fetchChats() => _chatsAt('/chats');
+
+  @override
+  Future<List<Chat>> fetchHiddenChats() => _chatsAt('/chats/hidden');
+
+  Future<List<Chat>> _chatsAt(String path) async {
     final account = _account;
-    final body = await _api.get('/chats');
+    final body = await _api.get(path);
     final chats = <Chat>[];
     for (final json in body['chats'] as List? ?? const []) {
       chats.add(await _chat((json as Map).cast(), account));
@@ -639,6 +650,10 @@ class ChatWBeeChatRepository implements ChatRepository {
   @override
   Future<void> hide(String chatId) =>
       _api.post('/chats/${pathSegment(chatId)}/hide');
+
+  @override
+  Future<void> unhide(String chatId) =>
+      _api.post('/chats/${pathSegment(chatId)}/unhide');
 
   @override
   Future<void> deleteChat(

@@ -221,7 +221,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text), action: action));
+      // With an action (Undo), Flutter keeps it up until tapped unless told.
+      ..showSnackBar(
+        SnackBar(content: Text(text), action: action, persist: false),
+      );
   }
 
   // ───────────────────────── Message actions ─────────────────────────

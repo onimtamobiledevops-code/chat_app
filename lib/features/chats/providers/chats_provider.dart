@@ -53,8 +53,13 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     });
   }
 
-  /// A group the user left, or that was deleted.
+  /// A group the user left, or that was deleted: off Hidden chats too.
   void remove(String chatId) {
+    _drop(chatId);
+    _hidden?.forget(chatId);
+  }
+
+  void _drop(String chatId) {
     final chats = state.value;
     if (chats == null) return;
     state = AsyncData([
@@ -62,6 +67,11 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
         if (c.id != chatId) c,
     ]);
   }
+
+  /// Hidden chats, if they've been fetched: kept in step with this list.
+  HiddenChatsNotifier? get _hidden => ref.exists(hiddenChatsProvider)
+      ? ref.read(hiddenChatsProvider.notifier)
+      : null;
 
   void clearUnread(String chatId) =>
       _updateChat(chatId, (c) => c.copyWith(unreadCount: 0));
@@ -114,31 +124,48 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     Iterable<String> messageIds = const [],
   }) async {
     final before = state.value;
-    remove(chatId);
+    _drop(chatId);
     try {
       await _repository.deleteChat(chatId, messageIds: messageIds);
     } catch (_) {
       if (before != null) state = AsyncData(before);
       rethrow;
     }
+    // Not under Hidden chats either.
+    _hidden?.forget(chatId);
   }
 
   Chat? _chat(String chatId) =>
       state.value?.where((c) => c.id == chatId).firstOrNull;
 
-  /// Hides the chat until a new message arrives in it.
+  /// Hides the chat, on all the user's devices, until a new message
+  /// arrives in it. It's under Hidden chats meanwhile.
   Future<void> hide(String chatId) async {
     final before = state.value;
-    if (before != null) {
-      state = AsyncData([
-        for (final c in before)
-          if (c.id != chatId) c,
-      ]);
-    }
+    final chat = _chat(chatId);
+    _drop(chatId);
     try {
       await _repository.hide(chatId);
     } catch (_) {
       if (before != null) state = AsyncData(before);
+      rethrow;
+    }
+    if (chat != null) _hidden?.add(chat);
+  }
+
+  /// Puts a hidden [chat] back on the list.
+  Future<void> unhide(Chat chat) async {
+    final before = state.value;
+    final hidden = _hidden;
+    final wasHidden = hidden?.forget(chat.id) ?? false;
+    if (before != null && !before.any((c) => c.id == chat.id)) {
+      state = AsyncData([...before, chat]);
+    }
+    try {
+      await _repository.unhide(chat.id);
+    } catch (_) {
+      if (before != null) state = AsyncData(before);
+      if (wasHidden) hidden?.add(chat);
       rethrow;
     }
   }
@@ -147,6 +174,62 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
 final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
   ChatsNotifier.new,
 );
+
+/// The chats the user hid (MOBILE_INTEGRATION §7), fetched when first
+/// needed: for the Hidden chats screen, or to open one of them. Each comes
+/// back to the chat list when a new message arrives in it.
+class HiddenChatsNotifier extends AsyncNotifier<List<Chat>> {
+  @override
+  Future<List<Chat>> build() async {
+    final repo = ref.watch(chatRepositoryProvider);
+    final userId = await ref.watch(
+      authProvider.selectAsync((account) => account?.user.id),
+    );
+    if (userId == null) return const [];
+    return repo.fetchHiddenChats();
+  }
+
+  /// Fetches them again, keeping the current ones on screen meanwhile.
+  Future<void> refresh() async {
+    if (state.value == null) return ref.invalidateSelf();
+    try {
+      state = AsyncData(
+        await ref.read(chatRepositoryProvider).fetchHiddenChats(),
+      );
+    } on Object catch (e) {
+      debugPrint('Refreshing hidden chats failed: $e');
+    }
+  }
+
+  /// Just hidden.
+  void add(Chat chat) {
+    final chats = state.value;
+    if (chats == null) return;
+    state = AsyncData([
+      chat,
+      for (final c in chats)
+        if (c.id != chat.id) c,
+    ]);
+  }
+
+  /// No longer hidden: unhidden, deleted or left. Whether it was listed.
+  bool forget(String chatId) {
+    final chats = state.value;
+    if (chats == null || !chats.any((c) => c.id == chatId)) return false;
+    state = AsyncData([
+      for (final c in chats)
+        if (c.id != chatId) c,
+    ]);
+    return true;
+  }
+}
+
+final hiddenChatsProvider =
+    AsyncNotifierProvider<HiddenChatsNotifier, List<Chat>>(
+      HiddenChatsNotifier.new,
+      // The screen offers to try again.
+      retry: (_, _) => null,
+    );
 
 class SearchQueryNotifier extends Notifier<String> {
   @override
