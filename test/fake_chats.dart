@@ -208,6 +208,16 @@ class DummyChatRepository implements ChatRepository {
 
   static const _latency = Duration(milliseconds: 300);
 
+  /// [chat] with [messages] as the server has them now: one it made, e.g.
+  /// the ChatWBee chat, or one whose messages an admin changed.
+  void serve(Chat chat, List<Message> messages) {
+    _messages[chat.id] = [...messages];
+    _chats[chat.id] = chat.copyWith(lastMessage: messages.lastOrNull);
+  }
+
+  /// The messages marked read, by chat.
+  final read = <String, List<String>>{};
+
   @override
   Future<List<Chat>> fetchChats() async {
     await Future.delayed(_latency);
@@ -358,6 +368,7 @@ class DummyChatRepository implements ChatRepository {
 
   @override
   Future<void> markRead(String chatId, List<String> messageIds) async {
+    read.putIfAbsent(chatId, () => []).addAll(messageIds);
     final chat = _chats[chatId];
     if (chat != null) _chats[chatId] = chat.copyWith(unreadCount: 0);
   }

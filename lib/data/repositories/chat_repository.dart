@@ -195,6 +195,13 @@ class ChatWBeeChatRepository implements ChatRepository {
 
   static User _group(Map<String, dynamic> json, String chatId) {
     final name = (json['groupName'] as String?)?.trim() ?? '';
+    if (json['createdBy'] == 'system') {
+      return User(
+        id: chatId,
+        name: name.isEmpty ? 'ChatWBee' : name,
+        photoAsset: chatWBeeLogo,
+      );
+    }
     return User(
       id: chatId,
       name: name.isEmpty ? 'Group' : name,
@@ -284,15 +291,21 @@ class ChatWBeeChatRepository implements ChatRepository {
               reaction['emoji'] is String)
             Reaction(reaction['userId'] as String, reaction['emoji'] as String),
       ],
+      systemEvent: json['systemEvent'] as String?,
     );
 
-    if (json['isSystem'] == true) {
-      return build(json['text'] as String? ?? '', MessageKind.system);
-    }
+    // First, as an admin can delete a system message: an announcement.
     if (json['isDeleted'] == true) {
       return build(
         json['text'] as String? ?? Message.deletedText,
         MessageKind.deleted,
+      );
+    }
+    if (json['isSystem'] == true) {
+      // The chat list may only have its `preview`.
+      return build(
+        json['text'] as String? ?? fallback ?? '',
+        MessageKind.system,
       );
     }
     final payload = senderId == null

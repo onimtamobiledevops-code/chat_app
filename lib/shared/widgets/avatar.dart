@@ -28,6 +28,8 @@ class Avatar extends StatelessWidget {
     final dot = size * 0.28;
     final ImageProvider? photo = user.photoBytes != null
         ? MemoryImage(user.photoBytes!)
+        : user.photoAsset != null
+        ? AssetImage(user.photoAsset!)
         : user.photoUrl != null
         ? NetworkImage(user.photoUrl!)
         : null;
@@ -133,6 +135,8 @@ Future<void> showAvatarPopup(BuildContext context, User user) {
   final Widget content;
   if (user.photoBytes != null) {
     content = Image.memory(user.photoBytes!, fit: BoxFit.contain);
+  } else if (user.photoAsset != null) {
+    content = Image.asset(user.photoAsset!, fit: BoxFit.contain);
   } else if (user.photoUrl != null && user.photoUrl!.isNotEmpty) {
     content = Image.network(
       user.photoUrl!,

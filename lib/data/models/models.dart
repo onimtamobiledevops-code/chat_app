@@ -6,6 +6,9 @@ import 'package:clock/clock.dart';
 import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
 
+/// The app's own logo, also the picture of the ChatWBee chat.
+const chatWBeeLogo = 'asset/chat6.jpeg';
+
 class User {
   /// For ChatWBee users this is the phone number in E.164 format,
   /// e.g. `+94771234567`.
@@ -19,6 +22,9 @@ class User {
   final String? photoUrl;
   final Uint8List? photoBytes;
 
+  /// A picture that comes with the app, e.g. [chatWBeeLogo].
+  final String? photoAsset;
+
   const User({
     required this.id,
     required this.name,
@@ -27,6 +33,7 @@ class User {
     this.about,
     this.photoUrl,
     this.photoBytes,
+    this.photoAsset,
   });
 
   /// Reads a ChatWBee user object. Users without a name show their number.
@@ -68,6 +75,7 @@ class User {
     about: about ?? this.about,
     photoUrl: photoUrl ?? this.photoUrl,
     photoBytes: photoBytes,
+    photoAsset: photoAsset,
   );
 
   String get initials {
@@ -364,7 +372,8 @@ enum MessageKind {
   /// can't show yet).
   text,
 
-  /// A server event, e.g. "Kasun added Nimal". Not encrypted.
+  /// From the server, e.g. "Kasun added Nimal", a call's line or a message
+  /// from the ChatWBee team: see [Message.systemEvent]. Not encrypted.
   system,
 
   /// "This message was deleted".
@@ -753,6 +762,10 @@ class Message {
   /// The preview of a web link in the text, if the sender's phone made one.
   final MessageLink? link;
 
+  /// What a system message is about, if the server says, e.g. `call_missed`
+  /// or `announcement` (MOBILE_INTEGRATION §8).
+  final String? systemEvent;
+
   const Message({
     required this.id,
     required this.text,
@@ -771,6 +784,7 @@ class Message {
     this.mentions = const [],
     this.albumId,
     this.link,
+    this.systemEvent,
   });
 
   /// Whether [userId] is named with "@".
@@ -786,11 +800,34 @@ class Message {
   /// Decrypted, sent and not deleted: can be replied to, forwarded, etc.
   bool get isReadable => kind == MessageKind.text;
 
+  /// A call's line, e.g. "📞 Missed voice call": shown with its time.
+  bool get isCallLine =>
+      kind == MessageKind.system && (systemEvent?.startsWith('call_') ?? false);
+
+  /// An admin's message to a group, sent as ChatWBee: shown as a card.
+  bool get isAnnouncement =>
+      kind == MessageKind.system && systemEvent == 'announcement';
+
+  /// Written by the ChatWBee team: an announcement, or a message in the
+  /// ChatWBee chat. People read it like any message, though it's a system
+  /// message, and admins can change or delete it at any time.
+  bool get isFromTeam =>
+      kind == MessageKind.system &&
+      const {'announcement', 'welcome', 'admin_message'}.contains(systemEvent);
+
+  /// The text as the chat shows it: an announcement's card has an icon of
+  /// its own in place of the "📢 ".
+  String get shownText => isAnnouncement && text.startsWith(_megaphone)
+      ? text.substring(_megaphone.length).trimLeft()
+      : text;
+
+  static const _megaphone = '📢';
+
   /// For the chat list and reply quotes, e.g. "📷 Photo" or "📷 Look!".
   String get preview {
     final attachment = this.attachment;
     if (attachment == null || kind != MessageKind.text) {
-      return kind == MessageKind.text ? plainText(text) : text;
+      return isReadable || isFromTeam ? plainText(text) : text;
     }
     return text.isEmpty
         ? '${attachment.kind.emoji} ${attachment.kind.label}'
@@ -826,6 +863,7 @@ class Message {
     mentions: mentions ?? this.mentions,
     albumId: albumId,
     link: dropLink ? null : link,
+    systemEvent: systemEvent,
   );
 }
 
@@ -967,8 +1005,9 @@ class Chat {
 
   bool get isAdmin => role == GroupRole.admin;
 
-  /// Groups with admin-only messaging stop members from sending.
-  bool get canSend => !isGroup || !adminOnlyMessaging || isAdmin;
+  /// Groups with admin-only messaging stop members from sending, and only
+  /// the ChatWBee team writes in its chat.
+  bool get canSend => !isSystem && (!isGroup || !adminOnlyMessaging || isAdmin);
 
   Chat copyWith({
     Message? lastMessage,

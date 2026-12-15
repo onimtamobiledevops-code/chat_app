@@ -95,8 +95,12 @@ class MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (message.kind == MessageKind.system) return _system(context);
-    Widget bubble = SwipeToReply(onReply: onReply, child: _bubble(context));
+    if (message.kind == MessageKind.system && !message.isFromTeam) {
+      return _system(context);
+    }
+    Widget bubble = message.isAnnouncement
+        ? _announcement(context)
+        : SwipeToReply(onReply: onReply, child: _bubble(context));
     bubble = AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       color: highlighted
@@ -135,18 +139,145 @@ class MessageBubble extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
-        message.text,
+        message.isCallLine
+            ? '${message.text} · ${formatClock(message.time)}'
+            : message.text,
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12, color: context.subtext),
       ),
     ),
   );
 
+  /// An admin's message to the group, apart from what its members write
+  /// (MOBILE_INTEGRATION §8).
+  Widget _announcement(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    final query = searchQuery ?? '';
+    final (:shown, :styles) = formatForBubble(message.shownText);
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: _longPressable(
+            Container(
+              key: const ValueKey('announcement'),
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(
+                  primary.withValues(alpha: context.isDark ? 0.16 : 0.08),
+                  context.surface,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: primary.withValues(alpha: 0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: primary,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.campaign_rounded,
+                          size: 20,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Announcement',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Text(
+                              'From ChatWBee',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: context.subtext,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  _messageBody(
+                    hasReply: false,
+                    shown: shown,
+                    query: query,
+                    styles: styles,
+                    muted: false,
+                    hasMentions: false,
+                    found: searchMatches(shown, query).isNotEmpty,
+                    isMe: false,
+                    primary: primary,
+                    textColor: Theme.of(context).colorScheme.onSurface,
+                    metaColor: context.subtext,
+                    linkColor: _linkColor(context),
+                    meta: _meta(context.subtext),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// [child], opening the message's actions around its place on screen.
+  Widget _longPressable(Widget child) => Builder(
+    builder: (context) => GestureDetector(
+      onLongPress: onLongPress == null
+          ? null
+          : () {
+              final box = context.findRenderObject() as RenderBox?;
+              if (box == null || !box.hasSize) return;
+              onLongPress!(box.localToGlobal(Offset.zero) & box.size);
+            },
+      child: child,
+    ),
+  );
+
+  /// Nothing to read in it: deleted, or it can't be decrypted here.
+  bool get _muted =>
+      message.kind == MessageKind.deleted || message.kind == MessageKind.locked;
+
+  /// Links in what others wrote.
+  static Color _linkColor(BuildContext context) =>
+      context.isDark ? const Color(0xFF64B5F6) : const Color(0xFF1565C0);
+
+  /// "edited · 9:41 AM", with ticks on the user's own.
+  Widget _meta(Color color) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (message.isEdited && !_muted)
+        Text('edited · ', style: TextStyle(color: color, fontSize: 11)),
+      Text(
+        formatClock(message.time),
+        style: TextStyle(color: color, fontSize: 11),
+      ),
+      if (message.isMe) ...[
+        const SizedBox(width: 3),
+        StatusTicks(status: message.status, color: color),
+      ],
+    ],
+  );
+
   Widget _bubble(BuildContext context) {
     final isMe = message.isMe;
-    final muted =
-        message.kind == MessageKind.deleted ||
-        message.kind == MessageKind.locked;
+    final muted = _muted;
     const r = Radius.circular(20);
     const small = Radius.circular(6);
 
@@ -177,160 +308,127 @@ class MessageBubble extends StatelessWidget {
         hasFile &&
         message.attachment!.kind == AttachmentKind.voice &&
         message.text.isEmpty;
-    final meta = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (message.isEdited && !muted)
-          Text('edited · ', style: TextStyle(color: metaColor, fontSize: 11)),
-        Text(
-          formatClock(message.time),
-          style: TextStyle(color: metaColor, fontSize: 11),
-        ),
-        if (isMe) ...[
-          const SizedBox(width: 3),
-          StatusTicks(status: message.status, color: metaColor),
-        ],
-      ],
-    );
+    final meta = _meta(metaColor);
     final reactions = message.reactions.isNotEmpty && !muted;
 
-    final bubble = Builder(
-      builder: (context) => GestureDetector(
-        onLongPress: onLongPress == null
-            ? null
-            : () {
-                final box = context.findRenderObject() as RenderBox?;
-                if (box == null || !box.hasSize) return;
-                onLongPress!(box.localToGlobal(Offset.zero) & box.size);
-              },
-        child: Container(
-          padding: compact
-              ? const EdgeInsets.fromLTRB(5, 5, 5, 7)
-              : const EdgeInsets.fromLTRB(14, 10, 12, 8),
-          decoration: BoxDecoration(
-            gradient: isMe
-                ? LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [primary, Color.lerp(primary, Colors.black, 0.22)!],
-                  )
-                : null,
-            color: isMe ? null : context.incomingBubble,
-            borderRadius: radius,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(
-                  alpha: context.isDark ? 0 : 0.04,
-                ),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: _wrapBubbleContent(
-            stretchReply: hasReply && !hasFile,
-            // As wide as its link's preview, as on WhatsApp.
-            width: link == null ? null : linkCardWidth,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: hasReply && !hasFile
-                  ? CrossAxisAlignment.stretch
-                  : CrossAxisAlignment.start,
-              children: [
-                if (message.isForwarded && !muted)
-                  _padded(
-                    compact,
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.shortcut_rounded,
-                          size: 14,
+    final bubble = _longPressable(
+      Container(
+        padding: compact
+            ? const EdgeInsets.fromLTRB(5, 5, 5, 7)
+            : const EdgeInsets.fromLTRB(14, 10, 12, 8),
+        decoration: BoxDecoration(
+          gradient: isMe
+              ? LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [primary, Color.lerp(primary, Colors.black, 0.22)!],
+                )
+              : null,
+          color: isMe ? null : context.incomingBubble,
+          borderRadius: radius,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: context.isDark ? 0 : 0.04),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: _wrapBubbleContent(
+          stretchReply: hasReply && !hasFile,
+          // As wide as its link's preview, as on WhatsApp.
+          width: link == null ? null : linkCardWidth,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: hasReply && !hasFile
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.start,
+            children: [
+              if (message.isForwarded && !muted)
+                _padded(
+                  compact,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.shortcut_rounded, size: 14, color: metaColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Forwarded',
+                        style: TextStyle(
                           color: metaColor,
+                          fontSize: 12,
+                          fontStyle: FontStyle.italic,
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Forwarded',
-                          style: TextStyle(
-                            color: metaColor,
-                            fontSize: 12,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (showSender && !isMe && message.senderName != null)
-                  _padded(
-                    compact,
-                    Text(
-                      message.senderName!,
-                      style: TextStyle(
-                        color: primary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
                       ),
+                    ],
+                  ),
+                ),
+              if (showSender && !isMe && message.senderName != null)
+                _padded(
+                  compact,
+                  Text(
+                    message.senderName!,
+                    style: TextStyle(
+                      color: primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                if (hasReply)
-                  _ReplyQuote(
-                    reply: message.replyTo!,
-                    name: nameOf?.call(message.replyTo!.senderId),
+                ),
+              if (hasReply)
+                _ReplyQuote(
+                  reply: message.replyTo!,
+                  name: nameOf?.call(message.replyTo!.senderId),
+                  isMe: isMe,
+                  onTap: onOpenQuote == null
+                      ? null
+                      : () => onOpenQuote!(message.replyTo!.messageId),
+                ),
+              if (link != null) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: MessageLinkCard(
+                    link: link,
                     isMe: isMe,
-                    onTap: onOpenQuote == null
+                    onTap: onOpenLink == null
                         ? null
-                        : () => onOpenQuote!(message.replyTo!.messageId),
+                        : () => onOpenLink!(link.uri),
                   ),
-                if (link != null) ...[
-                  SizedBox(
-                    width: double.infinity,
-                    child: MessageLinkCard(
-                      link: link,
-                      isMe: isMe,
-                      onTap: onOpenLink == null
-                          ? null
-                          : () => onOpenLink!(link.uri),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                ],
-                if (hasFile) ...[
-                  AttachmentView(
-                    key: ValueKey('file-${message.id}'),
-                    message: message,
+                ),
+                const SizedBox(height: 2),
+              ],
+              if (hasFile) ...[
+                AttachmentView(
+                  key: ValueKey('file-${message.id}'),
+                  message: message,
+                  textColor: textColor,
+                  metaColor: metaColor,
+                  author: author,
+                  footer: isVoice ? meta : null,
+                  onOpenPhoto: onOpenPhoto,
+                ),
+                if (!isVoice) const SizedBox(height: 4),
+              ],
+              if (!isVoice)
+                _padded(
+                  compact,
+                  _messageBody(
+                    hasReply: hasReply && !hasFile,
+                    shown: shown,
+                    query: query,
+                    styles: styles,
+                    muted: muted,
+                    hasMentions: hasMentions,
+                    found: found,
+                    isMe: isMe,
+                    primary: primary,
                     textColor: textColor,
                     metaColor: metaColor,
-                    author: author,
-                    footer: isVoice ? meta : null,
-                    onOpenPhoto: onOpenPhoto,
+                    linkColor: isMe ? Colors.white : _linkColor(context),
+                    meta: meta,
                   ),
-                  if (!isVoice) const SizedBox(height: 4),
-                ],
-                if (!isVoice)
-                  _padded(
-                    compact,
-                    _messageBody(
-                      hasReply: hasReply && !hasFile,
-                      shown: shown,
-                      query: query,
-                      styles: styles,
-                      muted: muted,
-                      hasMentions: hasMentions,
-                      found: found,
-                      isMe: isMe,
-                      primary: primary,
-                      textColor: textColor,
-                      metaColor: metaColor,
-                      linkColor: isMe
-                          ? Colors.white
-                          : context.isDark
-                          ? const Color(0xFF64B5F6)
-                          : const Color(0xFF1565C0),
-                      meta: meta,
-                    ),
-                  ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -460,7 +558,7 @@ class MessageBubble extends StatelessWidget {
           : Text.rich(TextSpan(children: spans), style: style);
     } else if (message.text.isNotEmpty) {
       textWidget = Text(
-        message.text,
+        shown,
         style: TextStyle(
           color: muted ? metaColor : textColor,
           fontSize: fontSize,

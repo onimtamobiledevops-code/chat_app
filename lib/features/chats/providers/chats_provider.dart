@@ -264,7 +264,7 @@ final searchQueryProvider = NotifierProvider<SearchQueryNotifier, String>(
 );
 
 /// The chat list's chips, as on WhatsApp: every chat, those with unread
-/// messages, or groups.
+/// messages, or groups. The ChatWBee chat isn't one of those to the user.
 enum ChatFilter {
   all,
   unread,
@@ -273,7 +273,7 @@ enum ChatFilter {
   bool keeps(Chat chat) => switch (this) {
     all => true,
     unread => chat.unreadCount > 0,
-    groups => chat.isGroup,
+    groups => chat.isGroup && !chat.isSystem,
   };
 }
 

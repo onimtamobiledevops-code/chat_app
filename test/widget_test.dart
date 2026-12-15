@@ -32,7 +32,9 @@ import 'package:chat_app/core/media/voice_recorder.dart';
 import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
+import 'package:chat_app/features/conversation/widgets/swipe_to_reply.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
+import 'package:chat_app/features/groups/view/group_info_screen.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
 import 'package:chat_app/features/realtime/realtime.dart';
@@ -3567,6 +3569,154 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('You blocked Nimal.'), findsOneWidget);
     expect(find.byType(MessageInput), findsNothing);
+  });
+
+  testWidgets('the ChatWBee chat is read-only, and follows what its admins '
+      'change and delete', (tester) async {
+    final push = FakePushService();
+    final chats = DummyChatRepository(DummyChatSource());
+    final chat = Chat(
+      id: 'bee',
+      user: const User(id: 'bee', name: 'ChatWBee', photoAsset: chatWBeeLogo),
+      isGroup: true,
+      isSystem: true,
+      adminOnlyMessaging: true,
+      unreadCount: 2,
+      members: const [ChatMember(User(id: 'me', name: 'Me'))],
+    );
+    Message said(String id, int cursor, String text, {String? event}) =>
+        Message(
+          id: id,
+          text: text,
+          time: DateTime.now().subtract(Duration(minutes: 9 - cursor)),
+          isMe: false,
+          kind: MessageKind.system,
+          systemEvent: event ?? 'admin_message',
+          cursor: cursor,
+          senderId: 'system',
+          senderName: 'ChatWBee',
+        );
+    final welcome = said('w', 1, 'Welcome to *ChatWBee*!', event: 'welcome');
+    chats.serve(chat, [welcome, said('a', 2, 'We are closed on Friday')]);
+    await _pumpApp(tester, chats: chats, push: push);
+    await _login(tester);
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+
+    // In the list: the app's logo, and the message without a sender.
+    expect(find.text('We are closed on Friday'), findsOneWidget);
+    final avatar = tester.widget<Avatar>(
+      find.descendant(of: tile('ChatWBee'), matching: find.byType(Avatar)),
+    );
+    expect(avatar.user.photoAsset, chatWBeeLogo);
+
+    // Not a group to the user, nor someone to block.
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(tile('Team Ballys'), findsOneWidget);
+    expect(tile('ChatWBee'), findsNothing);
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.longPress(tile('ChatWBee'));
+    await tester.pumpAndSettle();
+    for (final action in ['Mute notifications', 'Hide chat', 'Delete chat']) {
+      expect(find.text(action), findsOneWidget);
+    }
+    expect(find.text('Exit group'), findsNothing);
+    expect(find.text('Block'), findsNothing);
+    await tester.tapAt(const Offset(20, 20)); // close the sheet
+    await tester.pumpAndSettle();
+
+    // Open: ordinary bubbles, and no way to write or call.
+    await tester.tap(tile('ChatWBee'));
+    await tester.pumpAndSettle();
+    expect(chats.read['bee'], ['w', 'a']);
+    expect(find.text('Welcome to ChatWBee!', findRichText: true), findsOne);
+    expect(find.byType(SwipeToReply), findsNWidgets(2));
+    expect(find.text('Messages from the ChatWBee team'), findsOneWidget);
+    expect(find.text('Only ChatWBee can send messages here.'), findsOneWidget);
+    expect(find.byType(MessageInput), findsNothing);
+    expect(find.byTooltip('Voice call'), findsNothing);
+    expect(find.byTooltip('Video call'), findsNothing);
+    await tester.tap(find.text('ChatWBee').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(GroupInfoScreen), findsNothing);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mute notifications'), findsOneWidget);
+    expect(find.text('Delete chat'), findsOneWidget);
+    expect(find.text('Exit group'), findsNothing);
+    expect(find.text('Block'), findsNothing);
+    await tester.tapAt(const Offset(20, 300)); // close the menu
+    await tester.pumpAndSettle();
+
+    // A message can only be copied.
+    await tester.longPress(find.text('We are closed on Friday'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+    for (final action in ['Reply', 'Forward', 'Delete for me', '👍']) {
+      expect(find.text(action), findsNothing);
+    }
+    await tester.tapAt(const Offset(5, 5)); // close the menu
+    await tester.pumpAndSettle();
+
+    // An admin changes one message, then deletes the other.
+    final changed = said('a', 2, 'We are open on Friday');
+    chats.serve(chat, [welcome, changed]);
+    push.arrive({
+      'msg_type': '11',
+      'action': 'message_edited',
+      'chatId': 'bee',
+      'messageId': 'a',
+      'silent': 'true',
+    });
+    await settle();
+    expect(find.text('We are open on Friday'), findsOneWidget);
+    expect(find.text('We are closed on Friday'), findsNothing);
+
+    // Even when the push doesn't say which.
+    chats.serve(chat, [changed]);
+    push.arrive({
+      'msg_type': '11',
+      'action': 'message_deleted',
+      'chatId': 'bee',
+      'silent': 'true',
+    });
+    await settle();
+    expect(find.text('Welcome to ChatWBee!', findRichText: true), findsNothing);
+    expect(find.text('We are open on Friday'), findsOneWidget);
+
+    // The last one goes too.
+    chats.serve(chat, const []);
+    push.arrive({
+      'msg_type': '11',
+      'action': 'message_deleted',
+      'chatId': 'bee',
+      'messageId': 'a',
+      'silent': 'true',
+    });
+    await settle();
+    expect(find.text('We are open on Friday'), findsNothing);
+    expect(
+      find.text('Messages from the ChatWBee team will show here.'),
+      findsOneWidget,
+    );
+
+    // Deleting it works as in a one-to-one chat.
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Delete chat'));
+    await settle();
+    expect(chats.deleted.single.$1, 'bee');
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(tile('ChatWBee'), findsNothing);
   });
 
   testWidgets('the chat list shows all chats, the unread ones or groups', (

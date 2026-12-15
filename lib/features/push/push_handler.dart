@@ -249,17 +249,16 @@ Future<void> _notify(Ref ref, PushEvent event) async {
 /// new envelopes, a delete a placeholder, a hide removes it here too. Read
 /// before the chat list, so its preview shows the change.
 Future<void> _refreshMessage(Ref ref, String? chatId, String? messageId) async {
-  if (chatId != null && messageId != null) {
-    if (ref.exists(conversationProvider(chatId))) {
-      await ref
-          .read(conversationProvider(chatId).notifier)
-          .refreshMessage(messageId);
-    } else {
-      try {
-        await ref.read(chatRepositoryProvider).fetchMessage(chatId, messageId);
-      } on Object catch (e) {
-        debugPrint('Reading message $messageId failed: $e');
-      }
+  if (chatId != null && ref.exists(conversationProvider(chatId))) {
+    final open = ref.read(conversationProvider(chatId).notifier);
+    await (messageId == null
+        ? open.reloadLatest()
+        : open.refreshMessage(messageId));
+  } else if (chatId != null && messageId != null) {
+    try {
+      await ref.read(chatRepositoryProvider).fetchMessage(chatId, messageId);
+    } on Object catch (e) {
+      debugPrint('Reading message $messageId failed: $e');
     }
   }
   ref.read(chatsProvider.notifier).refresh();

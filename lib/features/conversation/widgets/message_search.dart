@@ -11,10 +11,14 @@ Iterable<Match> searchMatches(String text, String query) {
 }
 
 /// A message the user can find: its text, or a file's name.
-/// Messages that can't be shown (deleted, locked, system) never match.
+/// Messages that can't be shown (deleted, locked) and the server's own
+/// lines never match.
 bool messageMatches(Message message, String query) {
-  if (message.kind != MessageKind.text || query.trim().isEmpty) return false;
-  if (searchMatches(plainText(message.text), query).isNotEmpty) return true;
+  if (!message.isReadable && !message.isFromTeam) return false;
+  if (query.trim().isEmpty) return false;
+  if (searchMatches(plainText(message.shownText), query).isNotEmpty) {
+    return true;
+  }
   final file = message.attachment;
   return file != null &&
       (file.kind == AttachmentKind.file || file.kind == AttachmentKind.audio) &&

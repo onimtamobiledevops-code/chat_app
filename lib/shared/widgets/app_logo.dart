@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../data/models/models.dart';
+
 class AppLogo extends StatelessWidget {
   final double markSize;
   final bool showName;
@@ -29,7 +31,7 @@ class AppLogo extends StatelessWidget {
           ),
           clipBehavior: Clip.antiAlias,
           child: Image.asset(
-            'asset/chat6.jpeg',
+            chatWBeeLogo,
             fit: BoxFit.cover,
             semanticLabel: 'ChatWBee logo',
           ),

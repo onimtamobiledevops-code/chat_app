@@ -113,13 +113,21 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   Future<void> reloadLatest() async {
     if (state.value == null) return;
     try {
-      final fresh = (await _repository.fetchMessages(chatId)).messages;
+      final page = await _repository.fetchMessages(chatId);
+      final fresh = page.messages;
       final cursors = fresh.map((m) => m.cursor).whereType<int>();
-      if (cursors.isNotEmpty) {
-        final oldest = cursors.reduce((a, b) => a < b ? a : b);
+      // With nothing older than this page, it's all the chat has: its
+      // oldest message, or its only one, can be gone too.
+      final oldest = page.hasMore && cursors.isNotEmpty
+          ? cursors.reduce((a, b) => a < b ? a : b)
+          : null;
+      if (oldest != null || !page.hasMore) {
         final ids = {for (final m in fresh) m.id};
         _removeWhere(
-          (m) => m.cursor != null && m.cursor! >= oldest && !ids.contains(m.id),
+          (m) =>
+              m.cursor != null &&
+              (oldest == null || m.cursor! >= oldest) &&
+              !ids.contains(m.id),
         );
       }
       _merge(fresh);
@@ -129,8 +137,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }
 
   /// Reads one message again after a push says it changed: edited,
-  /// deleted, restored or reacted to.
+  /// deleted, restored or reacted to. When it's one an admin changed or
+  /// deleted, the newest page too: what's no longer there goes
+  /// (MOBILE_INTEGRATION §8 "Message object").
   Future<void> refreshMessage(String messageId) async {
+    final fromTeam = _byId(messageId)?.isFromTeam ?? false;
     try {
       final fresh = await _repository.fetchMessage(chatId, messageId);
       if (fresh == null) {
@@ -141,6 +152,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     } on Object catch (e) {
       debugPrint('Refreshing message $messageId failed: $e');
     }
+    if (fromTeam) await reloadLatest();
   }
 
   void _merge(List<Message> fresh) {
@@ -504,7 +516,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   void _markRead(List<Message> messages) {
     final incoming = [
       for (final m in messages)
-        if (!m.isMe && m.kind != MessageKind.system) m.id,
+        if (!m.isMe && (m.kind != MessageKind.system || m.isFromTeam)) m.id,
     ];
     ref.read(chatsProvider.notifier).clearUnread(chatId);
     if (incoming.isEmpty) return;

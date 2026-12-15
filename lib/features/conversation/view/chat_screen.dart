@@ -75,6 +75,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Seen as a group: if it leaves the chat list, the user was removed.
   bool _wasGroup = false;
 
+  /// Seen as the ChatWBee chat, which can leave the list too: deleted on
+  /// another device.
+  bool _wasOfficial = false;
+
   /// The user blocked the other person: there's no text box to write in.
   bool _blocked = false;
 
@@ -253,7 +257,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       case MessageAction.reply:
         _reply(message);
       case MessageAction.copy:
-        await Clipboard.setData(ClipboardData(text: message.text));
+        await Clipboard.setData(ClipboardData(text: message.shownText));
         _tell('Copied');
       case MessageAction.forward:
         await _forward([message]);
@@ -791,13 +795,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final messageFontSize = ref.watch(messageFontSizeProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final me = ref.watch(authProvider.select((a) => a.value?.user));
-    final isGroup = chat?.isGroup ?? _wasGroup;
-    if (chat?.isGroup ?? false) _wasGroup = true;
+    // The ChatWBee chat comes as a group, and shows as a one-to-one chat
+    // that only ChatWBee writes in (MOBILE_INTEGRATION §7).
+    final official = _wasOfficial = chat?.isSystem ?? _wasOfficial;
+    final isGroup = !official && (chat?.isGroup ?? _wasGroup);
+    if (isGroup) _wasGroup = true;
     final removed = _wasGroup && chat == null;
     final header = user ?? User(id: widget.chatId, name: 'Chat');
     // A chat that isn't on the list (no messages yet) doesn't say itself.
     final blocked = _blocked =
         !isGroup &&
+        !official &&
         user != null &&
         (chat?.isBlocked ??
             ref
@@ -837,11 +845,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final typists = ref.watch(typingProvider(widget.chatId)).value ?? const [];
     final typing = typists.isNotEmpty || (chat?.isTyping ?? false);
     // 1:1: "online" or "last seen …", checked while the chat is open.
-    final presence = isGroup || user == null || blocked
+    final presence = isGroup || official || user == null || blocked
         ? null
         : presenceLabel(ref, header);
     final online = presence == 'online';
-    final subtitle = blocked
+    final subtitle = official
+        ? 'Messages from the ChatWBee team'
+        : blocked
         ? 'Blocked'
         : typing
         ? typingLabel(typists, isGroup: isGroup)
@@ -873,7 +883,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   children: [
                     Hero(
                       tag: 'avatar-${header.id}',
-                      child: isGroup || user == null || blocked
+                      child: isGroup || official || user == null || blocked
                           ? Avatar(
                               user: header,
                               size: 40,
@@ -914,7 +924,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
               actions: [
-                if (!removed && !blocked && ref.watch(callingAvailableProvider))
+                if (!removed &&
+                    !official &&
+                    !blocked &&
+                    ref.watch(callingAvailableProvider))
                   for (final type in CallType.values)
                     IconButton(
                       tooltip: type.isVideo ? 'Video call' : 'Voice call',
@@ -950,7 +963,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               : 'Mute notifications',
                         ),
                       ),
-                    if (!isGroup && user != null && user.id != myId)
+                    if (!isGroup &&
+                        !official &&
+                        user != null &&
+                        user.id != myId)
                       PopupMenuItem(
                         value: () => blocked
                             ? unblockUser(context, ref, user, inChat: true)
@@ -987,6 +1003,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       state,
                       fontSize: messageFontSize,
                       isGroup: isGroup,
+                      official: official,
                       myId: myId,
                       nameOf: nameOf,
                       authorOf: authorOf,
@@ -1020,6 +1037,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
           if (removed)
             const _Notice("You're no longer in this group.")
+          else if (official)
+            const _Notice('Only ChatWBee can send messages here.')
           else if (blocked)
             BlockedNotice(header)
           else if (chat != null && !chat.canSend)
@@ -1144,6 +1163,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     ConversationState state, {
     required double fontSize,
     required bool isGroup,
+    required bool official,
     required String? myId,
     required String Function(String?) nameOf,
     required User? Function(Message) authorOf,
@@ -1194,7 +1214,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           borderRadius: BorderRadius.circular(14),
         ),
         child: Text(
-          '🔒 Messages are end-to-end encrypted. Say hi!',
+          official
+              ? 'Messages from the ChatWBee team will show here.'
+              : '🔒 Messages are end-to-end encrypted. Say hi!',
           textAlign: TextAlign.center,
           style: TextStyle(color: context.subtext),
         ),

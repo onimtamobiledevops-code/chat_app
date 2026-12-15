@@ -31,9 +31,14 @@ class MessageActionChoice {
 const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /// What can be done with [message] (MOBILE_INTEGRATION §8): only the sender
-/// edits or deletes for everyone; sent messages only.
+/// edits or deletes for everyone; sent messages only. What the ChatWBee
+/// team wrote can only be copied.
 List<MessageAction> actionsFor(Message message) {
-  if (message.kind == MessageKind.system) return const [];
+  if (message.kind == MessageKind.system || message.systemEvent != null) {
+    return [
+      if (message.isFromTeam && message.text.isNotEmpty) MessageAction.copy,
+    ];
+  }
   if (message.status == MessageStatus.failed) {
     return const [MessageAction.retry, MessageAction.discard];
   }
