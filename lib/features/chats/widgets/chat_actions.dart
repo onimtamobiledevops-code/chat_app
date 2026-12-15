@@ -38,6 +38,7 @@ Future<bool> deleteChatAsked(
           messageIds: {
             for (final message in shown) message.id,
             ?chat.lastMessage?.id,
+            ?chat.lastReaction?.message?.id,
           },
         );
     return true;

@@ -392,6 +392,24 @@ class Reaction {
   const Reaction(this.userId, this.emoji);
 }
 
+/// A reaction newer than its chat's last message: the chat list shows it
+/// instead, e.g. "Nimal reacted 👍 to …" (MOBILE_INTEGRATION §7).
+class LastReaction {
+  final String userId;
+  final String? userName;
+  final String emoji;
+
+  /// What they reacted to, decrypted like the last message.
+  final Message? message;
+
+  const LastReaction({
+    required this.userId,
+    required this.emoji,
+    this.userName,
+    this.message,
+  });
+}
+
 /// A web page's preview in a message, as on WhatsApp. The sender's phone
 /// reads the page and sends this inside the encrypted payload (`link`), so
 /// the server never learns the link and whoever receives it asks no one
@@ -937,6 +955,9 @@ class Chat {
   final User user;
   final bool isGroup;
   final Message? lastMessage;
+
+  /// Set while someone's reaction is newer than [lastMessage].
+  final LastReaction? lastReaction;
   final DateTime? lastActivity;
   final int unreadCount;
   final bool isPinned;
@@ -973,6 +994,7 @@ class Chat {
     required this.user,
     this.isGroup = false,
     this.lastMessage,
+    this.lastReaction,
     this.lastActivity,
     this.unreadCount = 0,
     this.isPinned = false,
@@ -1009,8 +1031,10 @@ class Chat {
   /// the ChatWBee team writes in its chat.
   bool get canSend => !isSystem && (!isGroup || !adminOnlyMessaging || isAdmin);
 
+  /// Another [lastMessage] is newer than the [lastReaction], which goes.
   Chat copyWith({
     Message? lastMessage,
+    LastReaction? lastReaction,
     int? unreadCount,
     bool? isPinned,
     bool? isTyping,
@@ -1020,6 +1044,11 @@ class Chat {
     user: user,
     isGroup: isGroup,
     lastMessage: lastMessage ?? this.lastMessage,
+    lastReaction:
+        lastReaction ??
+        (lastMessage == null || lastMessage.id == this.lastMessage?.id
+            ? this.lastReaction
+            : null),
     lastActivity: lastActivity,
     unreadCount: unreadCount ?? this.unreadCount,
     isPinned: isPinned ?? this.isPinned,
@@ -1039,6 +1068,7 @@ class Chat {
     user: user,
     isGroup: isGroup,
     lastMessage: lastMessage,
+    lastReaction: lastReaction,
     lastActivity: lastActivity,
     unreadCount: unreadCount,
     isPinned: isPinned,

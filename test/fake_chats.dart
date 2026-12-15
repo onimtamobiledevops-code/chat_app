@@ -215,6 +215,21 @@ class DummyChatRepository implements ChatRepository {
     _chats[chat.id] = chat.copyWith(lastMessage: messages.lastOrNull);
   }
 
+  /// [userId] reacted to a message, newer than the last one in its chat.
+  void reactedTo(String chatId, String messageId, String userId, String emoji) {
+    _chats[chatId] = _chats[chatId]!.copyWith(
+      lastReaction: LastReaction(
+        userId: userId,
+        userName: DummyChatSource.users
+            .where((user) => user.id == userId)
+            .firstOrNull
+            ?.name,
+        emoji: emoji,
+        message: _find(chatId, messageId),
+      ),
+    );
+  }
+
   /// The messages marked read, by chat.
   final read = <String, List<String>>{};
 
@@ -358,6 +373,7 @@ class DummyChatRepository implements ChatRepository {
         ],
       );
     });
+    if (reacted) reactedTo(chatId, messageId, myId, emoji);
     return reacted;
   }
 

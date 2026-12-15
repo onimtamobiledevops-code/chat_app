@@ -433,8 +433,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       message.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
     );
     try {
-       await _repository.deleteForEveryone(chatId, message.id);
-
+      await _repository.deleteForEveryone(chatId, message.id);
     } catch (e) {
       _put(message);
       // Maybe too late, as an admin changed the limit since: read it again.
@@ -474,6 +473,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   Future<void> react(Message message, String emoji) async {
     final me = _myId;
     if (me == null) return;
+    final chats = ref.read(chatsProvider.notifier);
     final before = _byId(message.id) ?? message;
     final had = before.reactions.any((r) => r.userId == me && r.emoji == emoji);
     _put(
@@ -491,6 +491,9 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       _put(before);
       rethrow;
     }
+    // The list shows a reaction newer than the last message, and no push
+    // tells this device of its own.
+    unawaited(chats.refresh());
   }
 
   /// Sends [message] to [toChatIds]. Returns those it couldn't reach.

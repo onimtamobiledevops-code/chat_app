@@ -25,6 +25,31 @@ class ChatTile extends ConsumerWidget {
     this.myId,
   });
 
+  /// As WhatsApp writes it: 'You reacted 👍 to "Hello"', or in a group
+  /// 'Nimal reacted …'. In a one-to-one chat the name is above already.
+  String _reactionLine(LastReaction reaction) {
+    final userId = reaction.userId;
+    final who = userId == myId
+        ? 'You reacted'
+        : chat.isGroup
+        ? '${_nameOf(reaction)} reacted'
+        : 'Reacted';
+    final to = reaction.message;
+    final what = to == null || to.kind == MessageKind.locked
+        ? 'a message'
+        : '"${to.preview}"';
+    return '$who ${reaction.emoji} to $what';
+  }
+
+  String _nameOf(LastReaction reaction) =>
+      reaction.userName ??
+      chat.members
+          .where((member) => member.user.id == reaction.userId)
+          .firstOrNull
+          ?.user
+          .name ??
+      reaction.userId;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Live from Firestore while the tile is on screen (MOBILE_INTEGRATION
@@ -32,6 +57,7 @@ class ChatTile extends ConsumerWidget {
     final typists = ref.watch(typingProvider(chat.id)).value ?? const [];
     final typing = typists.isNotEmpty || chat.isTyping;
     final last = chat.lastMessage;
+    final reaction = chat.lastReaction;
     final hasUnread = chat.unreadCount > 0;
     final muted = chat.isMuted;
     // A muted chat's unread messages are grey, as on WhatsApp.
@@ -40,7 +66,9 @@ class ChatTile extends ConsumerWidget {
         : Theme.of(context).colorScheme.primary;
     final mentioned =
         hasUnread && chat.isGroup && (last?.mentionsUser(myId) ?? false);
-    final preview = last == null
+    final preview = reaction != null
+        ? _reactionLine(reaction)
+        : last == null
         ? ''
         : chat.isGroup && !last.isMe && last.kind == MessageKind.text
         ? '${last.senderName ?? last.senderId}: ${last.preview}'
@@ -96,6 +124,7 @@ class ChatTile extends ConsumerWidget {
                       if (last != null &&
                           last.isMe &&
                           last.kind == MessageKind.text &&
+                          reaction == null &&
                           !typing) ...[
                         StatusTicks(status: last.status),
                         const SizedBox(width: 4),

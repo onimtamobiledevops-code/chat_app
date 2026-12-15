@@ -3620,6 +3620,61 @@ void main() {
     expect(find.byType(MessageInput), findsNothing);
   });
 
+  testWidgets('the chat list shows a reaction newer than the last message', (
+    tester,
+  ) async {
+    final push = FakePushService();
+    final chats = DummyChatRepository(DummyChatSource(), myId: '+94771234567');
+    await _pumpApp(tester, chats: chats, push: push);
+    await _login(tester);
+    const last = 'Machan, match eka balanna enawada?';
+    Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text(last), findsOneWidget);
+
+    // Someone else's, as its push comes.
+    chats.reactedTo('c6', 'm8', '2', '😂');
+    push.arrive({
+      'msg_type': '11',
+      'action': 'message_reaction',
+      'chatId': 'c6',
+      'messageId': 'm8',
+      'silent': 'true',
+    });
+    await settle();
+    final group = tester
+        .widgetList<ChatTile>(find.byType(ChatTile))
+        .firstWhere((tile) => tile.chat.id == 'c6');
+    expect(group.chat.lastReaction?.emoji, '😂');
+
+    // The user's own, from the chat.
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text(last));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('👍'));
+    await settle();
+    await tester.pageBack();
+    await settle();
+    expect(find.text('You reacted 👍 to "$last"'), findsOneWidget);
+    expect(find.text(last), findsNothing);
+
+    // Until there's a newer message.
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Enawa!');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await settle();
+    await tester.pageBack();
+    await settle();
+    expect(find.text('Enawa!'), findsOneWidget);
+    expect(find.textContaining('You reacted'), findsNothing);
+  });
+
   testWidgets('the ChatWBee chat is read-only, and follows what its admins '
       'change and delete', (tester) async {
     final push = FakePushService();

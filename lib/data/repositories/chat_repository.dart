@@ -169,6 +169,12 @@ class ChatWBeeChatRepository implements ChatRepository {
     print('chat json: $json');
     final chatId = (json['chatId'] ?? json['id']) as String;
     final isGroup = json['isGroup'] == true;
+    // Before the last message, as it's older: see [_messages].
+    final lastReaction = await _lastReaction(
+      json['lastReaction'],
+      chatId,
+      account,
+    );
     final last = (json['lastMessage'] as Map?)?.cast<String, dynamic>();
     return Chat(
       id: chatId,
@@ -187,6 +193,7 @@ class ChatWBeeChatRepository implements ChatRepository {
               fallback: last['preview'] as String?,
               isPreview: true,
             ),
+      lastReaction: lastReaction,
       lastActivity: _time(json['lastMessageTime']),
       unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
       isPinned: json['isPinned'] == true,
@@ -200,6 +207,33 @@ class ChatWBeeChatRepository implements ChatRepository {
       mutedUntil: _time(json['mutedUntil']),
       isSystem: isGroup && json['createdBy'] == 'system',
       isBlocked: !isGroup && json['isBlocked'] == true,
+    );
+  }
+
+  /// A chat's `lastReaction`, with the message it's to decrypted.
+  Future<LastReaction?> _lastReaction(
+    Object? json,
+    String chatId,
+    Account account,
+  ) async {
+    if (json is! Map) return null;
+    final userId = json['userId'], emoji = json['emoji'];
+    if (userId is! String || emoji is! String) return null;
+    final name = (json['userName'] as String?)?.trim() ?? '';
+    final to = (json['message'] as Map?)?.cast<String, dynamic>();
+    return LastReaction(
+      userId: userId,
+      userName: name.isEmpty ? null : name,
+      emoji: emoji,
+      message: to == null || (to['id'] ?? to['messageId']) is! String
+          ? null
+          : await _message(
+              {...to, 'messageId': to['id'] ?? to['messageId']},
+              chatId,
+              account,
+              fallback: to['preview'] as String?,
+              isPreview: true,
+            ),
     );
   }
 
