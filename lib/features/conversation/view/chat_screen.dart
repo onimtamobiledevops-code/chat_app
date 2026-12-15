@@ -21,6 +21,7 @@ import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/calls_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
+import '../../../shared/widgets/sliding_text.dart';
 import '../../../data/models/call_models.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../blocks/providers/blocks_provider.dart';
@@ -870,6 +871,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         : isGroup
         ? _memberNames(chat, nameOf)
         : presence ?? (unknown ? '' : 'End-to-end encrypted');
+    final subtitleStyle = TextStyle(
+      fontSize: 12,
+      color: !blocked && (online || typing)
+          ? AppColors.accent
+          : context.subtext,
+    );
 
     final loaded = conversation.value;
     final matches = _searching && loaded != null
@@ -921,17 +928,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           Row(
                             children: [
                               Flexible(
-                                child: Text(
-                                  subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: !blocked && (online || typing)
-                                        ? AppColors.accent
-                                        : context.subtext,
-                                  ),
-                                ),
+                                child: isGroup || official
+                                    ? Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: subtitleStyle,
+                                      )
+                                    : SlidingText(
+                                        subtitle,
+                                        lead: 'last seen ',
+                                        style: subtitleStyle,
+                                      ),
                               ),
                               OnlineOnIcons(onlineOn),
                             ],
