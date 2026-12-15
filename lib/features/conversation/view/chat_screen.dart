@@ -23,6 +23,8 @@ import '../../../data/repositories/chat_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../data/models/call_models.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../blocks/providers/blocks_provider.dart';
+import '../../blocks/widgets/block_actions.dart';
 import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
@@ -72,6 +74,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   /// Seen as a group: if it leaves the chat list, the user was removed.
   bool _wasGroup = false;
+
+  /// The user blocked the other person: there's no text box to write in.
+  bool _blocked = false;
 
   final _scroll = ScrollController();
   final _inputFocus = FocusNode();
@@ -253,6 +258,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       case MessageAction.forward:
         await _forward([message]);
       case MessageAction.edit:
+        if (_blocked) return _tell('Unblock this person to edit messages.');
         setState(() {
           _editing = message;
           _replyTo = null;
@@ -294,6 +300,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   /// Swiped or picked "Reply": quote it above the text box and type.
   void _reply(Message message) {
+    if (_blocked) return _tell('Unblock this person to reply.');
     setState(() {
       _replyTo = message;
       _editing = null;
@@ -788,6 +795,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (chat?.isGroup ?? false) _wasGroup = true;
     final removed = _wasGroup && chat == null;
     final header = user ?? User(id: widget.chatId, name: 'Chat');
+    // A chat that isn't on the list (no messages yet) doesn't say itself.
+    final blocked = _blocked =
+        !isGroup &&
+        user != null &&
+        (chat?.isBlocked ??
+            ref
+                .watch(blockedUsersProvider)
+                .value
+                ?.any((u) => u.id == user.id) ??
+            false);
 
     String nameOf(String? userId) {
       if (userId == null) return '';
@@ -820,11 +837,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final typists = ref.watch(typingProvider(widget.chatId)).value ?? const [];
     final typing = typists.isNotEmpty || (chat?.isTyping ?? false);
     // 1:1: "online" or "last seen …", checked while the chat is open.
-    final presence = isGroup || user == null
+    final presence = isGroup || user == null || blocked
         ? null
         : presenceLabel(ref, header);
     final online = presence == 'online';
-    final subtitle = typing
+    final subtitle = blocked
+        ? 'Blocked'
+        : typing
         ? typingLabel(typists, isGroup: isGroup)
         : isGroup
         ? _memberNames(chat, nameOf)
@@ -854,7 +873,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   children: [
                     Hero(
                       tag: 'avatar-${header.id}',
-                      child: isGroup || user == null
+                      child: isGroup || user == null || blocked
                           ? Avatar(
                               user: header,
                               size: 40,
@@ -883,7 +902,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,
-                              color: online || typing
+                              color: !blocked && (online || typing)
                                   ? AppColors.accent
                                   : context.subtext,
                             ),
@@ -895,7 +914,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
               actions: [
-                if (!removed && ref.watch(callingAvailableProvider))
+                if (!removed && !blocked && ref.watch(callingAvailableProvider))
                   for (final type in CallType.values)
                     IconButton(
                       tooltip: type.isVideo ? 'Video call' : 'Voice call',
@@ -930,6 +949,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               ? 'Unmute notifications'
                               : 'Mute notifications',
                         ),
+                      ),
+                    if (!isGroup && user != null && user.id != myId)
+                      PopupMenuItem(
+                        value: () => blocked
+                            ? unblockUser(context, ref, user, inChat: true)
+                            : blockAsked(context, ref, user, inChat: true),
+                        child: Text(blocked ? 'Unblock' : 'Block'),
                       ),
                     if (chat != null && chat.canDelete)
                       PopupMenuItem(
@@ -994,6 +1020,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
           if (removed)
             const _Notice("You're no longer in this group.")
+          else if (blocked)
+            BlockedNotice(header)
           else if (chat != null && !chat.canSend)
             const _Notice('Only admins can send messages.')
           else

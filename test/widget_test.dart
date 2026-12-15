@@ -11,6 +11,7 @@ import 'package:chat_app/data/models/call_models.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
+import 'package:chat_app/data/repositories/blocks_repository.dart';
 import 'package:chat_app/data/repositories/calls_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
@@ -3440,6 +3441,132 @@ void main() {
 
     await openHidden();
     expect(find.text('No hidden chats'), findsOneWidget);
+  });
+
+  testWidgets('blocking someone takes their chat off the list and closes it '
+      'to messages and calls, until they are unblocked', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(
+      tester,
+      chats: chats,
+      overrides: [
+        blocksRepositoryProvider.overrideWithValue(FakeBlocks(chats)),
+      ],
+    );
+    await _login(tester);
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    // The server's answers take a moment.
+    Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> confirm(String action) async {
+      await tester.tap(find.widgetWithText(TextButton, action));
+      await settle();
+    }
+
+    // A group can't be blocked.
+    await tester.longPress(tile('Team Ballys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Block'), findsNothing);
+    await tester.tapAt(const Offset(20, 20)); // close the sheet
+    await tester.pumpAndSettle();
+
+    // From the list, asking first.
+    expect(find.text('Unread 2'), findsOneWidget);
+    for (final answer in ['Cancel', 'Block']) {
+      await tester.longPress(tile('Nimali Perera'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Block'));
+      await tester.pumpAndSettle();
+      expect(find.text('Block Nimali Perera?'), findsOneWidget);
+      await confirm(answer);
+      expect(
+        tile('Nimali Perera'),
+        answer == 'Cancel' ? findsOneWidget : findsNothing,
+      );
+    }
+    expect(find.text('Nimali Perera blocked'), findsOneWidget);
+    expect(find.text('Unread 1'), findsOneWidget);
+
+    // From the chat: it stays open, with no way to write or call.
+    await tester.tap(tile('Kasun Silva'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Voice call'), findsOneWidget);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Block'));
+    await tester.pumpAndSettle();
+    await confirm('Block');
+    expect(find.text('You blocked Kasun Silva.'), findsOneWidget);
+    expect(find.text('Blocked'), findsOneWidget); // instead of "online"
+    expect(find.byType(MessageInput), findsNothing);
+    expect(find.byTooltip('Voice call'), findsNothing);
+    expect(find.byTooltip('Video call'), findsNothing);
+
+    await tester.tap(find.text('Unblock'));
+    await settle();
+    expect(find.byType(MessageInput), findsOneWidget);
+    expect(find.byTooltip('Voice call'), findsOneWidget);
+
+    // Blocked on another device: the server refuses, and the chat says so.
+    chats.blocked.add('2');
+    await tester.enterText(find.byType(TextField), 'Hi');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await settle();
+    expect(find.text('You blocked this person.'), findsOneWidget);
+    expect(find.text('You blocked Kasun Silva.'), findsOneWidget);
+    expect(find.byType(MessageInput), findsNothing);
+    await tester.pageBack();
+    await settle();
+    expect(tile('Kasun Silva'), findsNothing);
+
+    // Settings lists them; unblocking brings the chat back.
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Blocked users'));
+    await settle();
+    expect(find.byKey(const ValueKey('blocked-1')), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('blocked-1')),
+        matching: find.text('Unblock'),
+      ),
+    );
+    await settle();
+    expect(find.text('No blocked users'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chat_bubble_outline_rounded));
+    await settle();
+    expect(tile('Nimali Perera'), findsOneWidget);
+    expect(tile('Kasun Silva'), findsNothing);
+  });
+
+  testWidgets('a new chat with someone blocked is closed too', (tester) async {
+    const nimal = User(id: '+94771234568', name: 'Nimal');
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(
+      tester,
+      chats: chats,
+      overrides: [
+        blocksRepositoryProvider.overrideWithValue(FakeBlocks(chats, [nimal])),
+      ],
+    );
+    await _login(tester);
+    // Not on the chat list, e.g. from Contacts.
+    Navigator.of(tester.element(find.byType(ChatTile).first)).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ChatScreen(chatId: 'new', peer: nimal),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('You blocked Nimal.'), findsOneWidget);
+    expect(find.byType(MessageInput), findsNothing);
   });
 
   testWidgets('the chat list shows all chats, the unread ones or groups', (

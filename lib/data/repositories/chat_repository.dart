@@ -189,6 +189,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       muted: json['isMuted'] == true,
       mutedUntil: _time(json['mutedUntil']),
       isSystem: isGroup && json['createdBy'] == 'system',
+      isBlocked: !isGroup && json['isBlocked'] == true,
     );
   }
 

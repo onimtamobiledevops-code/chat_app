@@ -925,6 +925,11 @@ class Chat {
   /// (MOBILE_INTEGRATION §7 "The ChatWBee chat").
   final bool isSystem;
 
+  /// One-to-one: the user blocked the other person (MOBILE_INTEGRATION §6
+  /// "Blocking"), so the chat stays off the list and takes no messages or
+  /// calls. It doesn't say when the other person blocked the user.
+  final bool isBlocked;
+
   const Chat({
     required this.id,
     required this.user,
@@ -940,6 +945,7 @@ class Chat {
     this.muted = false,
     this.mutedUntil,
     this.isSystem = false,
+    this.isBlocked = false,
   });
 
   /// "Delete chat" clears the user's copy: one-to-one chats and the
@@ -969,6 +975,7 @@ class Chat {
     int? unreadCount,
     bool? isPinned,
     bool? isTyping,
+    bool? isBlocked,
   }) => Chat(
     id: id,
     user: user,
@@ -984,6 +991,7 @@ class Chat {
     muted: muted,
     mutedUntil: mutedUntil,
     isSystem: isSystem,
+    isBlocked: isBlocked ?? this.isBlocked,
   );
 
   /// Muted [until] a time, or until unmuted; or not muted.
@@ -1002,6 +1010,7 @@ class Chat {
     muted: muted,
     mutedUntil: muted ? until : null,
     isSystem: isSystem,
+    isBlocked: isBlocked,
   );
 }
 

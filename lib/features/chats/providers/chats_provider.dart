@@ -68,6 +68,14 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     ]);
   }
 
+  /// The user blocked, or unblocked, [userId]: their one-to-one chat
+  /// leaves the list, or comes back, hidden or not.
+  void showBlocked(String userId, bool blocked) {
+    final chats = state.value;
+    if (chats != null) state = AsyncData(_withBlock(chats, userId, blocked));
+    _hidden?.showBlocked(userId, blocked);
+  }
+
   /// Hidden chats, if they've been fetched: kept in step with this list.
   HiddenChatsNotifier? get _hidden => ref.exists(hiddenChatsProvider)
       ? ref.read(hiddenChatsProvider.notifier)
@@ -212,6 +220,12 @@ class HiddenChatsNotifier extends AsyncNotifier<List<Chat>> {
     ]);
   }
 
+  /// See [ChatsNotifier.showBlocked].
+  void showBlocked(String userId, bool blocked) {
+    final chats = state.value;
+    if (chats != null) state = AsyncData(_withBlock(chats, userId, blocked));
+  }
+
   /// No longer hidden: unhidden, deleted or left. Whether it was listed.
   bool forget(String chatId) {
     final chats = state.value;
@@ -230,6 +244,13 @@ final hiddenChatsProvider =
       // The screen offers to try again.
       retry: (_, _) => null,
     );
+
+List<Chat> _withBlock(List<Chat> chats, String userId, bool blocked) => [
+  for (final chat in chats)
+    !chat.isGroup && chat.user.id == userId
+        ? chat.copyWith(isBlocked: blocked)
+        : chat,
+];
 
 class SearchQueryNotifier extends Notifier<String> {
   @override
@@ -272,7 +293,8 @@ final chatFilterProvider = NotifierProvider<ChatFilterNotifier, ChatFilter>(
 );
 
 /// Chats filtered by the search query and the chip chosen, pinned first,
-/// then newest first.
+/// then newest first. Those with people the user blocked are under
+/// Settings → Blocked users instead (MOBILE_INTEGRATION §6).
 final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   final query = ref.watch(searchQueryProvider).toLowerCase();
   final filter = ref.watch(chatFilterProvider);
@@ -280,6 +302,7 @@ final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
     final list = chats
         .where(
           (c) =>
+              !c.isBlocked &&
               filter.keeps(c) &&
               (c.user.name.toLowerCase().contains(query) ||
                   c.user.id.contains(query)),
@@ -293,11 +316,12 @@ final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   });
 });
 
-/// Unread messages for the Chats tab's badge, muted chats left out.
+/// Unread messages for the Chats tab's badge, muted and blocked chats left
+/// out.
 final totalUnreadProvider = Provider<int>((ref) {
   final chats = ref.watch(chatsProvider).value ?? const [];
   return chats
-      .where((c) => !c.isMuted)
+      .where((c) => !c.isMuted && !c.isBlocked)
       .fold(0, (sum, c) => sum + c.unreadCount);
 });
 
@@ -305,5 +329,7 @@ final totalUnreadProvider = Provider<int>((ref) {
 /// still show under it, but aren't counted.
 final unreadChatsProvider = Provider<int>((ref) {
   final chats = ref.watch(chatsProvider).value ?? const [];
-  return chats.where((c) => !c.isMuted && ChatFilter.unread.keeps(c)).length;
+  return chats
+      .where((c) => !c.isMuted && !c.isBlocked && ChatFilter.unread.keeps(c))
+      .length;
 });

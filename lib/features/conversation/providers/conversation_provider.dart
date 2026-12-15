@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
@@ -357,6 +358,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       ref.read(chatsProvider.notifier).showLastMessage(chatId, sent);
     } catch (e) {
       _put(current.copyWith(status: MessageStatus.failed));
+      // Maybe blocked, or made admins-only, on another device or by someone
+      // else: the list says, and the chat screen shows it.
+      if (e is ApiException && e.statusCode == 403 && !e.changesAuthState) {
+        unawaited(ref.read(chatsProvider.notifier).refresh());
+      }
       rethrow;
     }
   }

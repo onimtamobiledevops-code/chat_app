@@ -57,6 +57,7 @@ class _ForwardScreenState extends ConsumerState<ForwardScreen> {
     final list = [
       for (final chat in chats.value ?? const <Chat>[])
         if (chat.canSend &&
+            !chat.isBlocked &&
             (chat.user.name.toLowerCase().contains(query) ||
                 chat.user.id.contains(query)))
           chat,

@@ -1,5 +1,7 @@
+import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/utils/ids.dart';
 import 'package:chat_app/data/models/models.dart';
+import 'package:chat_app/data/repositories/blocks_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 
 /// A sample chat with all its messages.
@@ -209,8 +211,16 @@ class DummyChatRepository implements ChatRepository {
   @override
   Future<List<Chat>> fetchChats() async {
     await Future.delayed(_latency);
-    return _chats.values.toList();
+    return [
+      for (final chat in _chats.values)
+        chat.copyWith(
+          isBlocked: !chat.isGroup && blocked.contains(chat.user.id),
+        ),
+    ];
   }
+
+  /// Who the user blocked, by id: see [FakeBlocks].
+  final blocked = <String>{};
 
   /// Chats hidden, until unhidden.
   final _hidden = <String, Chat>{};
@@ -269,6 +279,9 @@ class DummyChatRepository implements ChatRepository {
   @override
   Future<Message> send(String chatId, Message message) async {
     await Future.delayed(_latency);
+    if (blocked.contains(_chats[chatId]?.user.id)) {
+      throw const ApiException('You blocked this person.', statusCode: 403);
+    }
     final sent = message.copyWith(
       status: MessageStatus.sent,
       time: DateTime.now(),
@@ -426,4 +439,34 @@ class DummyChatRepository implements ChatRepository {
 
   @override
   Future<void> setTyping(String chatId, bool typing) async {}
+}
+
+/// Blocks and unblocks on the same made-up server as [chats].
+class FakeBlocks extends BlocksRepository {
+  FakeBlocks(this.chats, [this.users = const []]) : super(ApiClient()) {
+    chats.blocked.addAll(users.map((user) => user.id));
+  }
+
+  final DummyChatRepository chats;
+
+  /// Newest first.
+  List<User> users;
+
+  @override
+  Future<List<User>> blocked() async => users;
+
+  @override
+  Future<void> block(String userId) async {
+    final chat = (await chats.fetchChats()).firstWhere(
+      (chat) => chat.user.id == userId,
+    );
+    users = [chat.user, ...users];
+    chats.blocked.add(userId);
+  }
+
+  @override
+  Future<void> unblock(String userId) async {
+    users = [...users.where((user) => user.id != userId)];
+    chats.blocked.remove(userId);
+  }
 }

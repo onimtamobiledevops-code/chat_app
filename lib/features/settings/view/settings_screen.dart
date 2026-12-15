@@ -9,6 +9,7 @@ import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/community_badge.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/widgets/auth_layout.dart';
+import '../../blocks/view/blocked_users_screen.dart';
 import '../../devices/view/linked_devices_screen.dart';
 import '../../encryption/view/recovery_code_setup_screen.dart';
 import '../../profile/view/profile_screen.dart';
@@ -88,6 +89,16 @@ class SettingsScreen extends ConsumerWidget {
                   subtitle: const Text('Use ChatWBee on other devices'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => open(const LinkedDevicesScreen()),
+                ),
+                ListTile(
+                  leading: Icon(
+                    Icons.block_rounded,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: const Text('Blocked users'),
+                  subtitle: const Text("People who can't message or call you"),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => open(const BlockedUsersScreen()),
                 ),
                 if (isPrimary)
                   ListTile(

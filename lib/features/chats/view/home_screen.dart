@@ -8,6 +8,7 @@ import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/widgets/auth_layout.dart';
+import '../../blocks/widgets/block_actions.dart';
 import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
@@ -100,6 +101,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _chatMenu(Chat chat) async {
     final danger = Theme.of(context).colorScheme.error;
+    final myId = ref.read(authProvider).value?.user.id;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -134,6 +136,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               subtitle: const Text('It comes back when a new message arrives'),
               onTap: () => Navigator.of(context).pop('hide'),
             ),
+            if (!chat.isGroup && chat.user.id != myId)
+              ListTile(
+                leading: Icon(Icons.block_rounded, color: danger),
+                title: Text('Block', style: TextStyle(color: danger)),
+                onTap: () => Navigator.of(context).pop('block'),
+              ),
             if (chat.canDelete)
               ListTile(
                 leading: Icon(Icons.delete_outline_rounded, color: danger),
@@ -152,6 +160,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
     if (action == null || !mounted) return;
     if (action == 'mute') return toggleMute(context, ref, chat);
+    if (action == 'block') {
+      await blockAsked(context, ref, chat.user);
+      return;
+    }
     if (action == 'delete') {
       await deleteChatAsked(context, ref, chat);
       return;

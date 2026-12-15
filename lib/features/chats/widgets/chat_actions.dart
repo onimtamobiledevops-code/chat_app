@@ -15,7 +15,7 @@ Future<bool> deleteChatAsked(
 ) async {
   final messenger = ScaffoldMessenger.of(context);
   final name = chat.user.name;
-  final yes = await _confirm(
+  final yes = await confirmDanger(
     context,
     title: 'Delete this chat?',
     message: chat.isSystem
@@ -57,7 +57,7 @@ Future<bool> exitGroupAsked(
   Chat chat,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
-  final yes = await _confirm(
+  final yes = await confirmDanger(
     context,
     title: 'Exit "${chat.user.name}"?',
     message: "You won't get messages from this group any more.",
@@ -75,7 +75,8 @@ Future<bool> exitGroupAsked(
   }
 }
 
-Future<bool> _confirm(
+/// Asks before something that can't simply be undone, with [action] in red.
+Future<bool> confirmDanger(
   BuildContext context, {
   required String title,
   required String message,

@@ -119,7 +119,7 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
           data: (chats) {
             final shown = [
               for (final chat in chats)
-                if (!listed.contains(chat.id)) chat,
+                if (!listed.contains(chat.id) && !chat.isBlocked) chat,
             ]..sort((a, b) => b.time.compareTo(a.time));
             if (shown.isEmpty) return const _NoHiddenChats();
             return ListView.builder(
