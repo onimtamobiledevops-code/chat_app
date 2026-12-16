@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -338,7 +340,8 @@ class MessageBubble extends StatelessWidget {
         : Theme.of(context).colorScheme.onSurface;
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
-    final hasReply = message.replyTo != null && !muted;
+    final status = muted ? null : message.statusReply;
+    final hasReply = (message.replyTo != null || status != null) && !muted;
     if (muted || hasFile) link = null;
     final compact = hasFile || hasReply || link != null;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
@@ -419,10 +422,26 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (hasReply)
-                _ReplyQuote(
-                  reply: message.replyTo!,
+              if (status != null)
+                _Quote(
+                  key: const ValueKey('status-quote'),
+                  name: status.ownerId == myId
+                      ? 'Your status'
+                      : switch (nameOf?.call(status.ownerId) ?? '') {
+                          '' => 'Status',
+                          final name => '$name · Status',
+                        },
+                  text: status.preview.isEmpty ? 'Status' : status.preview,
+                  picture: status.thumbnail,
+                  isMe: isMe,
+                )
+              else if (hasReply)
+                _Quote(
+                  key: ValueKey('quote-${message.replyTo!.messageId}'),
                   name: nameOf?.call(message.replyTo!.senderId),
+                  text: message.replyTo!.preview.isEmpty
+                      ? 'Message'
+                      : message.replyTo!.preview,
                   isMe: isMe,
                   onTap: onOpenQuote == null
                       ? null
@@ -690,19 +709,26 @@ class _ReactionPill extends StatelessWidget {
   }
 }
 
-/// The message a reply quotes, inside the reply's bubble.
-class _ReplyQuote extends StatelessWidget {
-  final ReplyTo reply;
+/// The message or status a reply quotes, inside the reply's bubble.
+class _Quote extends StatelessWidget {
   final String? name;
+  final String text;
+
+  /// A photo status, small.
+  final Uint8List? picture;
   final bool isMe;
   final VoidCallback? onTap;
 
-  const _ReplyQuote({
-    required this.reply,
+  const _Quote({
+    super.key,
     required this.name,
+    required this.text,
+    this.picture,
     required this.isMe,
     this.onTap,
   });
+
+  static const _pictureSize = 54.0;
 
   @override
   Widget build(BuildContext context) {
@@ -751,7 +777,7 @@ class _ReplyQuote extends StatelessWidget {
                           ),
                         if (name != null) const SizedBox(height: 1),
                         Text(
-                          reply.preview.isEmpty ? 'Message' : reply.preview,
+                          text,
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -764,18 +790,34 @@ class _ReplyQuote extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (picture case final picture?)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: _pictureSize,
+                      minWidth: _pictureSize,
+                      maxWidth: _pictureSize,
+                    ),
+                    // As tall as the words beside it, whatever its shape.
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: Image.memory(
+                            picture,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => const SizedBox(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
-    if (onTap == null) return quote;
-    return GestureDetector(
-      key: ValueKey('quote-${reply.messageId}'),
-      onTap: onTap,
-      child: quote,
-    );
+    return onTap == null ? quote : GestureDetector(onTap: onTap, child: quote);
   }
 }
 

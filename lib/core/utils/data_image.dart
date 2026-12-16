@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
@@ -38,3 +39,26 @@ Uint8List? decodeBase64(String text) {
     return null;
   }
 }
+
+/// [image], at most [side] wide or high.
+img.Image pictureWithin(img.Image image, int side) {
+  final scale = side / math.max(image.width, image.height);
+  if (scale >= 1) return image;
+  return img.copyResize(
+    image,
+    width: math.max(1, (image.width * scale).round()),
+    height: math.max(1, (image.height * scale).round()),
+    interpolation: img.Interpolation.average,
+  );
+}
+
+/// JPEG has no transparency: a logo's clear parts go white, not black.
+img.Image onWhite(img.Image image) => !image.hasAlpha
+    ? image
+    : img.compositeImage(
+        img.fill(
+          img.Image(width: image.width, height: image.height),
+          color: img.ColorRgb8(255, 255, 255),
+        ),
+        image,
+      );

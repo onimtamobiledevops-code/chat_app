@@ -8,7 +8,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/links.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/utils/ids.dart';
+import '../../../data/models/models.dart';
 import '../../../data/models/status_models.dart';
+import '../../../data/repositories/e2ee_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../links/link_previews.dart';
 import '../../links/link_widgets.dart';
@@ -19,9 +22,10 @@ import 'status_style.dart';
 /// then the next, then the next person's. Tap the right of the screen for
 /// the next one, the left for the one before; hold to pause.
 ///
-/// Someone else's are marked seen as they show. The user's own ([mine])
-/// show who has seen them and can be deleted. One whose time runs out
-/// meanwhile is skipped.
+/// Someone else's are marked seen as they show, and can be answered: the
+/// reply goes to the chat with them. The user's own ([mine]) show who has
+/// seen them and can be deleted. One whose time runs out meanwhile is
+/// skipped.
 class StatusViewerScreen extends ConsumerStatefulWidget {
   /// In the order to watch them.
   final List<PersonStatus> people;
@@ -70,6 +74,22 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
   var _linkOpen = false;
   late final AppLifecycleListener _lifecycle;
 
+  late final _reply = TextEditingController()..addListener(_onReply);
+  late final _replyFocus = FocusNode()..addListener(_onReply);
+
+  /// The statuses with a reply on its way.
+  final _sending = <String>{};
+
+  /// The reply last tried: the same one again keeps its id, so it never
+  /// arrives twice.
+  ({String statusId, String text, String messageId})? _tried;
+
+  /// The user is answering the one shown, so it stays.
+  bool get _replying =>
+      _replyFocus.hasFocus ||
+      _reply.text.trim().isNotEmpty ||
+      _sending.contains(_update.id);
+
   PersonStatus get _who => widget.people[_person];
   StatusUpdate get _update => _who.updates[_index];
   StatusesNotifier get _statuses => ref.read(statusesProvider.notifier);
@@ -99,6 +119,8 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
   void dispose() {
     _lifecycle.dispose();
     _progress.dispose();
+    _reply.dispose();
+    _replyFocus.dispose();
     super.dispose();
   }
 
@@ -107,6 +129,9 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
     if (!mounted || _closing) return;
     final update = _update;
     if (!_isLive(update.id)) return _next();
+    // What was being written was for the one before.
+    if (_reply.text.isNotEmpty) _reply.clear();
+    _replyFocus.unfocus();
     _linkOpen = false;
     _progress
       ..stop()
@@ -138,7 +163,69 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
   }
 
   void _play() {
-    if (!_held && _pauses == 0 && !_linkOpen && _ready) _progress.forward();
+    if (!_held && _pauses == 0 && !_linkOpen && !_replying && _ready) {
+      _progress.forward();
+    }
+  }
+
+  void _onReply() {
+    if (!mounted || _closing) return;
+    _replying ? _progress.stop() : _play();
+    setState(() {});
+  }
+
+  Future<void> _sendReply() async {
+    final text = _reply.text.trim();
+    final update = _update;
+    if (text.isEmpty || _sending.contains(update.id)) return;
+    final messenger = ScaffoldMessenger.of(context);
+    void tell(String text) => messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          behavior: SnackBarBehavior.floating,
+          // Not over the reply.
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 84),
+        ),
+      );
+    if (!Message.fits(text)) {
+      return tell('This message is too long. Send it in parts.');
+    }
+    final tried = _tried;
+    final messageId =
+        tried != null && tried.statusId == update.id && tried.text == text
+        ? tried.messageId
+        : newUuid();
+    _tried = (statusId: update.id, text: text, messageId: messageId);
+    _sending.add(update.id);
+    _replyFocus.unfocus();
+    _onReply();
+    var sent = false;
+    try {
+      await _statuses.reply(
+        update,
+        text,
+        ownerId: _who.user.id,
+        messageId: messageId,
+      );
+      sent = true;
+      tell('Reply sent');
+    } on Object catch (e) {
+      debugPrint('Replying to a status failed: $e');
+      // Its words stay, to try again.
+      tell(
+        e is ApiException || e is E2eeException
+            ? '$e'
+            : "Couldn't send your reply. Please try again.",
+      );
+    } finally {
+      _sending.remove(update.id);
+      if (mounted && !_closing) {
+        if (sent && _update.id == update.id) _reply.clear();
+        _onReply();
+      }
+    }
   }
 
   /// Opens [url] in the browser, pausing till the user is back.
@@ -254,13 +341,17 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
             ?.viewCount ??
         update.viewCount;
     final caption = update.isPhoto ? update.text : null;
+    final typing = _replyFocus.hasFocus;
 
     return Scaffold(
       backgroundColor: Colors.black,
+      // The status stays as it is under the keyboard; only the reply moves.
+      resizeToAvoidBottomInset: false,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapUp: (tap) =>
-            tap.globalPosition.dx < MediaQuery.sizeOf(context).width / 3
+        onTapUp: (tap) => typing
+            ? _replyFocus.unfocus()
+            : tap.globalPosition.dx < MediaQuery.sizeOf(context).width / 3
             ? _previous()
             : _next(),
         onLongPressStart: (_) {
@@ -276,24 +367,43 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
           children: [
             KeyedSubtree(key: ValueKey(update.id), child: _content(update)),
             const Align(alignment: Alignment.topCenter, child: _Shade()),
+            if (typing)
+              const IgnorePointer(child: ColoredBox(color: Colors.black45)),
             SafeArea(
               child: Column(
                 children: [
                   _bars(),
                   _header(update),
-                  const Spacer(),
-                  if (caption != null)
+                  Expanded(
+                    child: caption == null || typing
+                        ? const SizedBox.expand()
+                        : Align(
+                            alignment: Alignment.bottomCenter,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              child: LinkText(
+                                caption,
+                                onOpen: _openLink,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                  if (!widget.mine)
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      child: LinkText(
-                        caption,
-                        onOpen: _openLink,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          height: 1.35,
-                        ),
+                      padding: EdgeInsets.only(
+                        bottom: MediaQuery.viewInsetsOf(context).bottom,
+                      ),
+                      child: _ReplyBar(
+                        text: _reply,
+                        focus: _replyFocus,
+                        sending: _sending.contains(update.id),
+                        onSend: _sendReply,
                       ),
                     ),
                   if (widget.mine)
@@ -326,7 +436,7 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
         look: look,
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(28, 96, 28, 96),
+            padding: const EdgeInsets.fromLTRB(28, 96, 28, 112),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -443,6 +553,93 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
             onPressed: _delete,
           ),
       ],
+    );
+  }
+}
+
+/// Where to answer someone's status. The send button shows once there's
+/// something to send.
+class _ReplyBar extends StatelessWidget {
+  const _ReplyBar({
+    required this.text,
+    required this.focus,
+    required this.sending,
+    required this.onSend,
+  });
+
+  final TextEditingController text;
+  final FocusNode focus;
+  final bool sending;
+  final VoidCallback onSend;
+
+  @override
+  Widget build(BuildContext context) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(26),
+      borderSide: const BorderSide(color: Colors.white38),
+    );
+    return GestureDetector(
+      // Just beside the box isn't the next status.
+      behavior: HitTestBehavior.opaque,
+      onTap: sending ? null : focus.requestFocus,
+      onLongPress: () {},
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: text,
+                focusNode: focus,
+                readOnly: sending,
+                minLines: 1,
+                maxLines: 4,
+                textCapitalization: TextCapitalization.sentences,
+                keyboardAppearance: Brightness.dark,
+                cursorColor: Colors.white,
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+                decoration: InputDecoration(
+                  hintText: 'Reply…',
+                  hintStyle: const TextStyle(color: Colors.white70),
+                  fillColor: Colors.black54,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
+                  enabledBorder: border,
+                  focusedBorder: border,
+                ),
+              ),
+            ),
+            if (sending || text.text.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: IconButton.filled(
+                  tooltip: 'Send',
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size.square(48),
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Theme.of(
+                      context,
+                    ).colorScheme.primary,
+                  ),
+                  onPressed: sending ? null : onSend,
+                  icon: sending
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.send_rounded, size: 22),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

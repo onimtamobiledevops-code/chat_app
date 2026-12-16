@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -9,6 +8,7 @@ import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
 
+import '../../core/utils/data_image.dart';
 import '../../data/models/models.dart';
 import '../auth/providers/auth_provider.dart';
 
@@ -147,7 +147,7 @@ Uint8List? shrinkThumbnail(Uint8List picture) {
   if (image == null || image.width < 16 || image.height < 16) return null;
   // A busy photo may need to be smaller still.
   for (final side in [PagePreviews.thumbnailSide, 300, 200]) {
-    final small = _flat(_within(image, side));
+    final small = onWhite(pictureWithin(image, side));
     for (final quality in [70, 50]) {
       final jpeg = img.encodeJpg(small, quality: quality);
       if (jpeg.length <= PagePreviews.maxThumbnail) return jpeg;
@@ -155,29 +155,6 @@ Uint8List? shrinkThumbnail(Uint8List picture) {
   }
   return null;
 }
-
-/// [image], at most [side] wide or high.
-img.Image _within(img.Image image, int side) {
-  final scale = side / math.max(image.width, image.height);
-  if (scale >= 1) return image;
-  return img.copyResize(
-    image,
-    width: math.max(1, (image.width * scale).round()),
-    height: math.max(1, (image.height * scale).round()),
-    interpolation: img.Interpolation.average,
-  );
-}
-
-/// JPEG has no transparency: a logo's clear parts go white, not black.
-img.Image _flat(img.Image image) => !image.hasAlpha
-    ? image
-    : img.compositeImage(
-        img.fill(
-          img.Image(width: image.width, height: image.height),
-          color: img.ColorRgb8(255, 255, 255),
-        ),
-        image,
-      );
 
 /// One for each user: what was looked up goes on logout.
 final pagePreviewsProvider = Provider<PagePreviews>((ref) {

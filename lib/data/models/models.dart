@@ -543,6 +543,88 @@ class ReplyTo {
   const ReplyTo({required this.messageId, this.senderId, this.preview = ''});
 }
 
+/// The status a message answers. Like the rest of the message, only inside
+/// the encrypted payload (`statusReply`), so it still shows once the status
+/// has expired (MOBILE_INTEGRATION, "Replying to a status").
+class StatusReply {
+  static const maxText = 200;
+
+  /// The thumbnail's address, in characters.
+  static const maxThumbnail = 100000;
+
+  /// The longest side of a thumbnail this app makes.
+  static const thumbnailSide = 120;
+
+  final String statusId;
+
+  /// Who posted the status.
+  final String ownerId;
+  final bool isPhoto;
+
+  /// Its words, or a photo's caption. May be empty.
+  final String text;
+
+  /// A photo, small.
+  final Uint8List? thumbnail;
+
+  StatusReply({
+    required this.statusId,
+    required this.ownerId,
+    this.isPhoto = false,
+    String? text,
+    this.thumbnail,
+  }) : text = _cut(text?.trim() ?? '');
+
+  /// `null` if the message's [payload] has none.
+  static StatusReply? fromPayload(Map<String, dynamic>? payload) {
+    final json = payload?['statusReply'];
+    if (json is! Map) return null;
+    final ownerId = json['ownerId'];
+    if (ownerId is! String || ownerId.isEmpty) return null;
+    final statusId = json['statusId'], text = json['text'];
+    final isPhoto = json['type'] == 'image';
+    return StatusReply(
+      statusId: statusId is String ? statusId : '',
+      ownerId: ownerId,
+      isPhoto: isPhoto,
+      text: text is String ? text : null,
+      thumbnail: isPhoto ? _small(json['thumbnail']) : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'statusId': statusId,
+    'ownerId': ownerId,
+    'type': isPhoto ? 'image' : 'text',
+    if (text.isNotEmpty) 'text': text,
+    if (thumbnail case final thumbnail?) 'thumbnail': jpegDataUri(thumbnail),
+  };
+
+  /// What the quote says under whose status it is.
+  String get preview => !isPhoto
+      ? text
+      : '${AttachmentKind.image.emoji} '
+            '${text.isEmpty ? AttachmentKind.image.label : text}';
+
+  /// Only a picture sent inside the message, and no bigger than a
+  /// thumbnail is: a few bytes can claim to be enormous.
+  static Uint8List? _small(Object? uri) {
+    if (uri is! String || uri.length > maxThumbnail) return null;
+    final picture = dataImage(uri);
+    final size = picture == null ? null : pictureSize(picture);
+    return size != null && size.width <= 1000 && size.height <= 1000
+        ? picture
+        : null;
+  }
+
+  /// At most [maxText] long, not halfway through an emoji.
+  static String _cut(String text) {
+    if (text.length <= maxText) return text;
+    final half = (text.codeUnitAt(maxText - 1) & 0xFC00) == 0xD800;
+    return text.substring(0, half ? maxText - 1 : maxText);
+  }
+}
+
 /// The kinds the upload endpoints and message `type` know.
 enum AttachmentKind {
   image('📷', 'Photo'),
@@ -791,6 +873,9 @@ class Message {
   final String? senderName;
   final MessageAttachment? attachment;
   final ReplyTo? replyTo;
+
+  /// The status it answers, if any.
+  final StatusReply? statusReply;
   final bool isEdited;
   final bool isForwarded;
   final List<Reaction> reactions;
@@ -822,6 +907,7 @@ class Message {
     this.senderName,
     this.attachment,
     this.replyTo,
+    this.statusReply,
     this.isEdited = false,
     this.isForwarded = false,
     this.reactions = const [],
@@ -901,6 +987,7 @@ class Message {
     senderName: senderName,
     attachment: attachment ?? this.attachment,
     replyTo: replyTo,
+    statusReply: statusReply,
     isEdited: isEdited ?? this.isEdited,
     isForwarded: isForwarded,
     reactions: reactions ?? this.reactions,

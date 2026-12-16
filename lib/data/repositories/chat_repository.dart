@@ -317,6 +317,9 @@ class ChatWBeeChatRepository implements ChatRepository {
               senderId: payload?['replySenderId'] as String?,
               preview: payload?['replyPreview'] as String? ?? '',
             ),
+      statusReply: kind == MessageKind.text
+          ? StatusReply.fromPayload(payload)
+          : null,
       isEdited: isEdited,
       isForwarded: json['isForwarded'] == true,
       mentions: kind == MessageKind.text
@@ -518,8 +521,8 @@ class ChatWBeeChatRepository implements ChatRepository {
   ) => _attachments.uploadAll(chatId, attachments);
 
   /// What goes inside the envelopes (MOBILE_INTEGRATION §5.4): the text,
-  /// the quoted reply, the attachment's key, who is "@"-mentioned, the
-  /// album it was sent in and a link's preview.
+  /// the quoted reply or status, the attachment's key, who is
+  /// "@"-mentioned, the album it was sent in and a link's preview.
   static Map<String, dynamic> _payload(Message message) {
     final reply = message.replyTo;
     return {
@@ -534,6 +537,7 @@ class ChatWBeeChatRepository implements ChatRepository {
         'mentions': [for (final mention in message.mentions) mention.toJson()],
       'album': ?message.albumId,
       'preview': ?message.link?.toJson(),
+      'statusReply': ?message.statusReply?.toJson(),
     };
   }
 
@@ -629,12 +633,13 @@ class ChatWBeeChatRepository implements ChatRepository {
   }) async {
     final account = _account;
     final original = await _e2ee.payloadOf(message.id) ?? _payload(message);
-    // A new message in each chat, not a reply there, and the people it
-    // named may not be in it. It's in an album there only if the photos
+    // A new message in each chat, not a reply there (to a message or to a
+    // status), and the people it named may not be in it. It's in an album there only if the photos
     // around it are forwarded with it.
     final payload = MessageLink.inPayload(original, message.link)
       ..remove('replyPreview')
       ..remove('replySenderId')
+      ..remove('statusReply')
       ..remove('mentions')
       ..remove('album');
     if (albumId != null) payload['album'] = albumId;

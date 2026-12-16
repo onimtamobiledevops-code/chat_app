@@ -4,11 +4,17 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image/image.dart' as img;
 
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/data_image.dart';
+import '../../../data/models/models.dart';
 import '../../../data/models/status_models.dart';
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/status_repository.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/unlocked_data.dart';
+import '../../chats/providers/chats_provider.dart';
 
 /// The live statuses: the user's own and their chat partners'
 /// (MOBILE_INTEGRATION §6). Fetched when the Status tab opens, on
@@ -112,6 +118,46 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed>
         }
       });
 
+  /// Answers [ownerId]'s status [update] with [text]: a message in the chat
+  /// with them that quotes it, encrypted like any other. Trying again with
+  /// the same [messageId] never sends it twice.
+  Future<void> reply(
+    StatusUpdate update,
+    String text, {
+    required String ownerId,
+    required String messageId,
+  }) async {
+    final asked = session;
+    final myId = ref.read(authProvider).value?.user.id;
+    final chats = ref.read(chatRepositoryProvider);
+    final photo = _loaded[update.id];
+    final thumbnail = photo == null
+        ? null
+        : await compute(statusThumbnail, photo);
+    final chatId = await chats.openChat(ownerId);
+    final sent = await chats.send(
+      chatId,
+      Message(
+        id: messageId,
+        text: text,
+        time: clock.now(),
+        isMe: true,
+        status: MessageStatus.sending,
+        senderId: myId,
+        statusReply: StatusReply(
+          statusId: update.id,
+          ownerId: ownerId,
+          isPhoto: update.isPhoto,
+          text: update.text,
+          thumbnail: thumbnail,
+        ),
+      ),
+    );
+    if (isStill(asked)) {
+      ref.read(chatsProvider.notifier).showLastMessage(chatId, sent);
+    }
+  }
+
   /// Who has seen one of the user's statuses.
   Future<List<StatusViewer>> viewers(String statusId) async {
     try {
@@ -187,6 +233,21 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed>
     for (final statusId in {..._photos.keys, ..._loaded.keys}) {
       _forget(statusId);
     }
+  }
+}
+
+/// A photo status as a small JPEG, for the message that answers it; `null`
+/// if it isn't a picture. Slow for a big photo: run it with `compute`.
+Uint8List? statusThumbnail(Uint8List photo) {
+  try {
+    final image = img.decodeImage(photo);
+    if (image == null) return null;
+    final small = onWhite(
+      pictureWithin(img.bakeOrientation(image), StatusReply.thumbnailSide),
+    )..exif = img.ExifData(); // not where it was taken
+    return img.encodeJpg(small, quality: 70);
+  } on Object {
+    return null;
   }
 }
 

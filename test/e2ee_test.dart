@@ -583,6 +583,65 @@ void main() {
     expect(edited?.link, isNull);
   });
 
+  test('a reply to a status says which one only inside the message, also '
+      'after an edit, but not when forwarded', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    final alices = chatsOf(alice, alicePhone);
+    final bobs = chatsOf(bob, bobPhone);
+    const messageId = 'c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f';
+    final sent = Message(
+      id: messageId,
+      text: 'Lovely!',
+      time: DateTime.now(),
+      isMe: true,
+      statusReply: StatusReply(
+        statusId: 'status-1',
+        ownerId: bob,
+        text: 'Beach day',
+      ),
+    );
+    await alices.send(FakeServer.chatId, sent);
+    final clear = jsonEncode(server.messages.single);
+    expect(clear, isNot(contains('status-1')));
+    expect(clear, isNot(contains('Beach')));
+
+    Future<StatusReply?> read(String id) async =>
+        (await bobs.fetchMessage(FakeServer.chatId, id))?.statusReply;
+    final received = await read(messageId);
+    expect(received?.ownerId, bob);
+    expect(received?.text, 'Beach day');
+
+    await alices.edit(FakeServer.chatId, sent, 'So lovely!');
+    expect((await read(messageId))?.text, 'Beach day');
+
+    final failed = await alices.forward(FakeServer.chatId, sent, [
+      FakeServer.otherChatId,
+    ]);
+    expect(failed, isEmpty);
+    final last = server.messages.length - 1;
+    expect(last, 1);
+    expect(await _read(bobPhone, server, last, bob), {'text': 'So lovely!'});
+  });
+
   test("each phone remembers which chat a message is in, to forget a "
       'deleted chat', () async {
     final server = FakeServer();

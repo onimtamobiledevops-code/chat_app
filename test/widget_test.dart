@@ -417,6 +417,25 @@ ApiClient _realtimeApi() => ApiClient(
   ),
 );
 
+/// Chats that can't be sent to the first [failing] times.
+class _FlakyChats extends DummyChatRepository {
+  _FlakyChats() : super(DummyChatSource());
+
+  int failing = 0;
+
+  /// What was to be sent, also when it failed.
+  final tried = <Message>[];
+
+  @override
+  Future<Message> send(String chatId, Message message) async {
+    tried.add(message);
+    if (tried.length <= failing) {
+      throw const ApiException("Can't reach ChatWBee.");
+    }
+    return super.send(chatId, message);
+  }
+}
+
 /// One group, kept in memory, whose admin is the signed-in user.
 class _FakeGroups extends GroupsRepository {
   _FakeGroups(this.chats) : super(ApiClient());
@@ -4581,6 +4600,135 @@ void main() {
       await wait(tester, shown);
       await tester.pumpAndSettle();
       expect(find.byType(StatusViewerScreen), findsNothing);
+    });
+
+    testWidgets("answering a status pauses it and goes to its poster's chat, "
+        'which quotes it', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Morning run', userId: '2'),
+            FakeStatusServer.text('k2', 'Back home', userId: '2'),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      expect(find.byTooltip('Send'), findsNothing);
+
+      await tester.tap(find.byType(TextField));
+      await wait(tester, shown * 2);
+      expect(find.text('Morning run'), findsOneWidget);
+      // A tap puts the keyboard away, and isn't for the next one; what's
+      // written keeps the status there.
+      await tester.enterText(find.byType(TextField), ' Nice one! ');
+      await tester.pump();
+      await tester.tapAt(const Offset(300, 300));
+      await wait(tester, shown * 2);
+      expect(find.text('Morning run'), findsOneWidget);
+      expect(find.text(' Nice one! '), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await wait(tester, opened);
+      expect(find.text('Reply sent'), findsOneWidget);
+      expect(find.text(' Nice one! '), findsNothing);
+      expect(find.text('Morning run'), findsOneWidget);
+      // And on it goes.
+      await wait(tester, shown);
+      expect(find.text('Back home'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Chats'));
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 4)); // "Reply sent" goes
+      await tester.pumpAndSettle();
+      expect(find.text('Nice one!'), findsOneWidget);
+      await tester.tap(find.text('Nice one!'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kasun Silva · Status'), findsOneWidget);
+      expect(find.text('Morning run'), findsOneWidget);
+    });
+
+    testWidgets('a status reply that fails keeps its words, and is sent '
+        'once', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Morning run', userId: '2'),
+            FakeStatusServer.text('k2', 'Back home', userId: '2'),
+          ]),
+        ],
+      );
+      final chats = _FlakyChats()..failing = 2;
+      await _pumpApp(
+        tester,
+        api: ApiClient(httpClient: server.client),
+        chats: chats,
+      );
+      await _login(tester);
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      await wait(tester, opened); // the page has slid in
+      Future<void> send() async {
+        await tester.tap(find.byTooltip('Send'));
+        await wait(tester, opened);
+        await wait(tester, opened); // what it said before has gone
+      }
+
+      await tester.enterText(find.byType(TextField), 'Nice one!');
+      await tester.pump();
+      await send();
+      expect(find.text("Can't reach ChatWBee."), findsOneWidget);
+      await wait(tester, shown * 2);
+      expect(find.text('Morning run'), findsOneWidget);
+      expect(find.text('Nice one!'), findsOneWidget);
+      await send();
+      // Other words are another message.
+      await tester.enterText(find.byType(TextField), 'Nice!');
+      await tester.pump();
+      await send();
+      expect(find.text('Reply sent'), findsOneWidget);
+      expect(chats.tried, hasLength(3));
+      expect(chats.tried[1].id, chats.tried[0].id);
+      expect(chats.tried[2].id, isNot(chats.tried[0].id));
+      expect(chats.tried.last.statusReply?.toJson(), {
+        'statusId': 'k1',
+        'ownerId': '2',
+        'type': 'text',
+        'text': 'Morning run',
+      });
+
+      // Written for one status, it isn't sent to the next.
+      await tester.enterText(find.byType(TextField), 'For this one');
+      await tester.pump();
+      await tester.tapAt(const Offset(300, 300)); // the keyboard
+      await tester.pump();
+      await tester.tapAt(const Offset(300, 300)); // the next one
+      await wait(tester, opened);
+      expect(find.text('Back home'), findsOneWidget);
+      expect(find.text('For this one'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets("the user's own status has nowhere to reply", (tester) async {
+      await login(
+        tester,
+        FakeStatusServer(mine: [FakeStatusServer.text('m1', 'Hello there')]),
+      );
+      await openTab(tester);
+      await tester.tap(find.text('My status'));
+      await wait(tester, opened);
+      expect(find.text('Hello there'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('a status goes as soon as its time is up, even on screen', (
