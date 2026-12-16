@@ -84,6 +84,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _blocked = false;
 
   final _scroll = ScrollController();
+
+  /// Up among older messages: there's a button to go back to the newest.
+  final _farUp = ValueNotifier(false);
   final _inputFocus = FocusNode();
 
   /// Each message on screen, to scroll to the one a reply quotes.
@@ -129,6 +132,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _searchDelay?.cancel();
     _searchText.dispose();
     _scroll.dispose();
+    _farUp.dispose();
     _inputFocus.dispose();
     super.dispose();
   }
@@ -391,6 +395,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       await WidgetsBinding.instance.endOfFrame;
     }
     return false;
+  }
+
+  /// Scrolls down to the newest message, taking a little longer from
+  /// further up.
+  Future<void> _toNewest() async {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    final screens = position.extentBefore / position.viewportDimension;
+    await _scroll.animateTo(
+      position.minScrollExtent,
+      duration: Duration(
+        milliseconds: (250 + 60 * screens).clamp(250, 800).round(),
+      ),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _openSearch() {
@@ -1273,7 +1292,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
     }
     final typingOffset = typing ? 1 : 0;
-    return NotificationListener<ScrollNotification>(
+    final list = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification.metrics.extentAfter < 400) {
           _conversation.loadOlder();
@@ -1388,7 +1407,61 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         },
       ),
     );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Also when it isn't scrolled, e.g. when messages go.
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (notification) {
+            if (notification.depth == 0) {
+              _farUp.value = notification.metrics.extentBefore > 200;
+            }
+            return false;
+          },
+          child: list,
+        ),
+        Positioned(
+          right: 12,
+          bottom: 12,
+          child: ValueListenableBuilder(
+            valueListenable: _farUp,
+            builder: (_, farUp, _) => AnimatedSwitcher(
+              duration: const Duration(milliseconds: 150),
+              transitionBuilder: (child, animation) =>
+                  ScaleTransition(scale: animation, child: child),
+              child: farUp
+                  ? _ToNewestButton(onPressed: _toNewest)
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ],
+    );
   }
+}
+
+/// Back down to the newest message, as on WhatsApp.
+class _ToNewestButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _ToNewestButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: 'Go to the newest message',
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      // Lighter than a dark wallpaper, to stand out on it.
+      backgroundColor: context.isDark
+          ? Color.lerp(context.surface, Colors.white, 0.14)
+          : context.surface,
+      foregroundColor: context.isDark ? Colors.white70 : context.subtext,
+      fixedSize: const Size.square(42),
+      elevation: 2,
+      shadowColor: Colors.black,
+    ),
+    icon: const Icon(Icons.keyboard_double_arrow_down_rounded, size: 24),
+  );
 }
 
 /// A group call is on in this chat and the user isn't in it: join it

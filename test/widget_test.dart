@@ -2901,6 +2901,50 @@ void main() {
     expect(find.byKey(const ValueKey('reactions')), findsNothing);
   });
 
+  testWidgets('up among older messages, a button goes back to the newest', (
+    tester,
+  ) async {
+    await _pumpApp(tester, chats: _PagedChats());
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final button = find.byTooltip('Go to the newest message');
+    final newest = find.text('Message 59').hitTestable();
+    expect(newest, findsOneWidget);
+    expect(button, findsNothing);
+
+    // A little way up, the newest is still about there.
+    final list = find.byType(ListView);
+    await tester.drag(list, const Offset(0, 100));
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+
+    // All the way up, through the older page.
+    for (var i = 0; i < 12; i++) {
+      await tester.drag(list, const Offset(0, 500));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Message 0'), findsOneWidget);
+    expect(newest, findsNothing);
+    // At the bottom right, above the text box.
+    final at = tester.getRect(button);
+    expect(at.right, greaterThan(tester.getRect(list).right - 20));
+    expect(at.bottom, lessThan(tester.getRect(find.byType(MessageInput)).top));
+
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(newest, findsOneWidget);
+    expect(button, findsNothing);
+
+    // Scrolled down by hand, it goes too.
+    await tester.drag(list, const Offset(0, 500));
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+    await tester.drag(list, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+  });
+
   testWidgets('search a chat: results marked, arrows, older pages', (
     tester,
   ) async {
