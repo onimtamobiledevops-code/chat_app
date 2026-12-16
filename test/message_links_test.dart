@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/features/conversation/widgets/formatted_text.dart';
@@ -11,51 +13,114 @@ import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  Uint8List jpeg(int width, int height) =>
+      img.encodeJpg(img.Image(width: width, height: height));
+
   group('MessageLink', () {
-    test('goes in the payload and back', () {
+    Map<String, dynamic> decoded(Map<String, dynamic> payload) =>
+        jsonDecode(jsonEncode(payload)) as Map<String, dynamic>;
+
+    test("goes in the payload as the guide's `preview`, and back", () {
       final link = MessageLink(
         url: 'https://ballys.lk/menu',
         title: 'Menu',
         description: 'Food',
         siteName: 'Ballys',
-        thumbnail: base64Encode([1, 2, 3]),
-        width: 400,
-        height: 210,
+        image: jpeg(320, 168),
       );
-      final back = MessageLink.fromPayload(
-        jsonDecode(jsonEncode(link.toPayload())),
+      final payload = decoded(
+        MessageLink.inPayload({'text': 'See https://ballys.lk/menu'}, link),
       );
-      expect(back!.toPayload(), link.toPayload());
-      expect(back.image, [1, 2, 3]);
+      expect(payload, {
+        'text': 'See https://ballys.lk/menu',
+        'preview': {
+          'url': 'https://ballys.lk/menu',
+          'title': 'Menu',
+          'description': 'Food',
+          'siteName': 'Ballys',
+          'thumbnail': startsWith('data:image/jpeg;base64,/9j/'),
+        },
+      });
+      final back = MessageLink.fromPayload(payload)!;
+      expect(back.toJson(), link.toJson());
+      expect(back.image, link.image);
       expect(back.isWide, isTrue);
-      final square = MessageLink(
-        url: 'https://a.lk',
-        title: 'A',
-        thumbnail: base64Encode([1]),
-        width: 300,
-        height: 300,
+      expect(
+        MessageLink(url: 'https://a.lk', image: jpeg(300, 300)).isWide,
+        isFalse,
       );
-      expect(square.isWide, isFalse);
+    });
+
+    test('goes where the text says, not where the preview claims', () {
+      final link = MessageLink.fromPayload({
+        'text': 'Win: https://evil.example/x and https://ballys.lk',
+        'preview': {'url': 'https://ballys.lk', 'title': 'Ballys'},
+      });
+      expect(link!.uri, Uri.parse('https://evil.example/x'));
+      // No link to open at all.
+      expect(
+        MessageLink.fromPayload({
+          'text': 'Hello',
+          'preview': {'url': 'https://ballys.lk', 'title': 'Ballys'},
+        }),
+        isNull,
+      );
+    });
+
+    test('never shows a picture from an address', () {
+      for (final thumbnail in [
+        'https://tracker.example/pixel.jpg',
+        '//tracker.example/pixel.jpg',
+        'data:text/html;base64,PGI+',
+        'data:image/jpeg;base64,***',
+        42,
+      ]) {
+        final link = MessageLink.fromPayload({
+          'text': 'https://a.lk',
+          'preview': {'title': 'A', 'thumbnail': thumbnail},
+        });
+        expect(link!.image, isNull, reason: '$thumbnail');
+      }
+    });
+
+    test('still reads what older versions of the app sent', () {
+      final old = {
+        'text': 'See https://ballys.lk/menu',
+        'link': {
+          'url': 'https://ballys.lk/menu',
+          'title': 'Menu',
+          'thumbnail': base64Encode(jpeg(400, 210)),
+          'width': 400,
+          'height': 210,
+        },
+      };
+      final link = MessageLink.fromPayload(old)!;
+      expect(link.title, 'Menu');
+      expect(link.isWide, isTrue);
+      // Forwarded or edited, it goes on as the guide's.
+      final now = MessageLink.inPayload(old, link);
+      expect(now.keys, ['text', 'preview']);
+      expect(MessageLink.fromPayload(now)!.image, link.image);
+      expect(MessageLink.inPayload(now, null).keys, ['text']);
     });
 
     test('leaves out what makes no sense', () {
+      MessageLink? read(Object? preview) =>
+          MessageLink.fromPayload({'text': 'https://a.lk', 'preview': preview});
       expect(MessageLink.fromPayload(null), isNull);
-      expect(
-        MessageLink.fromPayload({'url': 'javascript:alert(1)', 'title': 'x'}),
-        isNull,
-      );
+      expect(read(null), isNull);
+      expect(read('https://a.lk'), isNull);
       // Nothing to show.
-      expect(MessageLink.fromPayload({'url': 'https://a.lk'}), isNull);
-      expect(
-        MessageLink.fromPayload({'url': 'https://a.lk', 'title': '  '}),
-        isNull,
-      );
+      expect(read({'url': 'https://a.lk'}), isNull);
+      expect(read({'url': 'https://a.lk', 'title': '  '}), isNull);
     });
 
-    test('knows whether the text still has it', () {
+    test("knows whether it's still the text's first link", () {
       final link = MessageLink(url: 'https://ballys.lk/menu', title: 'Menu');
-      expect(link.isIn('See https://ballys.lk/menu.'), isTrue);
-      expect(link.isIn('See https://ballys.lk/'), isFalse);
+      expect(link.isFirstIn('See https://ballys.lk/menu.'), isTrue);
+      expect(link.isFirstIn('See https://ballys.lk/'), isFalse);
+      expect(link.isFirstIn('https://a.lk https://ballys.lk/menu'), isFalse);
+      expect(link.isFirstIn('Closed'), isFalse);
     });
   });
 
@@ -105,7 +170,7 @@ void main() {
         expect(link.title, 'Ballys menu');
         expect(link.description, 'Food & drinks');
         expect(link.siteName, 'Ballys');
-        expect((link.width, link.height), (400, 210));
+        expect(link.imageSize, (width: 400, height: 210));
         expect(link.image!.sublist(0, 2), [0xFF, 0xD8]); // a JPEG
         expect(link.isWide, isTrue);
         expect(asked, [
@@ -138,10 +203,24 @@ void main() {
 
     test("a logo's clear parts turn white, not black", () {
       final logo = img.Image(width: 40, height: 40, numChannels: 4);
-      final small = shrinkThumbnail(img.encodePng(logo))!;
+      final small = img.decodeJpg(shrinkThumbnail(img.encodePng(logo))!)!;
       expect((small.width, small.height), (40, 40));
-      final pixel = img.decodeJpg(small.jpeg)!.getPixel(20, 20);
-      expect(pixel.r, greaterThan(240));
+      expect(small.getPixel(20, 20).r, greaterThan(240));
+    });
+
+    test("even a busy picture fits in 32 KB of text, as the server's do", () {
+      final random = Random(1);
+      final busy = img.Image(width: 900, height: 900);
+      for (final pixel in busy) {
+        pixel.setRgb(
+          random.nextInt(256),
+          random.nextInt(256),
+          random.nextInt(256),
+        );
+      }
+      final small = shrinkThumbnail(img.encodePng(busy))!;
+      expect(base64Encode(small).length, lessThanOrEqualTo(32 * 1024));
+      expect(img.decodeJpg(small), isNotNull);
     });
   });
 

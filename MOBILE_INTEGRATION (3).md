@@ -87,6 +87,11 @@ The app must do all of the following:
 - [ ] Listen to Firestore for typing indicators, presence and call signals ([§13](#13-realtime-with-firestore)).
 - [ ] Send presence: `PUT /users/me/status` on coming to the foreground, **every 60 seconds** while there, and `false` on leaving ([Presence](#presence)).
 - [ ] Statuses: post, list, view and delete 24-hour text and image updates, and remove them from the phone when they expire ([Statuses](#statuses)).
+- [ ] Show messages with WhatsApp-style text formatting ([Text formatting](#text-formatting)).
+- [ ] Link previews: fetch one while typing, send it inside the encrypted message, and show it from the message ([Link previews](#link-previews)).
+- [ ] Missed and unanswered calls: show them as "Missed call" for the person called, and "No answer" for the caller ([Missed calls and unanswered calls](#missed-calls-and-unanswered-calls)).
+- [ ] Replying to a status: send a text message to the poster's chat with `statusReply` inside the encrypted payload, and show it as a quote ([Replying to a status](#replying-to-a-status)).
+- [ ] App notices: show maintenance and update banners above the chat list, and keep them in step with `appLive/notices` ([App notices](#app-notices-maintenance-and-update-banners)).
 - [ ] On any `401`, clear the session and send the user back to sign-in.
 
 ---
@@ -1038,7 +1043,21 @@ While either person has blocked the other, their one-to-one chat takes no new me
 
 ### Link previews
 
-`GET /link-preview?url=https://…` returns `{"preview": {"url", "title", "description", "image", "siteName"}}`. `preview` is `null` when the page has nothing to show. The server fetches the page, and only public web addresses are allowed. Don't send it links from a message's text: that would tell the server what an encrypted message says. Use it for statuses, which the server can already read.
+`GET /link-preview?url=https://…` returns `{"preview": {"url", "title", "description", "image", "thumbnail", "siteName"}}`. `preview` is `null` when the page has nothing to show. `thumbnail` is a small JPEG copy of the picture (a `data:` URI, at most about 32 KB as text), and is missing when the picture is too big or in a format the server can't read (such as WebP). The server fetches the page, and only public web addresses are allowed.
+
+**Statuses, announcements and the ChatWBee chat** are already readable by the server: look their links up when you show them.
+
+**Encrypted messages** work like WhatsApp: the **sender** looks up the preview while writing and puts it inside the message payload. The receiver only shows what arrived, and never looks the link up.
+
+```json
+{ "text": "Have a look https://example.com/menu",
+  "preview": { "url": "https://example.com/menu", "title": "…", "description": "…", "siteName": "example.com", "thumbnail": "data:image/jpeg;base64,…" } }
+```
+
+- Preview the first link in the text only. Let the sender remove it, and send the message without `preview` if the lookup is slow or fails.
+- When a card is tapped, open the link **written in `text`**, not `preview.url`: the preview is whatever the sender's app claimed.
+- Show only `thumbnail` as the picture. Never load an address found in a received preview.
+- A payload with a thumbnail is usually too big for the push, so fetch the message as for any long one.
 
 ### Presence
 
@@ -1269,6 +1288,25 @@ All paths below start with `/chats/{chatId}/messages`.
 
 Messages in a page are always oldest → newest. The response includes `hasMore` and `nextCursor`. Each message's `cursor` field is its numeric id; use the newest one you have for `after`.
 
+### Text formatting
+
+Text is stored and sent exactly as typed. Each app applies WhatsApp-style formatting when it shows it (the API does nothing), so phones and web must follow the same rules:
+
+| Typed | Shown |
+|---|---|
+| `*Hello*` | **bold** |
+| `_Hello_` | *italic* |
+| `~Hello~` | ~~strikethrough~~ |
+| `` `Hello` `` | inline monospace |
+| ```` ```Hello``` ```` | monospace block; may span lines |
+
+- The opening mark must not follow a letter or digit, and must be followed by a non-space.
+- The closing mark must follow a non-space, and must not be followed by a letter or digit. So `2 * 3 * 4` and `snake_case_name` stay as typed.
+- Apart from the ``` block, a style can't cross a line break.
+- Styles can be combined (`*_bold italic_*`). Nothing is formatted inside monospace or inside a web address.
+- Count vowel signs (Unicode category M, as in Sinhala and Tamil) as letters.
+- Apply it to message text, captions, statuses, announcements and chat list previews. **Copy** keeps the marks; search ignores them.
+
 ### Message object
 
 ```json
@@ -1455,6 +1493,17 @@ The server asks LiveKit every few seconds during a call who is connected and wha
 **On app launch,** check `GET /chats/{chatId}/active-call`, or the latest `callSignals` document, so you don't miss a call that's still ringing.
 
 ---
+
+### Missed calls and unanswered calls
+
+Only a call **to** someone can be missed, as in WhatsApp:
+
+| Call history entry | Show |
+|---|---|
+| `direction: "incoming"`, `status: "missed"` | **Missed** (red). Includes a group call others answered and you didn't |
+| `direction: "outgoing"`, `status: "missed"` or `"declined"` | **No answer** (not red) |
+
+In chat messages and the chat list, the server already words the line for the reader: the caller gets "📞 Voice call · No answer", everyone else "📞 Missed voice call". `systemEvent` stays `call_missed` / `call_declined` for both, so check `senderId` before styling it as missed.
 
 ## 12. Push notifications
 
@@ -1703,6 +1752,45 @@ class TypingWatcher {
 Show "typing…" in a one-to-one chat. In a group, show "Ann is typing…", "Ann and Ben are typing…" or "3 people are typing…".
 
 ---
+
+## App notices (maintenance and update banners)
+
+Admins switch banners on and off in the portal. Show them at the top of the chat list.
+
+`GET /api/notices?platform=android` (or `ios`). No sign-in needed.
+
+```json
+{ "success": true, "notices": [ {
+  "id": 3, "type": "maintenance_scheduled", "severity": "warning",
+  "title": "Scheduled maintenance",
+  "message": "ChatWBee will be under maintenance from {start} to {end}.",
+  "audience": "all",
+  "startsAt": "2026-12-19T22:00:00+05:30", "endsAt": "2026-12-19T23:30:00+05:30",
+  "linkUrl": null, "linkLabel": null, "updatedAt": "2026-12-14T17:00:00+05:30"
+} ] }
+```
+
+- **Realtime:** listen to the Firestore document `appLive/notices` (signed in as for typing and presence) and call the API again each time it changes. It holds only a counter.
+- Also ask on opening the app, when it returns to the front, and about once a minute while the chat list is open, in case Firestore isn't connected. A notice that is no longer returned has been switched off: remove it.
+- Replace `{start}` and `{end}` with `startsAt` and `endsAt`, formatted in the phone's time zone.
+- `severity` picks the colour: `info` blue, `warning` amber, `critical` red, `success` green.
+- If `linkUrl` is set, show a button labelled `linkLabel` (or "Open"). Open only `http` or `https` addresses.
+- Notices have no close button: they stay until an admin switches them off.
+
+## Replying to a status
+
+A reply is an ordinary `text` message in the one-to-one chat with the poster (`POST /api/chats/create` with their `userId`, then send). What it answers goes **inside the encrypted payload**, so the server is unchanged:
+
+```json
+{ "text": "Lovely!", "statusReply": {
+  "statusId": "…", "ownerId": "+9477…", "type": "image",
+  "text": "Beach day", "thumbnail": "data:image/jpeg;base64,…" } }
+```
+
+- `text` is the status's words or caption (at most 200 characters). `thumbnail` is only for picture statuses, about 120 px on the longer side, and at most 100 000 characters.
+- Show it as a quote above the reply: "Your status" when `ownerId` is you, otherwise "<name> · Status". Keep showing it after the status has expired.
+- Accept only a `data:image/…` thumbnail; never load an address from it.
+- Remove `statusReply` when forwarding the message.
 
 ## 14. Limits
 

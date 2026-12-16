@@ -238,9 +238,9 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     List<Mention> mentions = const [],
     MessageLink? link,
   }) async {
-    if (link != null && !link.isIn(text)) link = null;
+    if (link != null && !link.isFirstIn(text)) link = null;
     if (link != null &&
-        utf8.encode(text).length + (link.thumbnail?.length ?? 0) >
+        utf8.encode(text).length + (link.image?.length ?? 0) * 4 / 3 >
             E2eeRepository.maxPayloadBytes - 8000) {
       link = link.withoutImage();
     }
@@ -416,7 +416,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
         isEdited: true,
         mentions: kept,
         // An edit that takes the link out drops its preview.
-        dropLink: !(before.link?.isIn(text) ?? true),
+        dropLink: !(before.link?.isFirstIn(text) ?? true),
       ),
     );
     try {

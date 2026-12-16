@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/utils/data_image.dart';
+import '../../data/models/models.dart';
 import '../auth/providers/auth_provider.dart';
 
 /// What a web page says about itself, for a small preview of a link.
@@ -36,9 +38,9 @@ String linkHost(Uri url) =>
 /// `GET /link-preview` (MOBILE_INTEGRATION §6): the server reads the page,
 /// so the website doesn't learn who is looking.
 ///
-/// Only for statuses, which the server can already read. Never ask it
-/// about a link in a message: that would tell it what an end-to-end
-/// encrypted message says.
+/// Only for what the server can already read: statuses, announcements and
+/// the ChatWBee chat. Not for a link in people's messages, which are
+/// end-to-end encrypted: see [MessageLink].
 class LinkPreviews {
   LinkPreviews({required ApiClient api, http.Client? client})
     : _api = api,
@@ -54,16 +56,22 @@ class LinkPreviews {
   static const _maxKept = 50;
 
   final _previews = <Uri, Future<LinkPreview?>>{};
+  final _known = <Uri, LinkPreview>{};
 
   /// [url]'s preview, or `null` if it has none or can't be reached.
   Future<LinkPreview?> of(Uri url) {
     final known = _previews.remove(url);
     if (known == null && _previews.length >= _maxKept) {
-      _previews.remove(_previews.keys.first);
+      final oldest = _previews.keys.first;
+      _previews.remove(oldest);
+      _known.remove(oldest);
     }
     // The latest asked for last, so the oldest go first.
     return _previews[url] = known ?? _fetch(url);
   }
+
+  /// [url]'s preview if it has come already, to show at once.
+  LinkPreview? known(Uri url) => _known[url];
 
   void close() => _http.close();
 
@@ -77,13 +85,15 @@ class LinkPreviews {
       // `null` when the page has nothing to show.
       if (preview is! Map) return null;
       final title = _clean(preview['title']);
+      // The server's own copy, if it could make one; else the website's.
+      var image = dataImage(preview['thumbnail']);
       final imageAt = _clean(preview['image']);
       final imageUrl = imageAt == null ? null : Uri.tryParse(imageAt);
-      final image = imageUrl == null
-          ? null
-          : await _picture(url.resolveUri(imageUrl));
+      if (image == null && imageUrl != null) {
+        image = await _picture(url.resolveUri(imageUrl));
+      }
       if (title == null && image == null) return null;
-      return LinkPreview(
+      return _known[url] = LinkPreview(
         url: url,
         title: title,
         description: _clean(preview['description']),
@@ -92,6 +102,8 @@ class LinkPreviews {
       );
     } on Object catch (e) {
       debugPrint('Link preview failed: $e');
+      // Offline, maybe: asked again the next time it shows.
+      _previews.remove(url);
       return null;
     }
   }

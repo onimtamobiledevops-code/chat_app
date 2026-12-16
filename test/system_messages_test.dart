@@ -12,7 +12,9 @@ import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/conversation/widgets/message_actions.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/message_search.dart';
+import 'package:chat_app/features/links/link_previews.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -163,15 +165,28 @@ void main() {
       String? search,
       ValueChanged<Rect>? onLongPress,
       ValueChanged<Uri>? onOpenLink,
+      LinkPreviews? previews,
     }) => tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(
-          body: MessageBubble(
-            message: message,
-            searchQuery: search,
-            onLongPress: onLongPress,
-            onOpenLink: onOpenLink,
+      ProviderScope(
+        overrides: [
+          linkPreviewsProvider.overrideWithValue(
+            previews ??
+                LinkPreviews(
+                  api: ApiClient(
+                    httpClient: MockClient((_) async => http.Response('', 503)),
+                  ),
+                ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: MessageBubble(
+              message: message,
+              searchQuery: search,
+              onLongPress: onLongPress,
+              onOpenLink: onOpenLink,
+            ),
           ),
         ),
       ),
@@ -226,6 +241,63 @@ void main() {
         find.text('https://example.com/news', findRichText: true),
       );
       expect(opened, Uri.parse('https://example.com/news'));
+    });
+
+    testWidgets("links in the team's messages get a preview from the server, "
+        'other system messages none', (tester) async {
+      final asked = <String>[];
+      final previews = LinkPreviews(
+        api: ApiClient(
+          httpClient: MockClient((request) async {
+            asked.add(request.url.queryParameters['url']!);
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'preview': {
+                  'url': 'https://example.com/elsewhere',
+                  'title': 'Opening hours',
+                  'description': 'Open all week',
+                },
+              }),
+              200,
+            );
+          }),
+        )..token = 'session',
+      );
+      const text = 'See https://example.com/hours today';
+      final card = find.byKey(const ValueKey('link-card'));
+      for (final event in ['announcement', 'welcome', 'admin_message']) {
+        final opened = <Uri>[];
+        await show(
+          tester,
+          message(text, event),
+          onOpenLink: opened.add,
+          previews: previews,
+        );
+        await tester.pumpAndSettle();
+        expect(card, findsOneWidget, reason: event);
+        expect(find.text('Opening hours'), findsOneWidget);
+        await tester.tap(card);
+        expect(opened, [Uri.parse('https://example.com/hours')]);
+        await tester.pumpWidget(const SizedBox());
+      }
+      // Once for all, and shown again at once.
+      expect(asked, ['https://example.com/hours']);
+      await show(tester, message(text, 'welcome'), previews: previews);
+      expect(card, findsOneWidget);
+
+      await show(tester, message(text, 'group_renamed'), previews: previews);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      // People's messages are encrypted: the server isn't asked.
+      await show(
+        tester,
+        Message(id: 'm2', text: text, time: DateTime(2026), isMe: false),
+        previews: previews,
+      );
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(asked, hasLength(1));
     });
 
     testWidgets("the team's message is an incoming bubble", (tester) async {

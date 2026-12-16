@@ -326,7 +326,7 @@ class ChatWBeeChatRepository implements ChatRepository {
           ? payload!['album'] as String
           : null,
       link: kind == MessageKind.text && attachment == null
-          ? MessageLink.fromPayload(payload?['link'])
+          ? MessageLink.fromPayload(payload)
           : null,
       reactions: [
         for (final reaction in json['reactions'] as List? ?? const [])
@@ -533,7 +533,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       if (message.mentions.isNotEmpty)
         'mentions': [for (final mention in message.mentions) mention.toJson()],
       'album': ?message.albumId,
-      'link': ?message.link?.toPayload(),
+      'preview': ?message.link?.toJson(),
     };
   }
 
@@ -572,23 +572,19 @@ class ChatWBeeChatRepository implements ChatRepository {
     List<Mention> mentions = const [],
   }) async {
     final account = _account;
-    final payload = await _e2ee.payloadOf(message.id) ?? _payload(message);
+    final original = await _e2ee.payloadOf(message.id) ?? _payload(message);
+    // An edit that takes the link out drops its preview.
+    final link = message.link?.isFirstIn(text) ?? false ? message.link : null;
+    final payload = MessageLink.inPayload({...original, 'text': text}, link)
+      ..remove('mentions');
+    if (mentions.isNotEmpty) {
+      payload['mentions'] = [for (final mention in mentions) mention.toJson()];
+    }
     await _e2ee.edit(
       account,
       chatId: chatId,
       messageId: message.id,
-      payload: {...payload, 'text': text}
-        ..remove('mentions')
-        // An edit that takes the link out drops its preview.
-        ..removeWhere(
-          (key, value) =>
-              key == 'link' &&
-              !(value is Map && MessageLink.linkIsIn(text, value['url'])),
-        )
-        ..addAll({
-          if (mentions.isNotEmpty)
-            'mentions': [for (final mention in mentions) mention.toJson()],
-        }),
+      payload: payload,
     );
   }
 
@@ -636,7 +632,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     // A new message in each chat, not a reply there, and the people it
     // named may not be in it. It's in an album there only if the photos
     // around it are forwarded with it.
-    final payload = {...original}
+    final payload = MessageLink.inPayload(original, message.link)
       ..remove('replyPreview')
       ..remove('replySenderId')
       ..remove('mentions')

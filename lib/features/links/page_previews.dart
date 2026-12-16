@@ -15,9 +15,9 @@ import '../auth/providers/auth_provider.dart';
 /// Reads a web page's preview on this phone, for a message about to be
 /// sent, as WhatsApp does: the sender's phone asks the website, and the
 /// preview goes inside the encrypted message, so whoever receives it asks
-/// no one. The server's `GET /link-preview` is never asked about a
-/// message's link: that would tell it what the message says
-/// (MOBILE_INTEGRATION §6 "Link previews").
+/// no one (MOBILE_INTEGRATION §6 "Link previews"). The server's
+/// `GET /link-preview` could be asked instead, but that would tell it what
+/// link an end-to-end encrypted message has.
 class PagePreviews {
   PagePreviews({http.Client? client}) : _http = client ?? http.Client();
 
@@ -30,8 +30,12 @@ class PagePreviews {
   static const _maxImage = 3 * 1024 * 1024;
   static const _maxKept = 30;
 
-  /// The picture sent is at most this wide or high.
+  /// The picture sent is at most this wide or high...
   static const thumbnailSide = 400;
+
+  /// ...and this big: 32 KB as text, as the server's are, so any app takes
+  /// it.
+  static const maxThumbnail = 24 * 1000;
 
   final _previews = <Uri, Future<MessageLink?>>{};
 
@@ -89,9 +93,7 @@ class PagePreviews {
           'description',
         ]),
         siteName: tag(['og:site_name']),
-        thumbnail: thumbnail == null ? null : base64Encode(thumbnail.jpeg),
-        width: thumbnail?.width,
-        height: thumbnail?.height,
+        image: thumbnail,
       );
     } on Object catch (e) {
       debugPrint('Link preview failed: $e');
@@ -137,39 +139,45 @@ class PagePreviews {
 }
 
 /// [picture] as a small JPEG for a message, at most
-/// [PagePreviews.thumbnailSide] wide or high; `null` if it isn't a picture.
-/// Slow for a big photo: run it with `compute`.
-({Uint8List jpeg, int width, int height})? shrinkThumbnail(Uint8List picture) {
+/// [PagePreviews.thumbnailSide] wide or high and
+/// [PagePreviews.maxThumbnail] bytes; `null` if it isn't a picture. Slow for
+/// a big photo: run it with `compute`.
+Uint8List? shrinkThumbnail(Uint8List picture) {
   final image = img.decodeImage(picture);
   if (image == null || image.width < 16 || image.height < 16) return null;
-  final scale = math.min(
-    1.0,
-    PagePreviews.thumbnailSide / math.max(image.width, image.height),
-  );
-  final small = scale < 1
-      ? img.copyResize(
-          image,
-          width: (image.width * scale).round(),
-          height: (image.height * scale).round(),
-          interpolation: img.Interpolation.average,
-        )
-      : image;
-  // JPEG has no transparency: a logo's clear parts go white, not black.
-  final flat = small.hasAlpha
-      ? img.compositeImage(
-          img.fill(
-            img.Image(width: small.width, height: small.height),
-            color: img.ColorRgb8(255, 255, 255),
-          ),
-          small,
-        )
-      : small;
-  return (
-    jpeg: img.encodeJpg(flat, quality: 70),
-    width: flat.width,
-    height: flat.height,
+  // A busy photo may need to be smaller still.
+  for (final side in [PagePreviews.thumbnailSide, 300, 200]) {
+    final small = _flat(_within(image, side));
+    for (final quality in [70, 50]) {
+      final jpeg = img.encodeJpg(small, quality: quality);
+      if (jpeg.length <= PagePreviews.maxThumbnail) return jpeg;
+    }
+  }
+  return null;
+}
+
+/// [image], at most [side] wide or high.
+img.Image _within(img.Image image, int side) {
+  final scale = side / math.max(image.width, image.height);
+  if (scale >= 1) return image;
+  return img.copyResize(
+    image,
+    width: math.max(1, (image.width * scale).round()),
+    height: math.max(1, (image.height * scale).round()),
+    interpolation: img.Interpolation.average,
   );
 }
+
+/// JPEG has no transparency: a logo's clear parts go white, not black.
+img.Image _flat(img.Image image) => !image.hasAlpha
+    ? image
+    : img.compositeImage(
+        img.fill(
+          img.Image(width: image.width, height: image.height),
+          color: img.ColorRgb8(255, 255, 255),
+        ),
+        image,
+      );
 
 /// One for each user: what was looked up goes on logout.
 final pagePreviewsProvider = Provider<PagePreviews>((ref) {

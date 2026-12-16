@@ -88,7 +88,8 @@ class MessageLinkCard extends StatelessWidget {
 
     final Widget body;
     if (image != null && link.isWide) {
-      final ratio = (link.width! / link.height!).clamp(1.3, 2.4);
+      final (:width, :height) = link.imageSize!;
+      final ratio = (width / height).clamp(1.3, 2.4);
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,

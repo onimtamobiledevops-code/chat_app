@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 
+import '../../core/utils/data_image.dart';
 import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
 
@@ -431,11 +432,12 @@ class LastReaction {
   });
 }
 
-/// A web page's preview in a message, as on WhatsApp. The sender's phone
-/// reads the page and sends this inside the encrypted payload (`link`), so
-/// the server never learns the link and whoever receives it asks no one
+/// A web page's preview in a message, as on WhatsApp, for the first link in
+/// its text. The sender's phone makes it and sends it inside the encrypted
+/// payload (`preview`); whoever receives it asks no one
 /// (MOBILE_INTEGRATION §6 "Link previews").
 class MessageLink {
+  /// The link in the text.
   final String url;
   final String? title;
   final String? description;
@@ -443,71 +445,83 @@ class MessageLink {
   /// The website's own name, e.g. "Ballys".
   final String? siteName;
 
-  /// The page's picture: a small base64 JPEG, with its size.
-  final String? thumbnail;
-  final int? width;
-  final int? height;
+  /// The page's picture, small.
+  final Uint8List? image;
 
   MessageLink({
     required this.url,
     this.title,
     this.description,
     this.siteName,
-    this.thumbnail,
-    this.width,
-    this.height,
+    this.image,
   });
 
-  /// The payload's `link`, or `null` if it has none, or none that makes
-  /// sense.
-  static MessageLink? fromPayload(Object? json) {
-    if (json is! Map) return null;
-    final url = json['url'];
-    final uri = url is String ? Uri.tryParse(url) : null;
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return null;
-    }
-    String? text(Object? value) =>
+  /// The preview in a message's [payload], or `null` if it has none, or
+  /// nothing to show, or no link in its text.
+  ///
+  /// Where it goes is read from the text: the preview's own `url` is only
+  /// what the sender's app claims.
+  static MessageLink? fromPayload(Map<String, dynamic>? payload) {
+    final text = payload?['text'];
+    final preview = payload?['preview'];
+    // What this app sent before the guide had previews (until 2026-12-16):
+    // the picture without its `data:` address.
+    final old = payload?['link'];
+    final json = preview is Map
+        ? preview
+        : old is Map
+        ? old
+        : null;
+    if (json == null || text is! String) return null;
+    final uri = findLinks(text).firstOrNull?.uri;
+    if (uri == null) return null;
+    String? line(Object? value) =>
         value is String && value.trim().isNotEmpty ? value.trim() : null;
+    final thumbnail = json['thumbnail'];
     final link = MessageLink(
-      url: url as String,
-      title: text(json['title']),
-      description: text(json['description']),
-      siteName: text(json['siteName']),
-      thumbnail: text(json['thumbnail']),
-      width: (json['width'] as num?)?.toInt(),
-      height: (json['height'] as num?)?.toInt(),
+      url: '$uri',
+      title: line(json['title']),
+      description: line(json['description']),
+      siteName: line(json['siteName']),
+      image: identical(json, old) && thumbnail is String
+          ? decodeBase64(thumbnail)
+          : dataImage(thumbnail),
     );
-    return link.title == null && link.thumbnail == null ? null : link;
+    return link.title == null && link.image == null ? null : link;
   }
 
-  Map<String, dynamic> toPayload() => {
+  /// [payload] with [link] as its preview, or with none.
+  static Map<String, dynamic> inPayload(
+    Map<String, dynamic> payload,
+    MessageLink? link,
+  ) => {...payload, 'preview': ?link?.toJson()}
+    ..removeWhere(
+      (key, _) => key == 'link' || (key == 'preview' && link == null),
+    );
+
+  Map<String, dynamic> toJson() => {
     'url': url,
     'title': ?title,
     'description': ?description,
     'siteName': ?siteName,
-    'thumbnail': ?thumbnail,
-    'width': ?width,
-    'height': ?height,
+    if (image case final image?) 'thumbnail': jpegDataUri(image),
   };
 
   Uri get uri => Uri.parse(url);
 
-  /// Whether [text] still has this link: an edit that takes it out drops
-  /// the preview.
-  bool isIn(String text) => linkIsIn(text, url);
+  /// Whether this is still the first link in [text]: an edit that changes
+  /// that drops the preview.
+  bool isFirstIn(String text) => '${findLinks(text).firstOrNull?.uri}' == url;
 
-  static bool linkIsIn(String text, Object? url) =>
-      findLinks(text).any((link) => '${link.uri}' == url);
-
-  /// [thumbnail], decoded once.
-  late final Uint8List? image = _decode(thumbnail);
+  late final ({int width, int height})? imageSize = image == null
+      ? null
+      : pictureSize(image!);
 
   /// Wide enough to show across the top of the bubble, as WhatsApp shows
   /// a news story's photo; else small, beside the title.
   bool get isWide {
-    final w = width, h = height;
-    return image != null && w != null && h != null && w >= 300 && w >= h * 1.3;
+    final size = imageSize;
+    return size != null && size.width >= 200 && size.width >= size.height * 1.3;
   }
 
   /// Without the picture, e.g. when the message would be too big with it.
@@ -517,15 +531,6 @@ class MessageLink {
     description: description,
     siteName: siteName,
   );
-
-  static Uint8List? _decode(String? base64) {
-    if (base64 == null) return null;
-    try {
-      return base64Decode(base64);
-    } on FormatException {
-      return null;
-    }
-  }
 }
 
 /// The message a reply quotes. The server only stores its id; the quoted

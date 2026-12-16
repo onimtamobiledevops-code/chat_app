@@ -97,6 +97,40 @@ void main() {
       expect(asked, hasLength(1));
     });
 
+    test("shows the server's own copy of the picture, and asks again after "
+        'a failure', () async {
+      final asked = <http.Request>[];
+      var offline = true;
+      final previews = LinkPreviews(
+        api: ApiClient(
+          httpClient: MockClient((request) async {
+            asked.add(request);
+            if (offline) throw http.ClientException('offline');
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'preview': {
+                  'title': 'News',
+                  'image': 'https://a.lk/big.jpg',
+                  'thumbnail': 'data:image/jpeg;base64,${base64Encode(png)}',
+                },
+              }),
+              200,
+            );
+          }),
+        )..token = 'session',
+        client: MockClient((_) async => fail('not the website')),
+      );
+      final url = Uri.parse('https://a.lk/news');
+      expect(await previews.of(url), isNull);
+      expect(previews.known(url), isNull);
+      offline = false;
+      final preview = await previews.of(url);
+      expect(preview!.image, png);
+      expect(previews.known(url), same(preview));
+      expect(asked, hasLength(2));
+    });
+
     test("a picture on the API goes with the session token", () async {
       final asked = <http.Request>[];
       final previews = LinkPreviews(

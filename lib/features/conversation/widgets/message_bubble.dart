@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/utils/links.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/status_ticks.dart';
+import '../../links/link_previews.dart';
 import '../../links/link_widgets.dart';
 import 'attachment_view.dart';
 import 'formatted_text.dart';
@@ -98,9 +100,38 @@ class MessageBubble extends StatelessWidget {
     if (message.kind == MessageKind.system && !message.isFromTeam) {
       return _system(context);
     }
+    final url = message.isFromTeam
+        ? findLinks(message.text).firstOrNull?.uri
+        : null;
+    if (url == null) return _row(context, message.link);
+    // Not encrypted, so it brings no preview: the server looks it up
+    // (MOBILE_INTEGRATION §6 "Link previews").
+    return Consumer(
+      builder: (context, ref, _) {
+        final preview =
+            ref.watch(linkPreviewProvider(url)).value ??
+            ref.read(linkPreviewsProvider).known(url);
+        return _row(
+          context,
+          preview == null
+              ? null
+              : MessageLink(
+                  url: '$url',
+                  title: preview.title,
+                  description: preview.description,
+                  siteName: preview.siteName,
+                  image: preview.image,
+                ),
+        );
+      },
+    );
+  }
+
+  /// The message, with [link]'s preview.
+  Widget _row(BuildContext context, MessageLink? link) {
     Widget bubble = message.isAnnouncement
-        ? _announcement(context)
-        : SwipeToReply(onReply: onReply, child: _bubble(context));
+        ? _announcement(context, link)
+        : SwipeToReply(onReply: onReply, child: _bubble(context, link));
     bubble = AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       color: highlighted
@@ -150,7 +181,7 @@ class MessageBubble extends StatelessWidget {
 
   /// An admin's message to the group, apart from what its members write
   /// (MOBILE_INTEGRATION §8).
-  Widget _announcement(BuildContext context) {
+  Widget _announcement(BuildContext context, MessageLink? link) {
     final primary = Theme.of(context).colorScheme.primary;
     final query = searchQuery ?? '';
     final (:shown, :styles) = formatForBubble(message.shownText);
@@ -212,6 +243,10 @@ class MessageBubble extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  if (link != null) ...[
+                    _linkCard(link, isMe: false),
+                    const SizedBox(height: 8),
+                  ],
                   _messageBody(
                     hasReply: false,
                     shown: shown,
@@ -235,6 +270,15 @@ class MessageBubble extends StatelessWidget {
       ),
     );
   }
+
+  Widget _linkCard(MessageLink link, {required bool isMe}) => SizedBox(
+    width: double.infinity,
+    child: MessageLinkCard(
+      link: link,
+      isMe: isMe,
+      onTap: onOpenLink == null ? null : () => onOpenLink!(link.uri),
+    ),
+  );
 
   /// [child], opening the message's actions around its place on screen.
   Widget _longPressable(Widget child) => Builder(
@@ -275,7 +319,7 @@ class MessageBubble extends StatelessWidget {
     ],
   );
 
-  Widget _bubble(BuildContext context) {
+  Widget _bubble(BuildContext context, MessageLink? link) {
     final isMe = message.isMe;
     final muted = _muted;
     const r = Radius.circular(20);
@@ -295,7 +339,7 @@ class MessageBubble extends StatelessWidget {
     final metaColor = isMe ? Colors.white70 : context.subtext;
     final hasFile = message.attachment != null && !muted;
     final hasReply = message.replyTo != null && !muted;
-    final link = muted || hasFile ? null : message.link;
+    if (muted || hasFile) link = null;
     final compact = hasFile || hasReply || link != null;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
     final query = muted ? '' : searchQuery ?? '';
@@ -385,16 +429,7 @@ class MessageBubble extends StatelessWidget {
                       : () => onOpenQuote!(message.replyTo!.messageId),
                 ),
               if (link != null) ...[
-                SizedBox(
-                  width: double.infinity,
-                  child: MessageLinkCard(
-                    link: link,
-                    isMe: isMe,
-                    onTap: onOpenLink == null
-                        ? null
-                        : () => onOpenLink!(link.uri),
-                  ),
-                ),
+                _linkCard(link, isMe: isMe),
                 const SizedBox(height: 2),
               ],
               if (hasFile) ...[

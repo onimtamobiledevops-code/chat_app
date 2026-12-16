@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:chat_app/core/crypto/history_crypto.dart';
 import 'package:chat_app/core/crypto/vault.dart';
@@ -548,9 +549,7 @@ void main() {
         url: 'https://ballys.lk/menu',
         title: 'Ballys menu',
         siteName: 'Ballys',
-        thumbnail: base64Encode([1, 2, 3]),
-        width: 400,
-        height: 200,
+        image: Uint8List.fromList([1, 2, 3]),
       ),
     );
     await chatsOf(alice, alicePhone).send(FakeServer.chatId, sent);
@@ -561,9 +560,24 @@ void main() {
     final received = await bobs.fetchMessage(FakeServer.chatId, messageId);
     expect(received?.link?.title, 'Ballys menu');
     expect(received?.link?.image, [1, 2, 3]);
-    expect(received?.link?.isWide, isTrue);
+    expect(await bobPhone.payloadOf(messageId), {
+      'text': 'Menu: https://ballys.lk/menu',
+      'preview': {
+        'url': 'https://ballys.lk/menu',
+        'title': 'Ballys menu',
+        'siteName': 'Ballys',
+        'thumbnail': 'data:image/jpeg;base64,AQID',
+      },
+    });
 
-    await chatsOf(alice, alicePhone).edit(FakeServer.chatId, sent, 'Closed');
+    final alices = chatsOf(alice, alicePhone);
+    const stillThere = 'New menu: https://ballys.lk/menu';
+    await alices.edit(FakeServer.chatId, sent, stillThere);
+    final kept = await bobs.fetchMessage(FakeServer.chatId, messageId);
+    expect(kept?.text, stillThere);
+    expect(kept?.link?.title, 'Ballys menu');
+
+    await alices.edit(FakeServer.chatId, sent, 'Closed');
     final edited = await bobs.fetchMessage(FakeServer.chatId, messageId);
     expect(edited?.text, 'Closed');
     expect(edited?.link, isNull);
