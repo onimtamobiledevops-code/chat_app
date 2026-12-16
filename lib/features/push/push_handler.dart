@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/notifications/message_notifications.dart';
 import '../../core/notifications/push_notification_service.dart';
+import '../../core/utils/foreground.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/devices_repository.dart';
 import '../../data/repositories/e2ee_repository.dart';
@@ -210,15 +211,7 @@ void _handle(Ref ref, PushEvent event) {
 
 /// Whether the user is looking at the chat.
 bool _isOnScreen(Ref ref, String chatId) {
-  // Not "resumed" alone: with the notification shade pulled down the chat
-  // is still on screen.
-  final inForeground = switch (WidgetsBinding.instance.lifecycleState) {
-    AppLifecycleState.hidden ||
-    AppLifecycleState.paused ||
-    AppLifecycleState.detached => false,
-    _ => true,
-  };
-  return inForeground && ref.exists(conversationProvider(chatId));
+  return isAppInForeground && ref.exists(conversationProvider(chatId));
 }
 
 /// An alert from ChatWBee that came while the app is open, unless its chat

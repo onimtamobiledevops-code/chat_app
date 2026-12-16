@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/foreground.dart';
 import '../../../core/utils/ids.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
@@ -111,8 +114,8 @@ typedef OutgoingAttachment = ({
 });
 
 /// An open chat: loads the newest page, catches up every few seconds while
-/// open (there's no Firestore listener yet), marks incoming messages read,
-/// sends with a "sending" bubble until the server confirms, and edits,
+/// on screen (there's no Firestore listener yet), marks incoming messages
+/// read, sends with a "sending" bubble until the server confirms, and edits,
 /// deletes, reacts to and forwards messages (MOBILE_INTEGRATION §8–§9).
 class ConversationNotifier extends AsyncNotifier<ConversationState> {
   ConversationNotifier(this.chatId);
@@ -121,8 +124,15 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   static const _catchUpEvery = Duration(seconds: 5);
 
+  /// How many of the newest messages are watched for their second tick.
+  static const _ticksFor = 50;
+
   ChatRepository get _repository => ref.read(chatRepositoryProvider);
   bool _catchingUp = false;
+  bool _askingTicks = false;
+
+  /// Came while the app was in the background: read once it's back.
+  final _unseen = <Message>[];
   bool _findingQuoted = false;
 
   @override
@@ -131,7 +141,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     final repository = ref.watch(chatRepositoryProvider);
     final page = await repository.fetchMessages(chatId);
     final timer = Timer.periodic(_catchUpEvery, (_) => catchUp());
-    ref.onDispose(timer.cancel);
+    final lifecycle = AppLifecycleListener(onShow: _cameBack);
+    ref.onDispose(() {
+      timer.cancel();
+      lifecycle.dispose();
+    });
     _markRead(page.messages);
     return ConversationState(
       messages: page.messages,
@@ -143,10 +157,23 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   List<Message> get _messages => state.value?.messages ?? const [];
 
-  /// Fetches messages newer than the newest one here.
+  /// The app is in front again without having been locked, e.g. after a PDF
+  /// in another app: what came meanwhile, and the ticks.
+  Future<void> _cameBack() async {
+    if (!(ref.read(authProvider).value?.canUseApp ?? false)) return;
+    final seen = [..._unseen];
+    _unseen.clear();
+    if (seen.isNotEmpty) _markRead(seen);
+    await catchUp();
+    if (ref.mounted) await reloadLatest();
+  }
+
+  /// Fetches messages newer than the newest one here. Not while the app is
+  /// in the background: they'd be marked read without having been seen
+  /// (MOBILE_INTEGRATION §8).
   Future<void> catchUp() async {
     final current = state.value;
-    if (current == null || _catchingUp) return;
+    if (current == null || _catchingUp || !isAppInForeground) return;
     final after = current.messages
         .map((m) => m.cursor)
         .whereType<int>()
@@ -156,6 +183,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     try {
       final newer = await _repository.fetchNewer(chatId, after);
       if (newer.isNotEmpty) _merge(newer);
+      unawaited(_refreshTicks());
       // Those that couldn't be asked for before, e.g. offline.
       unawaited(_findQuoted());
     } on Object catch (e) {
@@ -163,6 +191,44 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     } finally {
       _catchingUp = false;
     }
+  }
+
+  /// Asks how far the user's newest messages got, from the first that
+  /// hasn't been delivered: no push says when it is. That one was read does
+  /// come as a push, for [reloadLatest].
+  Future<void> _refreshTicks() async {
+    if (!ref.mounted || _askingTicks) return;
+    final newest = _messages.skip(math.max(0, _messages.length - _ticksFor));
+    final waiting = newest
+        .where((m) => m.isUndelivered)
+        .map((m) => m.cursor)
+        .whereType<int>();
+    if (waiting.isEmpty) return;
+    final Map<String, MessageStatus> statuses;
+    _askingTicks = true;
+    try {
+      statuses = await _repository.fetchStatuses(
+        chatId,
+        waiting.reduce(math.min) - 1,
+      );
+    } on Object catch (e) {
+      debugPrint('Asking for the ticks in $chatId failed: $e');
+      return;
+    } finally {
+      _askingTicks = false;
+    }
+    final current = ref.mounted ? state.value : null;
+    if (current == null) return;
+    final messages = [
+      for (final message in current.messages)
+        if (statuses[message.id] case final status? when message.hasTicks)
+          message.reached(status)
+        else
+          message,
+    ];
+    // The same ones where nothing changed.
+    if (listEquals(messages, current.messages)) return;
+    state = AsyncData(current.copyWith(messages: messages));
   }
 
   /// Re-reads the newest page, e.g. after a read receipt. Messages of that
@@ -259,7 +325,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     final added = <Message>[];
     for (final message in fresh) {
       if (!byId.containsKey(message.id)) added.add(message);
-      byId[message.id] = message;
+      byId[message.id] = _withTicks(message, byId[message.id]);
     }
     final merged = byId.values.toList()
       ..sort((a, b) => a.time.compareTo(b.time));
@@ -619,12 +685,24 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     if (index == -1) {
       messages.add(message);
     } else {
-      messages[index] = message;
+      messages[index] = _withTicks(message, messages[index]);
     }
     state = AsyncData(current.copyWith(messages: messages));
   }
 
+  /// [message] with the ticks of [before], the same one until now, if those
+  /// were further.
+  static Message _withTicks(Message message, Message? before) => before == null
+      ? message
+      : message.copyWith(status: before.reached(message.status).status);
+
+  /// Tells the server that the user has seen [messages]: not those that came
+  /// while the app was in the background (MOBILE_INTEGRATION §8).
   void _markRead(List<Message> messages) {
+    if (!isAppInForeground) {
+      _unseen.addAll(messages);
+      return;
+    }
     final incoming = [
       for (final m in messages)
         if (!m.isMe && (m.kind != MessageKind.system || m.isFromTeam)) m.id,

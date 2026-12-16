@@ -52,6 +52,7 @@ import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
+import 'package:chat_app/shared/widgets/status_ticks.dart';
 import 'package:clock/clock.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
@@ -1367,6 +1368,7 @@ void main() {
     await picked;
     expect(auth.locks, 0);
     expect(said, [true, false, true]);
+    await tester.pump(const Duration(seconds: 1)); // the chats, again
   });
 
   testWidgets('typing stops when the message is sent, the chat is left '
@@ -4649,6 +4651,170 @@ void main() {
     await tester.tap(find.text('View all chats'));
     await tester.pumpAndSettle();
     expect(find.text('Nimali Perera'), findsOneWidget);
+  });
+
+  group('ticks', () {
+    const sunil = User(id: '99', name: 'Sunil Alwis');
+    Message said(
+      String id,
+      int cursor, {
+      bool isMe = true,
+      MessageStatus status = MessageStatus.sent,
+      MessageKind kind = MessageKind.text,
+    }) => Message(
+      id: id,
+      text: 'Message $id',
+      time: DateTime.now().subtract(Duration(minutes: 100 - cursor)),
+      isMe: isMe,
+      senderId: isMe ? 'me' : sunil.id,
+      cursor: cursor,
+      status: status,
+      kind: kind,
+    );
+    DummyChatRepository serving(List<Message> messages) =>
+        DummyChatRepository(DummyChatSource())
+          ..serve(const Chat(id: 'k', user: sunil), messages);
+    Finder tile() => find.ancestor(
+      of: find.text('Message c'),
+      matching: find.byType(ChatTile),
+    );
+    Iterable<MessageStatus> shown(WidgetTester tester, [Finder? within]) => [
+      for (final ticks in tester.widgetList<StatusTicks>(
+        within == null
+            ? find.byType(StatusTicks)
+            : find.descendant(of: within, matching: find.byType(StatusTicks)),
+      ))
+        ticks.status,
+    ];
+    Future<void> wait(WidgetTester tester, int seconds) async {
+      await tester.pump(Duration(seconds: seconds));
+      await tester.pump(const Duration(milliseconds: 400)); // answered
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('an open chat asks until its messages are delivered, and '
+        'shows when they are read', (tester) async {
+      final chats = serving([
+        said('a', 10, status: MessageStatus.read),
+        said('b', 20),
+        said('x', 25, kind: MessageKind.deleted),
+        said('c', 30),
+      ]);
+      final push = FakePushService();
+      await _pumpApp(tester, chats: chats, push: push);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      // None on the deleted one.
+      expect(find.text('Message x'), findsOneWidget);
+      expect(
+        shown(tester),
+        unorderedEquals([
+          MessageStatus.read,
+          MessageStatus.sent,
+          MessageStatus.sent,
+        ]),
+      );
+
+      // From the first one that isn't delivered.
+      await wait(tester, 5);
+      expect(chats.statusesAsked.toSet(), {('k', 19)});
+      chats.reached('k', MessageStatus.delivered);
+      await wait(tester, 5);
+      expect(
+        shown(tester),
+        unorderedEquals([
+          MessageStatus.read,
+          MessageStatus.delivered,
+          MessageStatus.delivered,
+        ]),
+      );
+
+      // Nothing to ask for any more.
+      final asked = chats.statusesAsked.length;
+      await wait(tester, 20);
+      expect(chats.statusesAsked, hasLength(asked));
+
+      // That they were read, a push says.
+      chats.reached('k', MessageStatus.read);
+      push.arrive({
+        'msg_type': '11',
+        'action': 'messages_read',
+        'chatId': 'k',
+        'silent': 'true',
+      });
+      await wait(tester, 1);
+      expect(shown(tester), everyElement(MessageStatus.read));
+      expect(shown(tester), hasLength(3));
+    });
+
+    testWidgets('the chat list asks while a last message is not delivered', (
+      tester,
+    ) async {
+      final chats = serving([said('c', 30)]);
+      // The one other chat whose last message is still on its way.
+      chats.reached('c5', MessageStatus.delivered);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      expect(shown(tester, tile()), [MessageStatus.sent]);
+      chats.reached('k', MessageStatus.delivered);
+      await wait(tester, 10);
+      expect(shown(tester, tile()), [MessageStatus.delivered]);
+
+      // Not once they all are, nor on another tab.
+      var asked = chats.listsAsked;
+      await wait(tester, 30);
+      expect(chats.listsAsked, asked);
+      chats.serve(const Chat(id: 'k', user: sunil), [said('c', 30)]);
+      unawaited(_container(tester).read(chatsProvider.notifier).refresh());
+      await wait(tester, 1);
+      expect(shown(tester, tile()), [MessageStatus.sent]);
+      await tester.tap(find.text('Calls'));
+      await tester.pumpAndSettle();
+      asked = chats.listsAsked;
+      await wait(tester, 30);
+      expect(chats.listsAsked, asked);
+      await tester.tap(find.text('Chats'));
+      await tester.pumpAndSettle();
+      await wait(tester, 10);
+      expect(chats.listsAsked, greaterThan(asked));
+    });
+
+    testWidgets('messages that come while the app is in the background are '
+        'read only once it is back', (tester) async {
+      final chats = serving([said('c', 30, isMe: false)]);
+      final auth = await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      expect(chats.read['k'], ['c']);
+
+      // Reading a PDF in another app, which doesn't lock this one.
+      await _container(
+        tester,
+      ).read(authProvider.notifier).keepUnlockedWhileAway(() async => true);
+      for (final state in [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      chats.receive('k', said('d', 40, isMe: false));
+      await tester.pump(const Duration(seconds: 30));
+      expect(chats.read['k'], ['c']);
+
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await wait(tester, 1);
+      expect(auth.locks, 0);
+      expect(find.text('Message d'), findsOneWidget);
+      expect(chats.read['k'], ['c', 'd']);
+    });
   });
 
   group('favourite chats', () {

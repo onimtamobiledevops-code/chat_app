@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/foreground.dart';
 import '../../../data/models/models.dart';
 import '../../../data/models/status_models.dart';
 import '../../../shared/widgets/app_logo.dart';
@@ -35,8 +38,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   // Purely local UI state, so it stays out of Riverpod.
   int _tab = 0;
   static const _statusTab = 1;
+
+  /// How often the list asks whether a message got its second tick.
+  static const _ticksEvery = Duration(seconds: 10);
   final _searchController = TextEditingController();
   late final AppLifecycleListener _lifecycle;
+  late final Timer _ticks;
 
   @override
   void initState() {
@@ -52,15 +59,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.read(statusesProvider.notifier).refresh();
       _openRequested();
     });
-    // Back from a picker or another app without locking: new statuses
-    // only show when asked for (MOBILE_INTEGRATION §6).
+    // Back from a picker or another app without locking: new statuses and
+    // ticks only show when asked for (MOBILE_INTEGRATION §6, §8).
     _lifecycle = AppLifecycleListener(
       onShow: () {
         if (mounted && (ref.read(authProvider).value?.canUseApp ?? false)) {
           ref.read(statusesProvider.notifier).refresh();
+          ref.read(chatsProvider.notifier).refresh();
         }
       },
     );
+    _ticks = Timer.periodic(_ticksEvery, (_) => _refreshTicks());
+  }
+
+  /// No push says that a message was delivered (MOBILE_INTEGRATION §8), so
+  /// while the list is on screen this asks, if it shows one that isn't.
+  void _refreshTicks() {
+    if (!mounted || _tab != 0 || !isAppInForeground) return;
+    if (!(ModalRoute.isCurrentOf(context) ?? true)) return;
+    final chats = ref.read(filteredChatsProvider).value ?? const [];
+    if (chats.any((chat) => chat.lastMessage?.isUndelivered ?? false)) {
+      ref.read(chatsProvider.notifier).refresh();
+    }
   }
 
   /// The chat of a notification the user tapped, maybe before unlocking.
@@ -85,6 +105,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   void dispose() {
+    _ticks.cancel();
     _lifecycle.dispose();
     _searchController.dispose();
     super.dispose();

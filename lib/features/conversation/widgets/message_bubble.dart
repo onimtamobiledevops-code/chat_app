@@ -304,7 +304,7 @@ class MessageBubble extends StatelessWidget {
   static Color _linkColor(BuildContext context) =>
       context.isDark ? const Color(0xFF64B5F6) : const Color(0xFF1565C0);
 
-  /// "edited · 9:41 AM", with ticks on the user's own.
+  /// "edited · 9:41 AM", with ticks on the user's own, unless deleted.
   Widget _meta(Color color) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -314,7 +314,7 @@ class MessageBubble extends StatelessWidget {
         formatClock(message.time),
         style: TextStyle(color: color, fontSize: 11),
       ),
-      if (message.isMe) ...[
+      if (message.hasTicks) ...[
         const SizedBox(width: 3),
         StatusTicks(status: message.status, color: color),
       ],

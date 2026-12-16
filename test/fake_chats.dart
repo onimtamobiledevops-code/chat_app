@@ -233,8 +233,12 @@ class DummyChatRepository implements ChatRepository {
   /// The messages marked read, by chat.
   final read = <String, List<String>>{};
 
+  /// How many times the chat list was asked for.
+  int listsAsked = 0;
+
   @override
   Future<List<Chat>> fetchChats() async {
+    listsAsked++;
     await Future.delayed(_latency);
     return [
       for (final chat in _chats.values)
@@ -266,7 +270,38 @@ class DummyChatRepository implements ChatRepository {
       ], deleteForEveryoneMinutes: deleteForEveryoneMinutes);
 
   @override
-  Future<List<Message>> fetchNewer(String chatId, int after) async => const [];
+  Future<List<Message>> fetchNewer(String chatId, int after) async => [
+    for (final message in _messages[chatId] ?? const <Message>[])
+      if ((message.cursor ?? 0) > after) message,
+  ];
+
+  /// What [fetchStatuses] was asked for, for tests.
+  final statusesAsked = <(String, int)>[];
+
+  @override
+  Future<Map<String, MessageStatus>> fetchStatuses(
+    String chatId,
+    int after,
+  ) async {
+    statusesAsked.add((chatId, after));
+    return {
+      for (final message in await fetchNewer(chatId, after))
+        message.id: message.status,
+    };
+  }
+
+  /// The user's messages in [chatId] got to someone's device, or were read.
+  void reached(String chatId, MessageStatus status) {
+    for (final message in [...?_messages[chatId]]) {
+      if (message.isMe) _replace(chatId, message.id, (m) => m.reached(status));
+    }
+    for (final chats in [_chats, _hidden]) {
+      final chat = chats[chatId], last = chat?.lastMessage;
+      if (chat != null && last != null && last.isMe) {
+        chats[chatId] = chat.copyWith(lastMessage: last.reached(status));
+      }
+    }
+  }
 
   @override
   Future<Message?> fetchMessage(String chatId, String messageId) async =>

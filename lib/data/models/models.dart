@@ -943,6 +943,26 @@ class Message {
   /// Decrypted, sent and not deleted: can be replied to, forwarded, etc.
   bool get isReadable => kind == MessageKind.text;
 
+  /// Ticks are for the user's own messages, but not deleted ones
+  /// (MOBILE_INTEGRATION §8 "Delivery and read ticks").
+  bool get hasTicks =>
+      isMe && (kind == MessageKind.text || kind == MessageKind.locked);
+
+  /// The server has it, but it hasn't reached anyone's device yet.
+  bool get isUndelivered => hasTicks && status == MessageStatus.sent;
+
+  /// With the ticks [status] means, unless it got further already: an
+  /// answer from before can come after a newer one.
+  Message reached(MessageStatus status) {
+    final isOlder =
+        const {
+          MessageStatus.delivered,
+          MessageStatus.read,
+        }.contains(this.status) &&
+        status.index < this.status.index;
+    return isOlder || status == this.status ? this : copyWith(status: status);
+  }
+
   /// A call's line, e.g. "📞 Missed voice call": shown with its time.
   bool get isCallLine =>
       kind == MessageKind.system && (systemEvent?.startsWith('call_') ?? false);

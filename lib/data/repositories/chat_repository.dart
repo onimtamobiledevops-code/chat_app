@@ -46,6 +46,10 @@ abstract class ChatRepository {
   /// Everything newer than [after], to catch up.
   Future<List<Message>> fetchNewer(String chatId, int after);
 
+  /// How far each message newer than [after] got, by id: no push says that
+  /// one was delivered. Nothing is decrypted.
+  Future<Map<String, MessageStatus>> fetchStatuses(String chatId, int after);
+
   /// One message, e.g. after a push says it changed. `null` if it was
   /// deleted for good or hidden.
   Future<Message?> fetchMessage(String chatId, String messageId);
@@ -190,6 +194,7 @@ class ChatWBeeChatRepository implements ChatRepository {
                 ...last,
                 'messageId': last['id'],
                 if (last['isRead'] == true) 'read': true,
+                if (last['isDelivered'] == true) 'delivered': true,
               },
               chatId,
               account,
@@ -270,6 +275,16 @@ class ChatWBeeChatRepository implements ChatRepository {
     return User.fromJson(other);
   }
 
+  /// Its ticks (MOBILE_INTEGRATION §8). In a group, as soon as one member
+  /// has it, or has read it.
+  static MessageStatus _statusOf(Map<String, dynamic> json) {
+    final seen = (json['seenBy'] as List?)?.isNotEmpty ?? false;
+    if (json['read'] == true || seen) return MessageStatus.read;
+    return json['delivered'] == true
+        ? MessageStatus.delivered
+        : MessageStatus.sent;
+  }
+
   /// Turns a message from the API into what the app shows, decrypting it
   /// with this device's envelope or the history copy. A chat list
   /// [isPreview] has no `editedAt`, so any remembered text will do.
@@ -285,10 +300,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     final senderId = json['senderId'] as String?;
     final isMe = senderId == account.user.id;
     final time = _time(json['timestamp']) ?? DateTime.now();
-    final seen = (json['seenBy'] as List?)?.isNotEmpty ?? false;
-    final status = json['read'] == true || seen
-        ? MessageStatus.read
-        : MessageStatus.sent;
+    final status = _statusOf(json);
     final type = json['type'] as String?;
     final isEdited = json['isEdited'] == true;
     final replyToId = json['replyToMessageId'] as String?;
@@ -473,6 +485,21 @@ class ChatWBeeChatRepository implements ChatRepository {
       unawaited(_e2ee.checkSecurityCodes(account, chatId));
     }
     return messages;
+  }
+
+  @override
+  Future<Map<String, MessageStatus>> fetchStatuses(
+    String chatId,
+    int after,
+  ) async {
+    final body = await _api.get(
+      '/chats/${pathSegment(chatId)}/messages?after=$after&limit=100',
+    );
+    return {
+      for (final message in body['messages'] as List? ?? const [])
+        if (message case {'messageId': final String id})
+          id: _statusOf(message.cast()),
+    };
   }
 
   Future<List<Message>> _messages(

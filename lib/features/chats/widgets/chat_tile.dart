@@ -143,8 +143,7 @@ class ChatTile extends ConsumerWidget {
                   Row(
                     children: [
                       if (last != null &&
-                          last.isMe &&
-                          last.kind == MessageKind.text &&
+                          last.hasTicks &&
                           reaction == null &&
                           !typing) ...[
                         StatusTicks(status: last.status),

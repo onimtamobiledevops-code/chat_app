@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/utils/foreground.dart';
 import '../../data/repositories/profile_repository.dart';
 
 /// Shows this user online while the app is open on this phone
@@ -39,7 +40,7 @@ class PresenceHeartbeat {
   /// answered from the lock screen): that would show the user online
   /// while they aren't.
   void start() {
-    if (_beat != null || !_inForeground) return;
+    if (_beat != null || !isAppInForeground) return;
     _beat = Timer.periodic(every, (_) => unawaited(_say(true)));
     _connected = true;
     _network = _networkChanges().listen(
@@ -82,14 +83,6 @@ class PresenceHeartbeat {
       debugPrint('Presence update failed: $e');
     }
   });
-
-  static bool get _inForeground =>
-      switch (WidgetsBinding.instance.lifecycleState) {
-        AppLifecycleState.hidden ||
-        AppLifecycleState.paused ||
-        AppLifecycleState.detached => false,
-        _ => true,
-      };
 }
 
 /// The phone's network changing, e.g. Wi-Fi coming back. Tests put a
