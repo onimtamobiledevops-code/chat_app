@@ -1,6 +1,20 @@
 import 'package:flutter/material.dart';
 
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
 
 String formatClock(DateTime t) {
   final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
@@ -19,6 +33,11 @@ String formatChatTime(DateTime t) {
   if (diff < 7) return _weekdays[t.weekday - 1];
   return '${t.day}/${t.month}/${t.year % 100}';
 }
+
+/// A day and time that may be ahead, e.g. "Sat 19 Dec, 10:00 PM".
+String formatDateTime(DateTime t) =>
+    '${_weekdays[t.weekday - 1]} ${t.day} ${_months[t.month - 1]}, '
+    '${formatClock(t)}';
 
 String formatDayHeader(DateTime t) {
   final label = formatChatTime(t);

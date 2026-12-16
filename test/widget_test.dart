@@ -4707,6 +4707,62 @@ void main() {
       expect(find.textContaining('last seen today'), findsOneWidget);
     });
 
+    testWidgets("an admin's notices come and go above the chats, also while "
+        'a chat is open', (tester) async {
+      var notices = <Map<String, Object?>>[];
+      final source = FakeRealtimeSource();
+      await _pumpApp(
+        tester,
+        realtime: source,
+        api: ApiClient(
+          httpClient: MockClient(
+            (request) async => http.Response(
+              jsonEncode({
+                'success': true,
+                if (request.url.path.endsWith('/auth/firebase-token'))
+                  'token': 'custom-token',
+                if (request.url.path.endsWith('/notices')) 'notices': notices,
+              }),
+              200,
+            ),
+          ),
+        ),
+      );
+      await _login(tester);
+      final banner = find.text('Scheduled maintenance');
+      expect(find.text('Messages'), findsOneWidget);
+      expect(banner, findsNothing);
+
+      notices = [
+        {
+          'id': 3,
+          'severity': 'warning',
+          'title': 'Scheduled maintenance',
+          'message': 'Back soon.',
+        },
+      ];
+      source.setDocument('appLive/notices', {'version': 1});
+      await tester.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      expect(
+        tester.getTopLeft(banner).dy,
+        lessThan(tester.getTopLeft(find.byType(ChatTile).first).dy),
+      );
+
+      // Switched off meanwhile: gone on the way back to the list.
+      await tester.tap(find.text('Kasun Silva').last);
+      await tester.pumpAndSettle();
+      notices = [];
+      source.setDocument('appLive/notices', {'version': 2});
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Messages'), findsOneWidget);
+      expect(banner, findsNothing);
+      // Lets the chat list reload.
+      await tester.pump(const Duration(seconds: 1));
+    });
+
     testWidgets('a call rings from Firestore, and once only when its push '
         'follows', (tester) async {
       final source = FakeRealtimeSource();

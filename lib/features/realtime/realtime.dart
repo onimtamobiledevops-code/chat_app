@@ -225,6 +225,16 @@ class Realtime {
     () => _source.document('callSignals/$phone'),
   ).where(_fresh).map((data) => PushEvent.fromData(data!));
 
+  /// How often the server's notices changed since this was listened to:
+  /// 0 at first, and one more each time.
+  Stream<int> noticeChanges() {
+    var changes = 0;
+    // The document holds only a counter, not the notices themselves.
+    return _watch(
+      () => _source.document('appLive/notices'),
+    ).map((_) => changes++);
+  }
+
   static bool _fresh(Map<String, dynamic>? data) {
     final sentAt = switch (data?['sentAt']) {
       final num ms => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
