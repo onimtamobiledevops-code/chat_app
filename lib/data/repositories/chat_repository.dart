@@ -110,7 +110,8 @@ abstract class ChatRepository {
 
   Future<void> unmute(String chatId);
 
-  /// Hidden chats come back when a new message arrives.
+  /// Takes the chat off the list until it's unhidden. New messages in it
+  /// come silently meanwhile.
   Future<void> hide(String chatId);
 
   /// Puts a hidden chat back on the list.

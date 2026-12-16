@@ -4052,11 +4052,18 @@ void main() {
   });
 
   testWidgets('a hidden chat waits under "Hidden chats", opens from there, '
-      'and comes back on Undo, when unhidden or with a new message', (
+      'and comes back on Undo or when unhidden, not with a new message', (
     tester,
   ) async {
     final chats = DummyChatRepository(DummyChatSource());
-    await _pumpApp(tester, chats: chats);
+    final push = FakePushService();
+    final notifications = FakeMessageNotifications();
+    await _pumpApp(
+      tester,
+      chats: chats,
+      push: push,
+      notifications: notifications,
+    );
     await _login(tester);
     Finder tile(String name) =>
         find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
@@ -4064,6 +4071,7 @@ void main() {
     Future<void> hide(String name) async {
       await tester.longPress(tile(name));
       await tester.pumpAndSettle();
+      expect(find.text('Hidden and silent until you unhide it'), findsOne);
       await tester.tap(find.text('Hide chat'));
       await tester.pumpAndSettle();
       expect(tile(name), findsNothing);
@@ -4114,16 +4122,76 @@ void main() {
     expect(find.text('Nimali Perera is back in your chats'), findsOneWidget);
     expect(tile('Nimali Perera'), findsNothing);
 
-    // A new message brings the group back too.
-    chats.receive(team);
+    // A new message shows there at once, and nowhere else.
+    Future<void> receive(String id, String text) async {
+      chats.receive(
+        team,
+        Message(
+          id: id,
+          text: text,
+          time: DateTime.now(),
+          isMe: false,
+          senderId: '2',
+          senderName: 'Kasun Silva',
+        ),
+      );
+      push.arrive({
+        'msg_type': '11',
+        'action': 'new_message',
+        'chatId': team,
+        'messageId': id,
+        'senderId': '2',
+        'senderName': 'Kasun Silva',
+        'silent': 'true',
+      });
+      await tester.pump(const Duration(milliseconds: 400)); // refreshed
+      await tester.pumpAndSettle();
+    }
+
+    // Its line in the list says "typing…" all along.
+    Chat shown() => tester.widget<ChatTile>(tile('Team Ballys')).chat;
+    final unread = shown().unreadCount;
+    await receive('new1', 'Heta meeting eka 9ta');
+    expect(shown().lastMessage!.text, 'Heta meeting eka 9ta');
+    expect(shown().unreadCount, unread + 1);
+    expect(notifications.shown, isEmpty);
+
+    // Writing in it doesn't bring it back either.
+    await tester.pump(const Duration(seconds: 5)); // the snack bar goes
+    await tester.pumpAndSettle();
+    await tester.tap(tile('Team Ballys'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Hari');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump(const Duration(milliseconds: 400)); // sent
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 400)); // refreshed
+    await tester.pumpAndSettle();
+    expect(shown().lastMessage!.text, 'Hari');
+
     await tester.pageBack();
     await tester.pump(const Duration(milliseconds: 400)); // refreshed
     await tester.pumpAndSettle();
     expect(tile('Nimali Perera'), findsOneWidget);
-    expect(tile('Team Ballys'), findsOneWidget);
+    expect(tile('Team Ballys'), findsNothing);
+    await receive('new2', 'Amathaka karanna epa');
+    expect(tile('Team Ballys'), findsNothing);
+    expect(notifications.shown, isEmpty);
 
+    // Only the user does.
     await openHidden();
+    expect(shown().lastMessage!.text, 'Amathaka karanna epa');
+    await tester.longPress(tile('Team Ballys'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unhide chat'));
+    await tester.pumpAndSettle();
     expect(find.text('No hidden chats'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 400)); // refreshed
+    await tester.pumpAndSettle();
+    expect(tile('Team Ballys'), findsOneWidget);
   });
 
   testWidgets('blocking someone takes their chat off the list and closes it '

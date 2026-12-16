@@ -317,8 +317,10 @@ class DummyChatRepository implements ChatRepository {
       time: DateTime.now(),
     );
     _messages.putIfAbsent(chatId, () => []).add(sent);
-    final chat = _chats[chatId];
-    if (chat != null) _chats[chatId] = chat.copyWith(lastMessage: sent);
+    for (final chats in [_chats, _hidden]) {
+      final chat = chats[chatId];
+      if (chat != null) chats[chatId] = chat.copyWith(lastMessage: sent);
+    }
     return sent;
   }
 
@@ -457,8 +459,16 @@ class DummyChatRepository implements ChatRepository {
     if (chat != null) _chats[chatId] = chat;
   }
 
-  /// A new message brings a hidden chat back, as on the server.
-  void receive(String chatId) => unhide(chatId);
+  /// Someone wrote [message]. A hidden chat stays hidden, as on the server.
+  void receive(String chatId, Message message) {
+    _messages.putIfAbsent(chatId, () => []).add(message);
+    final chats = _hidden.containsKey(chatId) ? _hidden : _chats;
+    final chat = chats[chatId]!;
+    chats[chatId] = chat.copyWith(
+      lastMessage: message,
+      unreadCount: chat.unreadCount + 1,
+    );
+  }
 
   /// The user left [chatId], a group: it's on neither list.
   void left(String chatId) {

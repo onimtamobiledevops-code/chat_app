@@ -29,6 +29,17 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
   @override
   Future<List<Chat>> fetch() => _repository.fetchChats();
 
+  /// Fetches the list again, as something happened in [chatId]. If that's
+  /// one of the Hidden chats it stays there (MOBILE_INTEGRATION §7), so
+  /// they're fetched again too.
+  Future<void> refreshFor(String? chatId) async {
+    final hidden = _hidden;
+    await Future.wait([
+      refresh(),
+      if (hidden != null && hidden.lists(chatId)) hidden.refresh(),
+    ]);
+  }
+
   void _updateChat(String chatId, Chat Function(Chat) update) {
     final chats = shown;
     if (chats == null) return;
@@ -146,8 +157,8 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
 
   Chat? _chat(String chatId) => shown?.where((c) => c.id == chatId).firstOrNull;
 
-  /// Hides the chat, on all the user's devices, until a new message
-  /// arrives in it. It's under Hidden chats meanwhile.
+  /// Hides the chat, on all the user's devices, until it's unhidden. It's
+  /// under Hidden chats meanwhile, and its new messages come silently.
   Future<void> hide(String chatId) async {
     final asked = session;
     final before = state.value;
@@ -213,8 +224,8 @@ final chatNoticesProvider = Provider<Map<String, ChatNotice>>((ref) {
 });
 
 /// The chats the user hid (MOBILE_INTEGRATION §7), fetched when first
-/// needed: for the Hidden chats screen, or to open one of them. Each comes
-/// back to the chat list when a new message arrives in it.
+/// needed: for the Hidden chats screen, or to open one of them. They stay
+/// hidden, whoever writes in them, until they're unhidden.
 class HiddenChatsNotifier extends AsyncNotifier<List<Chat>>
     with UnlockedData<List<Chat>> {
   @override
@@ -241,10 +252,12 @@ class HiddenChatsNotifier extends AsyncNotifier<List<Chat>>
     if (chats != null) show(_withBlock(chats, userId, blocked));
   }
 
+  bool lists(String? chatId) => shown?.any((c) => c.id == chatId) ?? false;
+
   /// No longer hidden: unhidden, deleted or left. Whether it was listed.
   bool forget(String chatId) {
     final chats = shown;
-    if (chats == null || !chats.any((c) => c.id == chatId)) return false;
+    if (chats == null || !lists(chatId)) return false;
     show([
       for (final c in chats)
         if (c.id != chatId) c,

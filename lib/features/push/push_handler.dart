@@ -137,7 +137,7 @@ void _handle(Ref ref, PushEvent event) {
     // The chat's "Join" banner, and the call's line in the chat.
     if (chatId != null) ref.invalidate(activeCallProvider(chatId));
     if (const {'23', '25'}.contains(event.data['msg_type'])) {
-      ref.read(chatsProvider.notifier).refresh();
+      ref.read(chatsProvider.notifier).refreshFor(chatId);
     }
     return;
   }
@@ -146,7 +146,7 @@ void _handle(Ref ref, PushEvent event) {
 
   switch (event.action) {
     case 'new_message' || 'mention':
-      ref.read(chatsProvider.notifier).refresh();
+      ref.read(chatsProvider.notifier).refreshFor(chatId);
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).catchUp();
       }
@@ -158,7 +158,7 @@ void _handle(Ref ref, PushEvent event) {
         'message_reaction':
       _refreshMessage(ref, chatId, event.messageId);
     case 'messages_read':
-      ref.read(chatsProvider.notifier).refresh();
+      ref.read(chatsProvider.notifier).refreshFor(chatId);
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).reloadLatest();
       }
@@ -184,7 +184,7 @@ void _handle(Ref ref, PushEvent event) {
     case 'group_announcement' || 'group_welcome' || 'group_admin_message':
       // From ChatWBee: an alert, and a silent copy to refresh the chat. No
       // one joined or left.
-      ref.read(chatsProvider.notifier).refresh();
+      ref.read(chatsProvider.notifier).refreshFor(chatId);
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).catchUp();
       }
@@ -201,7 +201,7 @@ void _handle(Ref ref, PushEvent event) {
       // members change the devices messages are encrypted for.
       ref.read(e2eeRepositoryProvider).forgetChatDevices();
       if (chatId != null) ref.invalidate(groupProvider(chatId));
-      ref.read(chatsProvider.notifier).refresh();
+      ref.read(chatsProvider.notifier).refreshFor(chatId);
       if (isOpen(chatId)) {
         ref.read(conversationProvider(chatId!).notifier).catchUp();
       }
@@ -304,5 +304,5 @@ Future<void> _refreshMessage(Ref ref, String? chatId, String? messageId) async {
       debugPrint('Reading message $messageId failed: $e');
     }
   }
-  ref.read(chatsProvider.notifier).refresh();
+  ref.read(chatsProvider.notifier).refreshFor(chatId);
 }

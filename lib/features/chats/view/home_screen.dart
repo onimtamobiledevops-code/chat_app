@@ -153,9 +153,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ListTile(
                 leading: const Icon(Icons.visibility_off_outlined),
                 title: const Text('Hide chat'),
-                subtitle: const Text(
-                  'It comes back when a new message arrives',
-                ),
+                subtitle: const Text('Hidden and silent until you unhide it'),
                 onTap: () => Navigator.of(context).pop('hide'),
               ),
               if (!chat.isGroup && chat.user.id != myId)

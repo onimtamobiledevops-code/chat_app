@@ -9,8 +9,8 @@ import '../providers/chats_provider.dart';
 import '../widgets/chat_actions.dart';
 import '../widgets/chat_tile.dart';
 
-/// The chats the user hid (MOBILE_INTEGRATION §7). Each goes back to the
-/// chat list when it's unhidden here, or when a new message arrives in it.
+/// The chats the user hid (MOBILE_INTEGRATION §7). Each stays here, with
+/// its new messages, until it's unhidden.
 class HiddenChatsScreen extends ConsumerStatefulWidget {
   const HiddenChatsScreen({super.key});
 
@@ -22,7 +22,8 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
   @override
   void initState() {
     super.initState();
-    // Fetched before: again, as new messages may have brought chats back.
+    // Fetched before: again, for what's new in them, and for chats hidden or
+    // unhidden on another device.
     final fetched = ref.exists(hiddenChatsProvider);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && fetched) _refresh();
@@ -37,10 +38,8 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
         builder: (_) => ChatScreen(chatId: chat.id, peer: chat.user),
       ),
     );
-    if (!mounted) return;
-    // A message sent there brings it back to the list.
-    ref.read(chatsProvider.notifier).refresh();
-    _refresh();
+    // What was read or sent there.
+    if (mounted) _refresh();
   }
 
   Future<void> _unhide(Chat chat) async {
@@ -106,7 +105,8 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
     final hidden = ref.watch(hiddenChatsProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final favourites = ref.watch(favouritesProvider).value ?? const {};
-    // Those a new message brought back are on the chat list now.
+    // Those unhidden meanwhile, maybe on another device, are on the chat
+    // list now.
     final listed = {
       for (final chat in ref.watch(chatsProvider).value ?? const <Chat>[])
         chat.id,
@@ -130,8 +130,9 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
                       child: Text(
-                        'These chats go back to your list when a new message '
-                        'arrives. Touch and hold one to unhide it.',
+                        "These chats stay hidden, and don't alert you, when "
+                        'new messages arrive. Touch and hold one to unhide '
+                        'it.',
                         style: TextStyle(color: context.subtext, height: 1.4),
                       ),
                     )
@@ -200,7 +201,7 @@ class _NoHiddenChats extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               'Touch and hold a chat in your list and choose "Hide chat". '
-              'It comes back when a new message arrives.',
+              'It stays here, without alerts, until you unhide it.',
               style: TextStyle(color: context.subtext, height: 1.4),
               textAlign: TextAlign.center,
             ),
