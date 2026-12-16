@@ -11,6 +11,9 @@ class AppColors {
   static const darkText = Color(0xFFF1F2F6);
   static const darkSubtext = Color(0xFF8A8FA3);
 
+  /// The star on a favourite chat.
+  static const favourite = Color(0xFFEAB308);
+
   static const avatarPalette = [
     Color(0xFFF97316),
     Color(0xFF06B6D4),

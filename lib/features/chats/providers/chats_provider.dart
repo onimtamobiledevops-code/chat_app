@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
+import '../../../data/sources/favourites_store.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/unlocked_data.dart';
 
@@ -281,18 +282,67 @@ final searchQueryProvider = NotifierProvider<SearchQueryNotifier, String>(
   SearchQueryNotifier.new,
 );
 
-/// The chat list's chips, as on WhatsApp: every chat, those with unread
-/// messages, or groups. The ChatWBee chat isn't one of those to the user.
+/// The ids of the user's favourite chats, kept on this phone (MOBILE_INTEGRATION
+/// §7 "Favourites"). A favourite that isn't listed, e.g. a hidden or
+/// deleted chat, is still one if the chat comes back.
+class FavouritesNotifier extends AsyncNotifier<Set<String>>
+    with UnlockedData<Set<String>> {
+  FavouritesStore get _store => ref.read(favouritesStoreProvider);
+
+  String? get _myId => ref.read(authProvider).value?.user.id;
+
+  @override
+  Set<String> get nothing => const {};
+
+  @override
+  Future<Set<String>> fetch() async {
+    final myId = _myId;
+    return myId == null ? nothing : _store.read(myId);
+  }
+
+  Future<void> set(String chatId, {required bool favourite}) async {
+    final myId = _myId;
+    final asked = session;
+    Set<String> changed(Set<String> ids, bool add) => {
+      for (final id in ids)
+        if (id != chatId) id,
+      if (add) chatId,
+    };
+    // Maybe still being read, just after unlocking.
+    final ids = changed(await future, favourite);
+    if (myId == null || !isStill(asked)) return;
+    show(ids);
+    try {
+      await _store.write(myId, ids);
+    } catch (_) {
+      final now = shown;
+      if (now != null && isStill(asked)) show(changed(now, !favourite));
+      rethrow;
+    }
+  }
+}
+
+final favouritesProvider =
+    AsyncNotifierProvider<FavouritesNotifier, Set<String>>(
+      FavouritesNotifier.new,
+    );
+
+/// The chat list's chips, as on WhatsApp and ChatWBee Web: every chat,
+/// those with unread messages, the user's favourites, or groups. The
+/// ChatWBee chat isn't a group to the user.
 enum ChatFilter {
   all,
   unread,
+  favourites,
   groups;
 
-  bool keeps(Chat chat) => switch (this) {
-    all => true,
-    unread => chat.unreadCount > 0,
-    groups => chat.isGroup && !chat.isSystem,
-  };
+  bool keeps(Chat chat, {Set<String> favouriteIds = const {}}) =>
+      switch (this) {
+        all => true,
+        unread => chat.unreadCount > 0,
+        favourites => favouriteIds.contains(chat.id),
+        groups => chat.isGroup && !chat.isSystem,
+      };
 }
 
 class ChatFilterNotifier extends Notifier<ChatFilter> {
@@ -316,12 +366,13 @@ final chatFilterProvider = NotifierProvider<ChatFilterNotifier, ChatFilter>(
 final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   final query = ref.watch(searchQueryProvider).toLowerCase();
   final filter = ref.watch(chatFilterProvider);
+  final favourites = ref.watch(favouritesProvider).value ?? const {};
   return ref.watch(chatsProvider).whenData((chats) {
     final list = chats
         .where(
           (c) =>
               !c.isBlocked &&
-              filter.keeps(c) &&
+              filter.keeps(c, favouriteIds: favourites) &&
               (c.user.name.toLowerCase().contains(query) ||
                   c.user.id.contains(query)),
         )

@@ -107,59 +107,77 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<void> _chatMenu(Chat chat) async {
     final danger = Theme.of(context).colorScheme.error;
     final myId = ref.read(authProvider).value?.user.id;
+    final isFavourite =
+        ref.read(favouritesProvider).value?.contains(chat.id) ?? false;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      // As tall as its actions: more than half of a small phone.
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(
-                chat.isPinned
-                    ? Icons.push_pin_outlined
-                    : Icons.push_pin_rounded,
-              ),
-              title: Text(chat.isPinned ? 'Unpin chat' : 'Pin chat'),
-              onTap: () => Navigator.of(context).pop('pin'),
-            ),
-            ListTile(
-              leading: Icon(
-                chat.isMuted
-                    ? Icons.volume_up_outlined
-                    : Icons.volume_off_outlined,
-              ),
-              title: Text(
-                chat.isMuted ? 'Unmute notifications' : 'Mute notifications',
-              ),
-              subtitle: chat.isMuted ? Text(muteLabel(chat)) : null,
-              onTap: () => Navigator.of(context).pop('mute'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.visibility_off_outlined),
-              title: const Text('Hide chat'),
-              subtitle: const Text('It comes back when a new message arrives'),
-              onTap: () => Navigator.of(context).pop('hide'),
-            ),
-            if (!chat.isGroup && chat.user.id != myId)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: Icon(Icons.block_rounded, color: danger),
-                title: Text('Block', style: TextStyle(color: danger)),
-                onTap: () => Navigator.of(context).pop('block'),
+                leading: Icon(
+                  chat.isPinned
+                      ? Icons.push_pin_outlined
+                      : Icons.push_pin_rounded,
+                ),
+                title: Text(chat.isPinned ? 'Unpin chat' : 'Pin chat'),
+                onTap: () => Navigator.of(context).pop('pin'),
               ),
-            if (chat.canDelete)
               ListTile(
-                leading: Icon(Icons.delete_outline_rounded, color: danger),
-                title: Text('Delete chat', style: TextStyle(color: danger)),
-                onTap: () => Navigator.of(context).pop('delete'),
-              )
-            else if (chat.isGroup)
-              ListTile(
-                leading: Icon(Icons.logout_rounded, color: danger),
-                title: Text('Exit group', style: TextStyle(color: danger)),
-                onTap: () => Navigator.of(context).pop('exit'),
+                leading: Icon(
+                  isFavourite ? Icons.star_rounded : Icons.star_outline_rounded,
+                ),
+                title: Text(
+                  isFavourite ? 'Remove from favourites' : 'Add to favourites',
+                ),
+                onTap: () => Navigator.of(context).pop('favourite'),
               ),
-          ],
+              ListTile(
+                leading: Icon(
+                  chat.isMuted
+                      ? Icons.volume_up_outlined
+                      : Icons.volume_off_outlined,
+                ),
+                title: Text(
+                  chat.isMuted ? 'Unmute notifications' : 'Mute notifications',
+                ),
+                subtitle: chat.isMuted ? Text(muteLabel(chat)) : null,
+                onTap: () => Navigator.of(context).pop('mute'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.visibility_off_outlined),
+                title: const Text('Hide chat'),
+                subtitle: const Text(
+                  'It comes back when a new message arrives',
+                ),
+                onTap: () => Navigator.of(context).pop('hide'),
+              ),
+              if (!chat.isGroup && chat.user.id != myId)
+                ListTile(
+                  leading: Icon(Icons.block_rounded, color: danger),
+                  title: Text('Block', style: TextStyle(color: danger)),
+                  onTap: () => Navigator.of(context).pop('block'),
+                ),
+              if (chat.canDelete)
+                ListTile(
+                  leading: Icon(Icons.delete_outline_rounded, color: danger),
+                  title: Text('Delete chat', style: TextStyle(color: danger)),
+                  onTap: () => Navigator.of(context).pop('delete'),
+                )
+              else if (chat.isGroup)
+                ListTile(
+                  leading: Icon(Icons.logout_rounded, color: danger),
+                  title: Text('Exit group', style: TextStyle(color: danger)),
+                  onTap: () => Navigator.of(context).pop('exit'),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -185,6 +203,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ..showSnackBar(
         SnackBar(content: Text(text), action: action, persist: false),
       );
+    if (action == 'favourite') {
+      try {
+        await ref
+            .read(favouritesProvider.notifier)
+            .set(chat.id, favourite: !isFavourite);
+      } on Object catch (e) {
+        debugPrint('Favourite not saved: $e');
+        say("Couldn't save your favourites. Try again.");
+      }
+      return;
+    }
     try {
       if (action == 'pin') {
         await chats.setPinned(chat.id, !chat.isPinned);
@@ -231,6 +260,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final query = ref.watch(searchQueryProvider);
     final filter = ref.watch(chatFilterProvider);
     final unread = ref.watch(totalUnreadProvider);
+    final favourites = ref.watch(favouritesProvider).value ?? const {};
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final newStatuses = ref.watch(
       statusesProvider.select(
@@ -302,6 +332,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 child: ChatTile(
                                   chat: list[i],
                                   myId: myId,
+                                  isFavourite: favourites.contains(list[i].id),
                                   onTap: () => _open(list[i]),
                                   onLongPress: () => _chatMenu(list[i]),
                                 ),
@@ -560,7 +591,7 @@ class _SectionLabel extends StatelessWidget {
 }
 
 /// The chips above the chat list, as on WhatsApp: All, Unread (with how
-/// many chats have unread messages) and Groups.
+/// many chats have unread messages), Favourites and Groups.
 class _ChatFilters extends ConsumerWidget {
   const _ChatFilters();
 
@@ -599,6 +630,7 @@ class _ChatFilters extends ConsumerWidget {
           children: [
             chip(ChatFilter.all, 'All'),
             chip(ChatFilter.unread, unread > 0 ? 'Unread $unread' : 'Unread'),
+            chip(ChatFilter.favourites, 'Favourites'),
             chip(ChatFilter.groups, 'Groups'),
           ],
         ),
@@ -632,6 +664,11 @@ class _EmptyChats extends StatelessWidget {
         Icons.mark_chat_read_outlined,
         'No unread chats',
         "You're all caught up.",
+      ),
+      (_, ChatFilter.favourites) => (
+        Icons.star_outline_rounded,
+        'No favourites yet',
+        'Touch and hold a chat to add it to your favourites.',
       ),
       (_, ChatFilter.groups) => (
         Icons.groups_outlined,

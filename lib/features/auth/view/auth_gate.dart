@@ -73,7 +73,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     ref.listenManual(appSessionProvider, (_, _) => scheduleMicrotask(_forget));
   }
 
-  /// Forgets what the server told the app before it was locked or unlocked
+  /// Forgets what the app was told before it was locked or unlocked
   /// (UnlockedData), before the next frame: left to the next screen that
   /// shows it, they'd change while widgets are being built, which Flutter
   /// forbids.
@@ -81,6 +81,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (!mounted) return;
     for (final data in <ProviderBase<Object?>>[
       chatsProvider,
+      favouritesProvider,
       filteredChatsProvider,
       hiddenChatsProvider,
       callHistoryProvider,

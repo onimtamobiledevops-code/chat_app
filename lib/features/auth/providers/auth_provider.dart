@@ -7,6 +7,7 @@ import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
+import '../../../data/sources/favourites_store.dart';
 import '../../presence/presence_heartbeat.dart';
 import '../../realtime/typing_sender.dart';
 
@@ -157,7 +158,10 @@ class AuthNotifier extends AsyncNotifier<Account?> {
     try {
       await ref.read(sessionStorageProvider).forgetLinkKey();
       await e2ee.wipe();
-      if (erasePhone) await e2ee.forgetKeptKeyrings();
+      if (erasePhone) {
+        await e2ee.forgetKeptKeyrings();
+        await ref.read(favouritesStoreProvider).forget();
+      }
       await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {
       debugPrint('Could not clear encryption state: $e');
@@ -178,6 +182,7 @@ class AuthNotifier extends AsyncNotifier<Account?> {
       await ref.read(sessionStorageProvider).forgetLinkKey();
       await e2ee.wipe();
       await e2ee.forgetKeptKeyrings(userId: userId);
+      await ref.read(favouritesStoreProvider).forget(userId: userId);
       await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {
       debugPrint('Could not clear encryption state: $e');
