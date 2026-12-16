@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 import 'vault.dart';
@@ -14,15 +15,23 @@ import 'vault.dart';
 ///
 /// It belongs to one account ([ownerUserId]) and is wiped on logout.
 class E2eeStore extends SignalProtocolStore {
-  E2eeStore._(this._vault, Map<String, dynamic> json) {
+  E2eeStore._(this._vault, this._pushVault, Map<String, dynamic> json) {
     _load(json);
+    // From a version of the app that left none there.
+    if (ownerUserId != null) _savePushKeys();
   }
 
-  static Future<E2eeStore> open(JsonVault vault) async =>
-      E2eeStore._(vault, await vault.read());
+  /// [pushVault]: see [_savePushKeys].
+  static Future<E2eeStore> open(
+    JsonVault vault, {
+    JsonVault? pushVault,
+  }) async => E2eeStore._(vault, pushVault, await vault.read());
 
   final JsonVault _vault;
+  final JsonVault? _pushVault;
   final _writes = SerialQueue();
+  final _pushWrites = SerialQueue();
+  bool _pushKeysWaiting = false;
 
   String? ownerUserId;
   IdentityKeyPair? _identityKeyPair;
@@ -39,6 +48,23 @@ class E2eeStore extends SignalProtocolStore {
   int nextSignedPreKeyId = 1;
   int? currentSignedPreKeyId;
   DateTime? signedPreKeyCreatedAt;
+
+  /// The identity key of each contact's primary device, by user id: what
+  /// their security code stands for. It's another one after they reinstall
+  /// or change phones, but not when they link a browser.
+  final _primaries = <String, Uint8List>{};
+
+  /// When each contact's security code changed, oldest first, by user id.
+  final _codeChanges = <String, List<DateTime>>{};
+
+  static const _keepCodeChanges = 5;
+
+  /// Chats where someone wrote from a device not seen before: their
+  /// security codes are still to be looked at.
+  final chatsToCheck = <String>{};
+
+  /// Called when a contact's security code has changed.
+  void Function()? onCodeChanged;
 
   /// The keyring: history private key by version.
   final historyKeys = <int, Uint8List>{};
@@ -70,13 +96,83 @@ class E2eeStore extends SignalProtocolStore {
   Iterable<SignedPreKeyRecord> get signedPreKeyRecords =>
       _signedPreKeys.values.map(SignedPreKeyRecord.fromSerialized);
 
+  /// When each contact's security code changed, by user id.
+  Map<String, List<DateTime>> get codeChanges => {
+    for (final entry in _codeChanges.entries) entry.key: [...entry.value],
+  };
+
+  /// [userId]'s primary device has [identityKey]. Notes a change if it was
+  /// another one before.
+  Future<void> savePrimary(String userId, IdentityKey identityKey) async {
+    final serialized = identityKey.serialize();
+    final known = _primaries[userId];
+    if (known != null && _equal(known, serialized)) return;
+    _primaries[userId] = serialized;
+    if (known != null) _noteCodeChange(userId);
+    await save();
+  }
+
+  /// Whether a message from [address] comes from a device not seen before,
+  /// of someone whose primary device is known: it may be a new phone.
+  bool mayBeNewPrimary(SignalProtocolAddress address) =>
+      _primaries.containsKey(address.getName()) &&
+      !_identities.containsKey(address.toString());
+
+  /// The user's own devices don't count: the server says when those change.
+  void _noteCodeChange(String userId) {
+    if (userId == ownerUserId) return;
+    final changes = _codeChanges[userId] ??= [];
+    changes.add(clock.now());
+    if (changes.length > _keepCodeChanges) changes.removeAt(0);
+    onCodeChanged?.call();
+  }
+
   /// Forgets everything, e.g. on logout or when another account signs in.
   Future<void> wipe() async {
     _load(const {});
     await _writes.run(_vault.delete);
+    final pushVault = _pushVault;
+    if (pushVault == null) return;
+    await _pushWrites.run(() async {
+      try {
+        await pushVault.delete();
+      } on Object catch (e) {
+        debugPrint('Keys for notifications not deleted: $e');
+      }
+    });
   }
 
-  Future<void> save() => _writes.run(() => _vault.write(_toJson()));
+  Future<void> save() {
+    final saved = _writes.run(() => _vault.write(_toJson()));
+    _savePushKeys();
+    return saved;
+  }
+
+  /// iOS: what its Notification Service Extension needs to read a push goes
+  /// where it can, too (pushKeysVault): only to read, so the app's own
+  /// sessions stay the only ones that move on. Many saves in a row are
+  /// written as one. If it fails, notifications don't say what the message
+  /// does.
+  void _savePushKeys() {
+    final vault = _pushVault;
+    if (vault == null || _pushKeysWaiting) return;
+    _pushKeysWaiting = true;
+    _pushWrites.run(() async {
+      _pushKeysWaiting = false;
+      if (ownerUserId == null) return;
+      try {
+        await vault.write({
+          if (_identityKeyPair != null)
+            'identity': base64Encode(_identityKeyPair!.serialize()),
+          'preKeys': _encodeMap(_preKeys),
+          'signedPreKeys': _encodeMap(_signedPreKeys),
+          'sessions': _encodeMap(_sessions),
+        });
+      } on Object catch (e) {
+        debugPrint('Keys for notifications not saved: $e');
+      }
+    });
+  }
 
   // ───────────────────────── IdentityKeyStore ─────────────────────────
 
@@ -101,6 +197,15 @@ class E2eeStore extends SignalProtocolStore {
     final existing = _identities[key];
     if (existing != null && _equal(existing, serialized)) return false;
     _identities[key] = serialized;
+    if (existing != null) {
+      // The same device with new keys: it was reset.
+      final userId = address.getName();
+      final primary = _primaries[userId];
+      if (primary != null && _equal(primary, existing)) {
+        _primaries[userId] = serialized;
+      }
+      _noteCodeChange(userId);
+    }
     await save();
     return existing != null;
   }
@@ -278,6 +383,22 @@ class E2eeStore extends SignalProtocolStore {
     _identities
       ..clear()
       ..addAll(_decodeMap(json['identities']));
+    _primaries
+      ..clear()
+      ..addAll(_decodeMap(json['primaries']));
+    chatsToCheck
+      ..clear()
+      ..addAll((json['chatsToCheck'] as List? ?? const []).cast());
+    _codeChanges
+      ..clear()
+      ..addAll({
+        if (json['codeChanges'] case final Map changes)
+          for (final entry in changes.entries)
+            entry.key as String: [
+              for (final time in entry.value as List)
+                DateTime.parse(time as String).toLocal(),
+            ],
+      });
     historyKeys
       ..clear()
       ..addAll(_decodeMap(json['historyKeys']).map(_intKey));
@@ -305,6 +426,14 @@ class E2eeStore extends SignalProtocolStore {
     'signedPreKeys': _encodeMap(_signedPreKeys),
     'sessions': _encodeMap(_sessions),
     'identities': _encodeMap(_identities),
+    'primaries': _encodeMap(_primaries),
+    'chatsToCheck': [...chatsToCheck],
+    'codeChanges': {
+      for (final entry in _codeChanges.entries)
+        entry.key: [
+          for (final time in entry.value) time.toUtc().toIso8601String(),
+        ],
+    },
     'historyKeys': _encodeMap(historyKeys),
     'linkedDevices': _encodeMap(linkedDevices),
   };

@@ -31,6 +31,14 @@ class FakeServer {
   /// Another chat with the same two people, to forward to.
   static const otherChatId = '8b2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
 
+  /// The Signal device id of each user's phone, if not 1: another phone
+  /// gets another one.
+  final phones = <String, int>{};
+  int phoneOf(String userId) => phones[userId] ?? 1;
+
+  /// How many times a chat's devices were asked for.
+  int deviceFetches = 0;
+
   /// How many times a message was asked for with its history copy.
   int historyFetches = 0;
 
@@ -96,7 +104,7 @@ class FakeServer {
           'keyVersion': version,
           'publicKey': json['publicKey'],
           'signature': json['signature'],
-          'signerSignalDeviceId': 1,
+          'signerSignalDeviceId': phoneOf(userId),
         });
         myHistory
           ..current = version
@@ -131,7 +139,11 @@ class FakeServer {
           200,
           {
             'devices': [
-              {'deviceId': 'd-$userId', 'signalDeviceId': 1, 'role': 'primary'},
+              {
+                'deviceId': 'd-$userId',
+                'signalDeviceId': phoneOf(userId),
+                'role': 'primary',
+              },
               ...?otherDevices[userId],
             ],
           },
@@ -139,13 +151,14 @@ class FakeServer {
       case ('GET', '/chats/$chatId/devices') ||
           ('GET', '/chats/$otherChatId/devices'):
         final other = userId == alice ? bob : alice;
+        deviceFetches++;
         return (
           200,
           {
             'devices': [
               {
                 'userId': other,
-                'signalDeviceId': 1,
+                'signalDeviceId': phoneOf(other),
                 'registrationId': keys[other]?['registrationId'],
               },
             ],
@@ -181,7 +194,7 @@ class FakeServer {
         messages.add({
           'messageId': json['messageId'],
           'senderId': userId,
-          'senderSignalDeviceId': 1,
+          'senderSignalDeviceId': phoneOf(userId),
           'envelopes': envelopes,
           'history': copy,
           'mentions': ?json['mentions'],
@@ -256,7 +269,7 @@ class FakeServer {
           'messageId': target['messageId'],
           'chatId': target['chatId'],
           'senderId': userId,
-          'senderSignalDeviceId': 1,
+          'senderSignalDeviceId': phoneOf(userId),
           'envelopes': (target['envelopes'] as List).cast<Map>(),
           'history': (target['history'] as Map).cast<String, dynamic>(),
         });
@@ -277,7 +290,7 @@ class FakeServer {
         {
           'devices': [
             {
-              'signalDeviceId': 1,
+              'signalDeviceId': phoneOf(owner),
               'registrationId': theirs['registrationId'],
               'identityKey': theirs['identityKey'],
               'signedPreKey': theirs['signedPreKey'],
@@ -366,25 +379,32 @@ class _History {
   };
 }
 
-Account _account(String userId, {DeviceRole role = DeviceRole.primary}) =>
-    Account(
-      user: User(id: userId, name: userId),
-      status: AccountStatus.approved,
-      device: DeviceStatus(
-        signalDeviceId: 1,
-        role: role,
-        pinStatus: PinStatus.unlocked,
-      ),
-    );
+Account _account(
+  String userId, {
+  DeviceRole role = DeviceRole.primary,
+  int signalDeviceId = 1,
+}) => Account(
+  user: User(id: userId, name: userId),
+  status: AccountStatus.approved,
+  device: DeviceStatus(
+    signalDeviceId: signalDeviceId,
+    role: role,
+    pinStatus: PinStatus.unlocked,
+  ),
+);
 
-E2eeRepository _phone(FakeServer server, String userId, {MemoryVault? kept}) =>
-    E2eeRepository(
-      api: server.clientFor(userId),
-      sessionStorage: SessionStorage(),
-      storeVault: MemoryVault(),
-      cacheVault: MemoryVault(),
-      keptKeyringVault: kept ?? MemoryVault(),
-    );
+E2eeRepository _phone(
+  FakeServer server,
+  String userId, {
+  MemoryVault? kept,
+  MemoryVault? store,
+}) => E2eeRepository(
+  api: server.clientFor(userId),
+  sessionStorage: SessionStorage(),
+  storeVault: store ?? MemoryVault(),
+  cacheVault: MemoryVault(),
+  keptKeyringVault: kept ?? MemoryVault(),
+);
 
 /// What the server does when [userId]'s primary logs out: its keys go,
 /// and the history key it signed is retired.
@@ -407,7 +427,7 @@ Future<Map<String, dynamic>?> _read(
     chatId: message['chatId'] as String? ?? FakeServer.chatId,
     messageId: message['messageId'] as String,
     senderId: message['senderId'] as String,
-    senderSignalDeviceId: 1,
+    senderSignalDeviceId: message['senderSignalDeviceId'] as int,
     envelope: envelope ? (message['envelope'] as Map?)?.cast() : null,
     history: (message['history'] as Map).cast(),
     editedAt: message['editedAt'] as String?,
@@ -1021,6 +1041,149 @@ void main() {
     expect(code.matches(base64Encode([...key.skip(1), 0])), isFalse);
     expect(LinkQrCode.parse('chatwbee://link?v=1&id=abc&key=AAAA'), isNull);
     expect(LinkQrCode.parse('https://example.com'), isNull);
+  });
+
+  group("a contact's security code", () {
+    late FakeServer server;
+    late MemoryVault bobStore;
+    late E2eeRepository bobPhone;
+    late ChatWBeeChatRepository bobs;
+
+    Future<E2eeRepository> setUpPhone(String user, String code) async {
+      final phone = _phone(
+        server,
+        user,
+        store: user == bob ? bobStore = MemoryVault() : null,
+      );
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+      return phone;
+    }
+
+    Future<void> send(E2eeRepository phone, Account account, String id) =>
+        phone.send(
+          account,
+          chatId: FakeServer.chatId,
+          messageId: id,
+          payload: {'text': id},
+        );
+
+    Future<int> changes(E2eeRepository phone, String user) async =>
+        (await phone.codeChanges().first)[user]?.length ?? 0;
+
+    /// Alice's phone breaks: a new one has new keys, and signs her new
+    /// history key.
+    Future<E2eeRepository> replacePhone({required int signalDeviceId}) async {
+      server.phones[alice] = signalDeviceId;
+      server.keys.remove(alice);
+      final phone = _phone(server, alice);
+      final account = _account(alice, signalDeviceId: signalDeviceId);
+      await phone.bootstrap(account);
+      await phone.restore(account, aliceCode, becomePrimary: false);
+      return phone;
+    }
+
+    setUp(() async {
+      server = FakeServer();
+      final alicePhone = await setUpPhone(alice, aliceCode);
+      bobPhone = await setUpPhone(bob, bobCode);
+      final api = server.clientFor(bob);
+      bobs = ChatWBeeChatRepository(
+        api: api,
+        e2ee: bobPhone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(bob),
+      );
+      await send(alicePhone, _account(alice), 'hello');
+      expect(
+        (await bobs.fetchMessage(FakeServer.chatId, 'hello'))?.text,
+        'hello',
+      );
+      await send(bobPhone, _account(bob), 'hi');
+      await send(alicePhone, _account(alice), 'how-are-you');
+      await bobs.fetchMessage(FakeServer.chatId, 'how-are-you');
+      await send(bobPhone, _account(bob), 'fine');
+      expect(await changes(bobPhone, alice), 0);
+    });
+
+    test('is the same while they write from the same phone', () async {
+      final before = server.deviceFetches;
+      await bobPhone.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      expect(server.deviceFetches, before); // nothing to look at
+      expect(await changes(bobPhone, alice), 0);
+    });
+
+    test('changes when they write from a new phone, once', () async {
+      final told = <int>[];
+      final listening = bobPhone.codeChanges().listen(
+        (changes) => told.add(changes[alice]?.length ?? 0),
+      );
+      addTearDown(listening.cancel);
+      final newPhone = await replacePhone(signalDeviceId: 2);
+      final account = _account(alice, signalDeviceId: 2);
+      await send(newPhone, account, 'new-phone');
+      final read = await bobs.fetchMessage(FakeServer.chatId, 'new-phone');
+      expect(read?.text, 'new-phone');
+
+      // Looked at when the chat is opened, e.g. after a push read it.
+      await bobPhone.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      expect(await changes(bobPhone, alice), 1);
+      expect(told, [0, 1]);
+
+      await send(bobPhone, _account(bob), 'nice');
+      await send(newPhone, account, 'thanks');
+      await bobs.fetchMessage(FakeServer.chatId, 'thanks');
+      final fetches = server.deviceFetches;
+      await bobPhone.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      expect(server.deviceFetches, fetches);
+      expect(await changes(bobPhone, alice), 1);
+
+      // Still known after the app was closed, but not after logging out.
+      final reopened = _phone(server, bob, store: bobStore);
+      expect(await changes(reopened, alice), 1);
+      await reopened.wipe();
+      expect(await changes(reopened, alice), 0);
+      // Her own phone has nothing to say about her.
+      expect(await newPhone.codeChanges().first, isEmpty);
+    });
+
+    test('changes when the same device has new keys, once', () async {
+      final reset = await replacePhone(signalDeviceId: 1);
+      await send(reset, _account(alice), 'reinstalled');
+      final read = await bobs.fetchMessage(FakeServer.chatId, 'reinstalled');
+      expect(read?.text, 'reinstalled');
+      expect(await changes(bobPhone, alice), 1);
+      await bobPhone.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      await send(bobPhone, _account(bob), 'ok');
+      expect(await changes(bobPhone, alice), 1);
+    });
+
+    test('is checked when the user writes first', () async {
+      await replacePhone(signalDeviceId: 2);
+      bobPhone.forgetChatDevices();
+      await send(bobPhone, _account(bob), 'are-you-there');
+      expect(await changes(bobPhone, alice), 1);
+    });
+
+    test('is still to be checked after a check offline', () async {
+      final newPhone = await replacePhone(signalDeviceId: 2);
+      await send(newPhone, _account(alice, signalDeviceId: 2), 'new-phone');
+      await bobs.fetchMessage(FakeServer.chatId, 'new-phone');
+      final offline = E2eeRepository(
+        api: ApiClient(
+          baseUrl: 'https://test/api',
+          httpClient: MockClient((_) => throw http.ClientException('offline')),
+        ),
+        sessionStorage: SessionStorage(),
+        storeVault: bobStore,
+        cacheVault: MemoryVault(),
+      );
+      await offline.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      expect(await changes(offline, alice), 0);
+      final online = _phone(server, bob, store: bobStore);
+      await online.checkSecurityCodes(_account(bob), FakeServer.chatId);
+      expect(await changes(online, alice), 1);
+    });
   });
 
   group('logging out and in again on the primary', () {

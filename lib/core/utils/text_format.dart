@@ -79,8 +79,8 @@ List<FormatRun> parseFormatting(String text) {
 bool hasFormatting(String text) =>
     parseFormatting(text).any((run) => run.marker);
 
-/// [text] as it reads once formatted: without its markers. For one-line
-/// previews, e.g. the chat list and notifications.
+/// [text] as it reads once formatted: without its markers. For where no
+/// styles show, e.g. reply quotes and notifications.
 String plainText(String text) {
   final runs = parseFormatting(text);
   if (!runs.any((run) => run.marker)) return text;

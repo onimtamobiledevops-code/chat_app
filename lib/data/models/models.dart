@@ -966,15 +966,19 @@ class Message {
 
   static const _megaphone = '📢';
 
-  /// For the chat list and reply quotes, e.g. "📷 Photo" or "📷 Look!".
-  String get preview {
+  /// Someone wrote the text, so its formatting shows, unlike in an event's
+  /// line such as "Kasun added Nimal".
+  bool get isWritten => isReadable || isFromTeam;
+
+  /// For reply quotes and notifications, e.g. "📷 Photo" or "📷 Look!".
+  String get preview => isWritten ? plainText(markedPreview) : markedPreview;
+
+  /// [preview] as typed, with its formatting's markers, for the chat list.
+  String get markedPreview {
     final attachment = this.attachment;
-    if (attachment == null || kind != MessageKind.text) {
-      return isReadable || isFromTeam ? plainText(text) : text;
-    }
-    return text.isEmpty
-        ? '${attachment.kind.emoji} ${attachment.kind.label}'
-        : '${attachment.kind.emoji} ${plainText(text)}';
+    if (attachment == null || kind != MessageKind.text) return text;
+    return '${attachment.kind.emoji} '
+        '${text.isEmpty ? attachment.kind.label : text}';
   }
 
   Message copyWith({

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -448,8 +450,10 @@ class ChatWBeeChatRepository implements ChatRepository {
       '/chats/${pathSegment(chatId)}/messages?limit=50'
       '${before == null ? '' : '&before=$before'}',
     );
+    final messages = await _messages(body, chatId, account);
+    if (before == null) unawaited(_e2ee.checkSecurityCodes(account, chatId));
     return MessagePage(
-      await _messages(body, chatId, account),
+      messages,
       hasMore: body['hasMore'] == true,
       nextCursor: (body['nextCursor'] as num?)?.toInt(),
       deleteForEveryoneMinutes:
@@ -463,7 +467,11 @@ class ChatWBeeChatRepository implements ChatRepository {
     final body = await _api.get(
       '/chats/${pathSegment(chatId)}/messages?after=$after&limit=100',
     );
-    return _messages(body, chatId, account);
+    final messages = await _messages(body, chatId, account);
+    if (messages.isNotEmpty) {
+      unawaited(_e2ee.checkSecurityCodes(account, chatId));
+    }
+    return messages;
   }
 
   Future<List<Message>> _messages(

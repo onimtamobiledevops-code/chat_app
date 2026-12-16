@@ -1,10 +1,11 @@
 import UserNotifications
 
 /// Message pushes reach iOS as an alert that only says "New message"
-/// (MOBILE_INTEGRATION §12): the text is end-to-end encrypted for the
-/// app's Signal sessions, which live in the app's Dart code and can't be
-/// opened here. This shows who the message is from and what it is, e.g.
-/// "Nimal" and "📷 Photo", and keeps each chat's notifications together.
+/// (MOBILE_INTEGRATION §12), with the message itself end-to-end encrypted.
+/// This opens it with the keys the app left (PushKeys) and shows who wrote
+/// what. One it can't open, e.g. too long for a push, says what it is:
+/// "📷 Photo". Nothing is fetched: the server takes no requests from a
+/// locked app. Keeps each chat's notifications together, too.
 class NotificationService: UNNotificationServiceExtension {
   private var contentHandler: ((UNNotificationContent) -> Void)?
   private var content: UNMutableNotificationContent?
@@ -25,7 +26,9 @@ class NotificationService: UNNotificationServiceExtension {
       let sender = push["senderName"] ?? push["senderId"]
     {
       content.title = sender
-      content.body = action == "mention" ? "Mentioned you" : Self.label(push["messageType"])
+      content.body =
+        Self.text(of: push)
+        ?? (action == "mention" ? "Mentioned you" : Self.label(push["messageType"]))
     }
     // Alerts from ChatWBee come with their own title and text.
     if let chatId = push["chatId"] {
@@ -41,18 +44,22 @@ class NotificationService: UNNotificationServiceExtension {
     }
   }
 
+  /// What the message says, if this phone can read it.
+  private static func text(of push: Push) -> String? {
+    guard let type = push["envelopeType"],
+      let content = push["envelope"].flatMap({ Data(base64Encoded: $0) }),
+      let sender = push["senderId"],
+      let device = push["senderSignalDeviceId"].flatMap(Int.init),
+      let keys = PushKeys.read(),
+      let message = try? SignalReader(keys: keys)
+        .open(type: type, content: content, sender: sender, device: device)
+    else { return nil }
+    return MessagePreview.of(payload: message, type: push["messageType"])
+  }
+
   private static func label(_ type: String?) -> String {
-    switch type {
-    case "image": return "📷 Photo"
-    case "video": return "🎥 Video"
-    case "audio": return "🎵 Audio"
-    case "voice": return "🎤 Voice message"
-    case "file": return "📄 File"
-    case "location": return "📍 Location"
-    case "contact": return "👤 Contact"
-    case "sticker": return "Sticker"
-    default: return "New message"
-    }
+    let label = MessagePreview.label(type)
+    return label == "Message" ? "New message" : label
   }
 }
 

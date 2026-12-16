@@ -21,18 +21,22 @@ abstract class JsonVault {
 /// sessions and decrypted messages are too big and too busy for the
 /// Keychain itself.
 class EncryptedFileVault implements JsonVault {
-  EncryptedFileVault(this.name, {FlutterSecureStorage? secureStorage})
-    : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+  EncryptedFileVault(
+    this.name, {
+    FlutterSecureStorage? secureStorage,
+    Future<Directory> Function()? folder,
+  }) : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+       _folder = folder ?? getApplicationSupportDirectory;
 
   final String name;
+  final Future<Directory> Function() _folder;
   final FlutterSecureStorage _secureStorage;
 
   static final _aes = AesGcm.with256bits();
 
   String get _keyName => 'chatwbee.vault.$name';
 
-  Future<File> get _file async =>
-      File('${(await getApplicationSupportDirectory()).path}/$name.vault');
+  Future<File> get _file async => File('${(await _folder()).path}/$name.vault');
 
   Future<SecretKey> _key({required bool create}) async {
     final existing = await _secureStorage.read(key: _keyName);

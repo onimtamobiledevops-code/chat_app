@@ -306,6 +306,12 @@ class FakeE2eeRepository extends E2eeRepository {
 
   static const recoveryCode = 'K7QF9-M2XHV-4TPJ8-C3WDR-N6YB0-A5ZE1';
 
+  /// When contacts' security codes changed, by user id.
+  final changedCodes = StreamController<Map<String, List<DateTime>>>();
+
+  @override
+  Stream<Map<String, List<DateTime>>> codeChanges() => changedCodes.stream;
+
   @override
   Future<E2eeState> bootstrap(Account account) async => next;
 
@@ -2974,6 +2980,42 @@ void main() {
     expect(find.byKey(const ValueKey('reactions')), findsNothing);
   });
 
+  testWidgets("a contact's changed security code shows where it happened", (
+    tester,
+  ) async {
+    final e2ee = FakeE2eeRepository();
+    await _pumpApp(tester, e2ee: e2ee, chats: _PagedChats());
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final line = find.textContaining('Your security code with Kasun Silva');
+    expect(line, findsNothing);
+
+    DateTime at(int minute, [int second = 0]) =>
+        DateTime(2026, 12, 1, 0, minute, second);
+    e2ee.changedCodes.add({
+      // Before the oldest message here, and between two of the last.
+      '2': [DateTime(2026, 11, 1), at(57, 30)],
+      'someone else': [at(58)],
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('security code'), findsOneWidget);
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    expect(top(line), greaterThan(top(find.text('Message 57'))));
+    expect(top(line), lessThan(top(find.text('Message 58'))));
+
+    await tester.tap(line);
+    await tester.pumpAndSettle();
+    expect(find.text('Security code changed'), findsOneWidget);
+    expect(
+      find.textContaining('Kasun Silva may have reinstalled'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Security code changed'), findsNothing);
+  });
+
   testWidgets('a reply from ChatWBee Web quotes the message it answers, '
       'looked up once if it is not loaded', (tester) async {
     final chats = _WebReplies();
@@ -4186,6 +4228,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('You blocked Nimal.'), findsOneWidget);
     expect(find.byType(MessageInput), findsNothing);
+  });
+
+  testWidgets('the chat list shows the formatting of what was written', (
+    tester,
+  ) async {
+    const kasun = User(id: '2', name: 'Kasun *K* Silva');
+    Message said(String text, {MessageKind kind = MessageKind.text}) => Message(
+      id: 'm1',
+      text: text,
+      time: DateTime(2026, 12, 16),
+      isMe: false,
+      kind: kind,
+      senderId: kasun.id,
+      senderName: kasun.name,
+    );
+    Future<void> show(Chat chat) => tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: ChatTile(chat: chat, onTap: () {}, myId: 'me'),
+          ),
+        ),
+      ),
+    );
+    // The pieces of the line that look different from the rest of it.
+    Map<String, TextStyle> styled(String line) {
+      final text = tester.widget<Text>(find.text(line));
+      final pieces = <String, TextStyle>{};
+      text.textSpan!.visitChildren((span) {
+        if (span is TextSpan && span.text != null && span.style != null) {
+          pieces[span.text!] = span.style!;
+        }
+        return true;
+      });
+      return pieces;
+    }
+
+    Chat group(Message last) =>
+        Chat(id: 'g1', user: kasun, isGroup: true, lastMessage: last);
+    await show(group(said('Come *now*, _please_')));
+    // Only in what was written: the name is as it is.
+    final line = styled('Kasun *K* Silva: Come now, please');
+    expect(line.keys, ['now', 'please']);
+    expect(line['now']!.fontWeight, FontWeight.w700);
+    expect(line['please']!.fontStyle, FontStyle.italic);
+
+    // An event's line isn't something anyone wrote.
+    const renamed = 'Kasun renamed the group to *Team*';
+    await show(group(said(renamed, kind: MessageKind.system)));
+    expect(styled(renamed), isEmpty);
+
+    await show(
+      Chat(
+        id: 'c2',
+        user: kasun,
+        lastMessage: said('Hello'),
+        lastReaction: LastReaction(
+          userId: 'me',
+          emoji: '👍',
+          message: said('~Old~ plan'),
+        ),
+      ),
+    );
+    final reacted = styled('You reacted 👍 to "Old plan"');
+    expect(reacted.keys, ['Old']);
+    expect(reacted['Old']!.decoration, TextDecoration.lineThrough);
   });
 
   testWidgets('the chat list shows a reaction newer than the last message', (

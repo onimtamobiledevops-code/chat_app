@@ -44,6 +44,7 @@ import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/message_input.dart';
 import '../widgets/message_search.dart';
+import '../widgets/security_line.dart';
 import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
@@ -1056,6 +1057,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       isGroup: isGroup,
                       official: official,
                       myId: myId,
+                      people: [
+                        if (isGroup)
+                          for (final member
+                              in chat?.members ?? const <ChatMember>[])
+                            member.user
+                        else if (!official)
+                          header,
+                      ],
                       nameOf: nameOf,
                       authorOf: authorOf,
                       senderOf: senderName,
@@ -1218,6 +1227,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required bool isGroup,
     required bool official,
     required String? myId,
+    required List<User> people,
     required String Function(String?) nameOf,
     required User? Function(Message) authorOf,
     required String Function(Message) senderOf,
@@ -1252,7 +1262,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     // Reversed so the list starts at the bottom (newest message). A row is
     // one message, or an album of photos sent together.
-    final reversed = albumRows(state.messages).reversed.toList();
+    final reversed = albumRows(
+      withCodeChanges(
+        state.messages,
+        ref.watch(codeChangesProvider).value ?? const {},
+        people,
+      ),
+    ).reversed.toList();
     _albumOf = {
       for (final row in reversed)
         if (row.length > 1)
@@ -1368,6 +1384,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   ),
                   show: isGroup && m.kind != MessageKind.system,
                 ),
+              ],
+            );
+          }
+          if (isCodeChange(m)) {
+            return Column(
+              children: [
+                if (showDay) _DayChip(label: formatDayHeader(m.time)),
+                SecurityLine(key: ValueKey(m.id), name: m.text),
               ],
             );
           }

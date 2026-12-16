@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -8,6 +9,7 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import '../../core/crypto/background_crypto_lock.dart';
 import '../../core/crypto/e2ee_store.dart';
 import '../../core/crypto/history_crypto.dart';
+import '../../core/crypto/push_keys.dart';
 import '../../core/crypto/vault.dart';
 import '../../core/network/api_client.dart';
 import '../models/models.dart';
@@ -184,12 +186,14 @@ class E2eeRepository {
     JsonVault? storeVault,
     JsonVault? cacheVault,
     JsonVault? keptKeyringVault,
+    JsonVault? pushVault,
     Future<void> Function()? waitForOtherIsolate,
   }) : _api = api,
        _sessionStorage = sessionStorage,
        _storeVault = storeVault ?? EncryptedFileVault('e2ee'),
        _cacheVault = cacheVault ?? EncryptedFileVault('messages'),
        _keptVault = keptKeyringVault ?? EncryptedFileVault('kept-keyring'),
+       _pushVault = pushVault ?? pushKeysVault(),
        _waitForOtherIsolate = waitForOtherIsolate;
 
   final ApiClient _api;
@@ -201,9 +205,27 @@ class E2eeRepository {
   /// with the rest on logout.
   final JsonVault _keptVault;
 
+  /// What notifications need, where an iPhone reads it from.
+  final JsonVault? _pushVault;
+
   /// Before the first read: e.g. while FCM's isolate decrypts a push
   /// (BackgroundCryptoLock).
   final Future<void> Function()? _waitForOtherIsolate;
+
+  final _codeChanged = StreamController<void>.broadcast();
+
+  /// When each contact's security code changed, by user id: now, and after
+  /// each change (MOBILE_INTEGRATION §5.7).
+  Stream<Map<String, List<DateTime>>> codeChanges() => Stream.multi((out) {
+    Future<void> tell() async {
+      final changes = (await _openStore()).codeChanges;
+      if (!out.isClosed) out.add(changes);
+    }
+
+    final changed = _codeChanged.stream.listen((_) => tell());
+    out.onCancel = changed.cancel;
+    unawaited(tell());
+  });
 
   /// Signal sessions must never be used by two jobs at once.
   final _queue = SerialQueue();
@@ -223,7 +245,14 @@ class E2eeRepository {
 
   Future<E2eeStore> _openStore() => _store ??= () async {
     await _waitForOtherIsolate?.call();
-    return E2eeStore.open(_storeVault);
+    final store = await E2eeStore.open(_storeVault, pushVault: _pushVault);
+    return store
+      ..onCodeChanged = () {
+        // The history keys remembered with them are signed by the old
+        // identity, and wouldn't pass the check any more.
+        _chatDevices.clear();
+        _codeChanged.add(null);
+      };
   }();
 
   Future<MessageCache> _openCache() => _cache ??= () async {
@@ -1178,9 +1207,11 @@ class E2eeRepository {
       if (!valid) {
         throw E2eeException(
           "Couldn't check ${key.userId}'s security key, so the message wasn't "
-          'sent. Their safety number may have changed.',
+          'sent. Their security code may have changed.',
         );
       }
+      // Only the primary signs history keys.
+      await store.savePrimary(key.userId, identity);
       verified.add(key);
     }
     return verified;
@@ -1278,12 +1309,10 @@ class E2eeRepository {
     Uint8List? plain;
     var envelopeFailed = false;
     if (envelope != null && senderSignalDeviceId != null) {
+      final sender = SignalProtocolAddress(senderId, senderSignalDeviceId);
+      if (store.mayBeNewPrimary(sender)) store.chatsToCheck.add(chatId);
       try {
-        plain = await _openEnvelope(
-          store,
-          SignalProtocolAddress(senderId, senderSignalDeviceId),
-          envelope,
-        );
+        plain = await _openEnvelope(store, sender, envelope);
       } on Object catch (e) {
         debugPrint('Envelope $messageId could not be opened: $e');
       }
@@ -1329,6 +1358,26 @@ class E2eeRepository {
       fallback: fallback,
       envelopeFailed: envelopeFailed && payload == null,
     );
+  }
+
+  /// If someone in [chatId] wrote from a device not seen before: it may be
+  /// their primary now, e.g. a new phone, and then their security code has
+  /// changed. The user should know before they answer, and not only once
+  /// they have (see [_verified]).
+  Future<void> checkSecurityCodes(Account account, String chatId) async {
+    try {
+      if (!(await _openStore()).chatsToCheck.contains(chatId)) return;
+      await _queue.run(() async {
+        final store = await _storeFor(account.user.id);
+        if (!store.chatsToCheck.contains(chatId)) return;
+        final devices = await _fetchChatDevices(chatId);
+        await _verified(store, account, devices.historyKeys);
+        store.chatsToCheck.remove(chatId);
+        await store.save();
+      });
+    } on Object catch (e) {
+      debugPrint('Checking the security codes in $chatId failed: $e');
+    }
   }
 
   /// The decrypted payload this device has for [messageId], e.g. to

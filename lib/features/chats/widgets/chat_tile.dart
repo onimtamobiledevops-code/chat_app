@@ -6,6 +6,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/status_ticks.dart';
+import '../../conversation/widgets/formatted_text.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 
@@ -27,18 +28,34 @@ class ChatTile extends ConsumerWidget {
 
   /// As WhatsApp writes it: 'You reacted 👍 to "Hello"', or in a group
   /// 'Nimal reacted …'. In a one-to-one chat the name is above already.
-  String _reactionLine(LastReaction reaction) {
+  TextSpan _reactionLine(LastReaction reaction) {
     final userId = reaction.userId;
     final who = userId == myId
         ? 'You reacted'
         : chat.isGroup
         ? '${_nameOf(reaction)} reacted'
         : 'Reacted';
+    final line = '$who ${reaction.emoji} to ';
     final to = reaction.message;
-    final what = to == null || to.kind == MessageKind.locked
-        ? 'a message'
-        : '"${to.preview}"';
-    return '$who ${reaction.emoji} to $what';
+    return to == null || to.kind == MessageKind.locked
+        ? TextSpan(text: '${line}a message')
+        : _quoting(to, before: '$line"', after: '"');
+  }
+
+  /// What [message] says, formatted as in the chat (MOBILE_INTEGRATION §8
+  /// "Text formatting"), between [before] and [after], which aren't.
+  TextSpan _quoting(Message message, {String before = '', String after = ''}) {
+    final text = message.markedPreview;
+    final (:shown, :styles) = message.isWritten
+        ? formatForBubble(text)
+        : (shown: text, styles: const <StyledRange>[]);
+    return TextSpan(
+      children: [
+        if (before.isNotEmpty) TextSpan(text: before),
+        ...styleSpans([TextSpan(text: shown)], styles),
+        if (after.isNotEmpty) TextSpan(text: after),
+      ],
+    );
   }
 
   String _nameOf(LastReaction reaction) =>
@@ -69,10 +86,10 @@ class ChatTile extends ConsumerWidget {
     final preview = reaction != null
         ? _reactionLine(reaction)
         : last == null
-        ? ''
+        ? const TextSpan()
         : chat.isGroup && !last.isMe && last.kind == MessageKind.text
-        ? '${last.senderName ?? last.senderId}: ${last.preview}'
-        : last.preview;
+        ? _quoting(last, before: '${last.senderName ?? last.senderId}: ')
+        : _quoting(last);
 
     return InkWell(
       onTap: onTap,
@@ -130,9 +147,14 @@ class ChatTile extends ConsumerWidget {
                         const SizedBox(width: 4),
                       ],
                       Expanded(
-                        child: Text(
+                        child: Text.rich(
                           typing
-                              ? typingLabel(typists, isGroup: chat.isGroup)
+                              ? TextSpan(
+                                  text: typingLabel(
+                                    typists,
+                                    isGroup: chat.isGroup,
+                                  ),
+                                )
                               : preview,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

@@ -20,6 +20,9 @@
 		B6C428FA3099B0BD00185589 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = B6C428F93099B0BD00185589 /* GoogleService-Info.plist */; };
 		BBBDFF8AF3372E4FCE0919BF /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C6AD8BF79566F543C8977F9 /* Pods_RunnerTests.framework */; };
 		BDD4048DD9CD21450BAA3995 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46EA5F4344AF5467695F0389 /* NotificationService.swift */; };
+		A1C0DE000000000000000011 /* SignalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000001 /* SignalReader.swift */; };
+		A1C0DE000000000000000012 /* MessagePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000002 /* MessagePreview.swift */; };
+		A1C0DE000000000000000013 /* PushKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE000000000000000003 /* PushKeys.swift */; };
 		CBAAC0B7919AFF9118C30520 /* ScreenShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = EDEBAACDCBF3F2B172F9A352 /* ScreenShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E7368946179E00953AE7431E /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9E49E0D544EAB93AC7DC2AF3 /* Pods_Runner.framework */; };
 /* End PBXBuildFile section */
@@ -85,6 +88,10 @@
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		40F255BC742AC9DC76F9DE23 /* FrameSender.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FrameSender.swift; sourceTree = "<group>"; };
 		46EA5F4344AF5467695F0389 /* NotificationService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
+		A1C0DE000000000000000001 /* SignalReader.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SignalReader.swift; sourceTree = "<group>"; };
+		A1C0DE000000000000000002 /* MessagePreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MessagePreview.swift; sourceTree = "<group>"; };
+		A1C0DE000000000000000003 /* PushKeys.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PushKeys.swift; sourceTree = "<group>"; };
+		A1C0DE000000000000000004 /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
 		5B7654AF77AA0179D2750E61 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -245,6 +252,10 @@
 			isa = PBXGroup;
 			children = (
 				46EA5F4344AF5467695F0389 /* NotificationService.swift */,
+				A1C0DE000000000000000001 /* SignalReader.swift */,
+				A1C0DE000000000000000002 /* MessagePreview.swift */,
+				A1C0DE000000000000000003 /* PushKeys.swift */,
+				A1C0DE000000000000000004 /* NotificationService.entitlements */,
 				830B17D812768D6B20BF73ED /* Info.plist */,
 				26DEE5E024BADFBD7556FB9B /* NotificationService.xcconfig */,
 			);
@@ -551,6 +562,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				BDD4048DD9CD21450BAA3995 /* NotificationService.swift in Sources */,
+				A1C0DE000000000000000011 /* SignalReader.swift in Sources */,
+				A1C0DE000000000000000012 /* MessagePreview.swift in Sources */,
+				A1C0DE000000000000000013 /* PushKeys.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -611,6 +625,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 5DJARB69NA;
 				ENABLE_BITCODE = NO;
@@ -765,6 +780,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 5DJARB69NA;
 				ENABLE_BITCODE = NO;
@@ -1011,6 +1027,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 5DJARB69NA;
 				ENABLE_BITCODE = NO;
