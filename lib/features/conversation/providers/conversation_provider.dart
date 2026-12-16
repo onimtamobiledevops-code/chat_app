@@ -34,13 +34,50 @@ class ConversationState {
   /// See [MessagePage.deleteForEveryoneMinutes].
   final int deleteForEveryoneMinutes;
 
+  /// Messages that aren't in [messages] but that a reply there quotes,
+  /// looked up by id; `null` if the server has none for the user.
+  final Map<String, Message?> quoted;
+
   const ConversationState({
     this.messages = const [],
     this.hasMore = false,
     this.nextCursor,
     this.loadingOlder = false,
     this.deleteForEveryoneMinutes = 0,
+    this.quoted = const {},
   });
+
+  Message? _loaded(String messageId) =>
+      messages.where((m) => m.id == messageId).firstOrNull;
+
+  /// [message] with what it quotes, if it doesn't say so itself.
+  Message withQuote(Message message) {
+    final reply = message.replyTo;
+    if (reply == null || !reply.isBare) return message;
+    final id = reply.messageId;
+    final original = _loaded(id) ?? quoted[id];
+    if (original != null) {
+      return message.copyWith(replyTo: ReplyTo.of(original));
+    }
+    return quoted.containsKey(id)
+        ? message.copyWith(replyTo: ReplyTo.gone(id))
+        : message;
+  }
+
+  /// A message still to be looked up for [withQuote], the newest reply's
+  /// first.
+  String? get missingQuote {
+    for (final message in messages.reversed) {
+      final reply = message.replyTo;
+      if (reply != null &&
+          reply.isBare &&
+          !quoted.containsKey(reply.messageId) &&
+          _loaded(reply.messageId) == null) {
+        return reply.messageId;
+      }
+    }
+    return null;
+  }
 
   /// [message] was sent too long ago to be deleted for everyone.
   bool tooLateToDelete(Message message) =>
@@ -54,6 +91,7 @@ class ConversationState {
     int? nextCursor,
     bool? loadingOlder,
     int? deleteForEveryoneMinutes,
+    Map<String, Message?>? quoted,
   }) => ConversationState(
     messages: messages ?? this.messages,
     hasMore: hasMore ?? this.hasMore,
@@ -61,6 +99,7 @@ class ConversationState {
     loadingOlder: loadingOlder ?? this.loadingOlder,
     deleteForEveryoneMinutes:
         deleteForEveryoneMinutes ?? this.deleteForEveryoneMinutes,
+    quoted: quoted ?? this.quoted,
   );
 }
 
@@ -84,9 +123,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   ChatRepository get _repository => ref.read(chatRepositoryProvider);
   bool _catchingUp = false;
+  bool _findingQuoted = false;
 
   @override
   Future<ConversationState> build() async {
+    listenSelf((_, _) => _findQuoted());
     final repository = ref.watch(chatRepositoryProvider);
     final page = await repository.fetchMessages(chatId);
     final timer = Timer.periodic(_catchUpEvery, (_) => catchUp());
@@ -115,6 +156,8 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     try {
       final newer = await _repository.fetchNewer(chatId, after);
       if (newer.isNotEmpty) _merge(newer);
+      // Those that couldn't be asked for before, e.g. offline.
+      unawaited(_findQuoted());
     } on Object catch (e) {
       debugPrint('Catching up $chatId failed: $e');
     } finally {
@@ -164,6 +207,12 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     final fromTeam = _byId(messageId)?.isFromTeam ?? false;
     try {
       final fresh = await _repository.fetchMessage(chatId, messageId);
+      final current = state.value;
+      if (current != null && current.quoted.containsKey(messageId)) {
+        state = AsyncData(
+          current.copyWith(quoted: {...current.quoted, messageId: fresh}),
+        );
+      }
       if (fresh == null) {
         _removeWhere((m) => m.id == messageId);
       } else if (_byId(messageId) != null) {
@@ -173,6 +222,36 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       debugPrint('Refreshing message $messageId failed: $e');
     }
     if (fromTeam) await reloadLatest();
+  }
+
+  /// Looks up the messages that replies here quote without saying what
+  /// they say, as those written on ChatWBee Web do, one at a time.
+  Future<void> _findQuoted() async {
+    if (_findingQuoted) return;
+    _findingQuoted = true;
+    try {
+      while (ref.mounted) {
+        final id = state.value?.missingQuote;
+        if (id == null) return;
+        Message? original;
+        try {
+          original = await _repository.fetchMessage(chatId, id);
+        } on ApiException catch (e) {
+          // Not the user's to see: asking again won't help.
+          if (e.changesAuthState || e.statusCode != 403) rethrow;
+        }
+        if (!ref.mounted) return;
+        final current = state.value;
+        if (current == null) return;
+        state = AsyncData(
+          current.copyWith(quoted: {...current.quoted, id: original}),
+        );
+      }
+    } on Object catch (e) {
+      debugPrint('Looking up a quoted message in $chatId failed: $e');
+    } finally {
+      _findingQuoted = false;
+    }
   }
 
   void _merge(List<Message> fresh) {
@@ -210,6 +289,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
           hasMore: page.hasMore,
           nextCursor: page.nextCursor,
           deleteForEveryoneMinutes: page.deleteForEveryoneMinutes,
+          quoted: state.value?.quoted ?? const {},
         ),
       );
     } on Object catch (e) {
@@ -220,13 +300,8 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   String? get _myId => ref.read(authProvider).value?.user.id;
 
-  static ReplyTo? _quote(Message? message) => message == null
-      ? null
-      : ReplyTo(
-          messageId: message.id,
-          senderId: message.senderId,
-          preview: message.preview,
-        );
+  static ReplyTo? _quote(Message? message) =>
+      message == null ? null : ReplyTo.of(message);
 
   /// Shows [text] as sending, then sends it end-to-end encrypted.
   /// [mentions]: the group members picked with "@"; only those still in
@@ -526,7 +601,14 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     final current = state.value;
     if (current == null) return;
     state = AsyncData(
-      current.copyWith(messages: [...current.messages.where((m) => !test(m))]),
+      current.copyWith(
+        messages: [...current.messages.where((m) => !test(m))],
+        // Gone, so there's nothing to look up for the replies to them.
+        quoted: {
+          ...current.quoted,
+          for (final m in current.messages.where(test)) m.id: null,
+        },
+      ),
     );
   }
 

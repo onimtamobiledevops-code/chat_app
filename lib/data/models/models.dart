@@ -535,12 +535,25 @@ class MessageLink {
 
 /// The message a reply quotes. The server only stores its id; the quoted
 /// text travels inside the encrypted payload (MOBILE_INTEGRATION §8).
+/// ChatWBee Web leaves it out: then [isBare], and the app looks it up.
 class ReplyTo {
   final String messageId;
   final String? senderId;
   final String preview;
 
   const ReplyTo({required this.messageId, this.senderId, this.preview = ''});
+
+  ReplyTo.of(Message message)
+    : messageId = message.id,
+      senderId = message.senderId,
+      preview = message.preview;
+
+  /// Deleted for this user, or sent before they joined.
+  const ReplyTo.gone(this.messageId)
+    : senderId = null,
+      preview = "This message isn't available";
+
+  bool get isBare => preview.isEmpty;
 }
 
 /// The status a message answers. Like the rest of the message, only inside
@@ -602,9 +615,9 @@ class StatusReply {
 
   /// What the quote says under whose status it is.
   String get preview => !isPhoto
-      ? text
+      ? plainText(text)
       : '${AttachmentKind.image.emoji} '
-            '${text.isEmpty ? AttachmentKind.image.label : text}';
+            '${text.isEmpty ? AttachmentKind.image.label : plainText(text)}';
 
   /// Only a picture sent inside the message, and no bigger than a
   /// thumbnail is: a few bytes can claim to be enormous.
@@ -971,6 +984,7 @@ class Message {
     int? cursor,
     DateTime? time,
     MessageAttachment? attachment,
+    ReplyTo? replyTo,
     bool? isEdited,
     List<Reaction>? reactions,
     List<Mention>? mentions,
@@ -986,7 +1000,7 @@ class Message {
     senderId: senderId,
     senderName: senderName,
     attachment: attachment ?? this.attachment,
-    replyTo: replyTo,
+    replyTo: replyTo ?? this.replyTo,
     statusReply: statusReply,
     isEdited: isEdited ?? this.isEdited,
     isForwarded: isForwarded,

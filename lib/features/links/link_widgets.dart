@@ -36,9 +36,9 @@ class LinkText extends StatelessWidget {
   }
 }
 
-/// [spans], which together read [text], with the web links in it
-/// underlined (in [linkStyle], if given) and opened by [onOpen] when
-/// tapped, as on WhatsApp.
+/// [spans], which together read [text] (formatted already, so without
+/// markers), with the web links in it underlined (in [linkStyle], if given)
+/// and opened by [onOpen] when tapped, as on WhatsApp.
 class TappableLinks extends StatefulWidget {
   final String text;
   final List<InlineSpan> spans;
@@ -81,7 +81,7 @@ class _TappableLinksState extends State<TappableLinks> {
   Widget build(BuildContext context) {
     _forgetTaps();
     var spans = widget.spans;
-    for (final link in findLinks(widget.text)) {
+    for (final link in findLinks(widget.text, shown: true)) {
       final tap = TapGestureRecognizer()..onTap = () => widget.onOpen(link.uri);
       _taps.add(tap);
       spans = linkSpans(spans, link.start, link.end, tap, widget.linkStyle);

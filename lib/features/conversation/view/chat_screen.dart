@@ -1380,7 +1380,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 m,
                 MessageBubble(
                   key: ValueKey(m.id),
-                  message: m,
+                  message: state.withQuote(m),
                   fontSize: fontSize,
                   isFirstInGroup: first,
                   isLastInGroup: last,

@@ -31,7 +31,10 @@ class CallsScreen extends ConsumerWidget {
               children: [
                 const AppLogo(markSize: 38),
                 const SizedBox(width: 12),
-                Text('Calls', style: Theme.of(context).textTheme.headlineMedium),
+                Text(
+                  'Calls',
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
               ],
             ),
           ),
@@ -102,14 +105,15 @@ class _CallTile extends ConsumerWidget {
     final missed = entry.isMissed;
     final duration = entry.duration;
     final what = switch (entry.status) {
-      CallLogStatus.missed when entry.outgoing => 'No answer',
+      // Only a call to someone can be missed (MOBILE_INTEGRATION §11
+      // "Missed calls and unanswered calls").
+      CallLogStatus.missed ||
+      CallLogStatus.declined when entry.outgoing => 'No answer',
       CallLogStatus.missed => 'Missed',
-      CallLogStatus.declined => entry.outgoing ? 'Declined' : 'You declined',
+      CallLogStatus.declined => 'You declined',
       CallLogStatus.ringing => 'Ringing',
       CallLogStatus.ongoing => 'On now',
-      CallLogStatus.completed when duration != null => formatDuration(
-        duration,
-      ),
+      CallLogStatus.completed when duration != null => formatDuration(duration),
       CallLogStatus.completed => entry.outgoing ? 'Outgoing' : 'Incoming',
     };
 

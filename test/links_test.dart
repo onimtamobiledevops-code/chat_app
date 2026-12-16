@@ -40,6 +40,22 @@ void main() {
     });
   });
 
+  test("a link keeps its own '_' at the end, but not the formatting's", () {
+    String? link(String text, {bool shown = false}) =>
+        switch (findLinks(text, shown: shown)) {
+          [final link] => '${link.uri}',
+          _ => null,
+        };
+    expect(link('https://a.lk/_x_'), 'https://a.lk/_x_');
+    expect(link('_hi_ https://a.lk/_x_.'), 'https://a.lk/_x_');
+    expect(link('_https://a.lk/x_'), 'https://a.lk/x');
+    expect(link('(see *https://a.lk/x*).'), 'https://a.lk/x');
+    expect(link('`https://a.lk/x`'), 'https://a.lk/x');
+    expect(link('```https://a.lk/x```'), 'https://a.lk/x');
+    // The formatting is gone already: what's left is the link's.
+    expect(link('_hi https://a.lk/x_', shown: true), 'https://a.lk/x_');
+  });
+
   group('LinkPreviews', () {
     final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 1, 2]);
 
@@ -219,5 +235,22 @@ void main() {
 
     await tester.tapOnText(find.textRange.ofSubstring('ballys.lk'));
     expect(opened, [Uri.parse('https://ballys.lk/a_b_c')]);
+  });
+
+  testWidgets("a link ending in '_' shows and opens whole", (tester) async {
+    final opened = <Uri>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LinkText('See https://a.lk/_x_ *now*', onOpen: opened.add),
+        ),
+      ),
+    );
+    expect(
+      tester.widget<Text>(find.byType(Text)).textSpan!.toPlainText(),
+      'See https://a.lk/_x_ now',
+    );
+    await tester.tapOnText(find.textRange.ofSubstring('a.lk'));
+    expect(opened, [Uri.parse('https://a.lk/_x_')]);
   });
 }

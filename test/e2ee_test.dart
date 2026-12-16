@@ -185,6 +185,7 @@ class FakeServer {
           'envelopes': envelopes,
           'history': copy,
           'mentions': ?json['mentions'],
+          'replyToMessageId': ?json['replyToMessageId'],
         });
         return (
           200,
@@ -581,6 +582,39 @@ void main() {
     final edited = await bobs.fetchMessage(FakeServer.chatId, messageId);
     expect(edited?.text, 'Closed');
     expect(edited?.link, isNull);
+  });
+
+  test('a reply without its quote, as ChatWBee Web writes it, says which '
+      'message it answers', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    const messageId = 'd3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f70';
+    await alicePhone.send(
+      _account(alice),
+      chatId: FakeServer.chatId,
+      messageId: messageId,
+      payload: {'text': 'Yes!'},
+      type: 'text',
+      replyToMessageId: 'question',
+    );
+    final api = server.clientFor(bob);
+    final received = await ChatWBeeChatRepository(
+      api: api,
+      e2ee: bobPhone,
+      attachments: AttachmentRepository(api),
+      account: () => _account(bob),
+    ).fetchMessage(FakeServer.chatId, messageId);
+    expect(received?.text, 'Yes!');
+    expect(received?.replyTo?.messageId, 'question');
+    expect(received?.replyTo?.isBare, isTrue);
   });
 
   test('a reply to a status says which one only inside the message, also '

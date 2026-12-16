@@ -731,6 +731,60 @@ class _PagedChats extends DummyChatRepository {
   }
 }
 
+/// [_PagedChats] with replies written on ChatWBee Web, which only say which
+/// message they quote: one on the same page, one on an older page, and one
+/// that is gone.
+class _WebReplies extends _PagedChats {
+  /// The messages asked for one at a time.
+  final asked = <String>[];
+  var offline = false;
+  Message? old = _old;
+
+  static final _old = Message(
+    id: 'old',
+    text: '*Old* plan',
+    time: DateTime(2026, 11, 30),
+    isMe: false,
+    senderId: '2',
+    cursor: -1,
+  );
+
+  static Message _said(int i, String text, {String? quoting}) => Message(
+    id: 'w$i',
+    text: text,
+    time: DateTime(2026, 12, 2).add(Duration(minutes: i)),
+    isMe: false,
+    senderId: '2',
+    cursor: 100 + i,
+    replyTo: quoting == null ? null : ReplyTo(messageId: quoting),
+  );
+
+  @override
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) async {
+    final page = await super.fetchMessages(chatId, before: before);
+    if (chatId != 'c2' || before != null) return page;
+    return MessagePage(
+      [
+        ...page.messages,
+        _said(1, 'New plan'),
+        _said(2, 'To the new one', quoting: 'w1'),
+        _said(3, 'To the old one', quoting: 'old'),
+        _said(4, 'Still to the old one', quoting: 'old'),
+        _said(5, 'To a lost one', quoting: 'gone'),
+      ],
+      hasMore: true,
+      nextCursor: 30,
+    );
+  }
+
+  @override
+  Future<Message?> fetchMessage(String chatId, String messageId) async {
+    asked.add(messageId);
+    if (offline) throw const ApiException("Can't reach ChatWBee.");
+    return messageId == 'old' ? old : null;
+  }
+}
+
 /// The microphone: records nothing, says how loud on request.
 /// Uploads fail for files named in [failing].
 class _FailingUploads extends DummyChatRepository {
@@ -2920,6 +2974,96 @@ void main() {
     expect(find.byKey(const ValueKey('reactions')), findsNothing);
   });
 
+  testWidgets('a reply from ChatWBee Web quotes the message it answers, '
+      'looked up once if it is not loaded', (tester) async {
+    final chats = _WebReplies();
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    Finder quote(String id, String text) => find.descendant(
+      of: find.byKey(ValueKey('quote-$id')),
+      matching: find.text(text),
+    );
+    expect(quote('w1', 'New plan'), findsOneWidget);
+    expect(quote('w1', 'Kasun Silva'), findsOneWidget);
+    // As it reads, without the formatting's markers.
+    expect(quote('old', 'Old plan'), findsNWidgets(2));
+    expect(quote('old', 'Kasun Silva'), findsNWidgets(2));
+    expect(quote('gone', "This message isn't available"), findsOneWidget);
+    expect(find.text('Message'), findsNothing);
+    expect(chats.asked, unorderedEquals(['old', 'gone']));
+
+    // Not again every few seconds.
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pump();
+    expect(chats.asked, hasLength(2));
+  });
+
+  testWidgets('a looked-up quote stays with older messages, and follows '
+      'what happens to its message', (tester) async {
+    final chats = _WebReplies();
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    final provider = conversationProvider('c2');
+    final container = _container(tester);
+    final notifier = container.read(provider.notifier);
+    String? quoteOf(String id) {
+      final state = container.read(provider).requireValue;
+      final reply = state.messages.firstWhere((m) => m.id == id);
+      return state.withQuote(reply).replyTo?.preview;
+    }
+
+    unawaited(notifier.loadOlder());
+    await tester.pumpAndSettle();
+    expect(container.read(provider).requireValue.messages, hasLength(65));
+    expect(quoteOf('w3'), 'Old plan');
+    expect(chats.asked, hasLength(2));
+
+    // Edited, then deleted, while it isn't loaded itself.
+    chats.old = _WebReplies._old.copyWith(text: 'Older plan');
+    unawaited(notifier.refreshMessage('old'));
+    await tester.pumpAndSettle();
+    expect(quoteOf('w3'), 'Older plan');
+    chats.old = null;
+    unawaited(notifier.refreshMessage('old'));
+    await tester.pumpAndSettle();
+    expect(quoteOf('w3'), "This message isn't available");
+
+    // Deleted for me: not asked for again.
+    chats.asked.clear();
+    final plan = container
+        .read(provider)
+        .requireValue
+        .messages
+        .firstWhere((m) => m.id == 'w1');
+    expect(quoteOf('w2'), 'New plan');
+    unawaited(notifier.deleteForMe(plan));
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    expect(quoteOf('w2'), "This message isn't available");
+    expect(chats.asked, isEmpty);
+  });
+
+  testWidgets('a quote that could not be looked up offline is looked up '
+      'later', (tester) async {
+    final chats = _WebReplies()..offline = true;
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    expect(find.text('New plan'), findsNWidgets(2)); // that one is here
+    expect(find.text('Message'), findsNWidgets(3));
+    expect(find.text('Old plan'), findsNothing);
+
+    chats.offline = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Old plan'), findsNWidgets(2));
+    expect(find.text('Message'), findsNothing);
+  });
+
   testWidgets('up among older messages, a button goes back to the newest', (
     tester,
   ) async {
@@ -3674,6 +3818,39 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('a call that was not answered, or declined, says "No answer" '
+      'to the caller, and only a call to someone is missed', (tester) async {
+    CallLogEntry call(String name, CallLogStatus status, {bool out = false}) =>
+        CallLogEntry(
+          callId: name,
+          chatId: 'c1',
+          time: DateTime.now().subtract(const Duration(minutes: 5)),
+          outgoing: out,
+          status: status,
+          others: [User(id: name, name: name)],
+        );
+    await _pumpApp(
+      tester,
+      calls: FakeCallsRepository()
+        ..recent = [
+          call('Rang out', CallLogStatus.missed, out: true),
+          call('Turned down', CallLogStatus.declined, out: true),
+          call('Missed', CallLogStatus.missed),
+        ],
+    );
+    await _login(tester);
+    await tester.tap(find.text('Calls'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('· No answer'), findsNWidgets(2));
+    expect(find.textContaining('· Missed'), findsOneWidget);
+    expect(find.textContaining('eclined'), findsNothing);
+    Color? colour(String name) =>
+        tester.widget<Text>(find.text(name)).style?.color;
+    expect(colour('Rang out'), isNot(Colors.redAccent));
+    expect(colour('Turned down'), isNot(Colors.redAccent));
+    expect(colour('Missed'), Colors.redAccent);
   });
 
   testWidgets('the Calls tab lists recent calls and calls back', (

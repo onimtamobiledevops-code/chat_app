@@ -52,6 +52,17 @@ void main() {
       );
     });
 
+    test('reads as the status showed, without the markers', () {
+      String preview(String text, {bool isPhoto = false}) => StatusReply(
+        statusId: 's',
+        ownerId: 'a',
+        isPhoto: isPhoto,
+        text: text,
+      ).preview;
+      expect(preview('*Big* `news`'), 'Big news');
+      expect(preview('_Beach_', isPhoto: true), '📷 Beach');
+    });
+
     test('has at most 200 characters, and no half emoji', () {
       String cut(String text) =>
           StatusReply(statusId: 's', ownerId: 'a', text: text).text;

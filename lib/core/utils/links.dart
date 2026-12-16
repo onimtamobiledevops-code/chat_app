@@ -1,24 +1,37 @@
+import 'text_format.dart';
+
 /// A web link found in some text: where it is, and where it goes.
 typedef FoundLink = ({int start, int end, Uri uri});
 
-final _link = RegExp(r'(?:https?://|www\.)[^\s<>"]+', caseSensitive: false);
-
-/// Left off the end of a link: the sentence's punctuation, quotes and
-/// WhatsApp's formatting markers, as in `(see *https://x.com*).`
-const _trailing = '.,;:!?\'"*_~';
+/// Left off the end of a link: the sentence's punctuation and quotes.
+const _trailing = '.,;:!?\'"';
 
 /// The web links in [text], as WhatsApp spots them: those starting with
 /// `http://`, `https://` or `www.`.
-List<FoundLink> findLinks(String text) {
+///
+/// Formatting around one isn't part of it, as in `(see *https://x.com*).`,
+/// but a `_` of its own is, as in `https://x.com/_a_`. In [shown] text the
+/// formatting is gone already, so what's left is the link's own.
+List<FoundLink> findLinks(String text, {bool shown = false}) {
   final links = <FoundLink>[];
-  for (final match in _link.allMatches(text)) {
+  late final formatting = {
+    if (!shown)
+      for (final run in parseFormatting(text))
+        if (run.marker)
+          for (var at = run.start; at < run.end; at++) at,
+  };
+  for (final match in webAddress.allMatches(text)) {
     var end = match.end;
     while (end > match.start) {
       final last = text[end - 1];
       final unbalanced =
           (last == ')' && !_balanced(text, match.start, end, '(', ')')) ||
           (last == ']' && !_balanced(text, match.start, end, '[', ']'));
-      if (!_trailing.contains(last) && !unbalanced) break;
+      if (!_trailing.contains(last) &&
+          !unbalanced &&
+          !formatting.contains(end - 1)) {
+        break;
+      }
       end--;
     }
     final found = text.substring(match.start, end);

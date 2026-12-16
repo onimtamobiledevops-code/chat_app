@@ -438,8 +438,12 @@ class MessageBubble extends StatelessWidget {
               else if (hasReply)
                 _Quote(
                   key: ValueKey('quote-${message.replyTo!.messageId}'),
-                  name: nameOf?.call(message.replyTo!.senderId),
-                  text: message.replyTo!.preview.isEmpty
+                  name: switch (nameOf?.call(message.replyTo!.senderId)) {
+                    '' => null,
+                    final name => name,
+                  },
+                  // Until it's looked up, if it doesn't say.
+                  text: message.replyTo!.isBare
                       ? 'Message'
                       : message.replyTo!.preview,
                   isMe: isMe,
@@ -567,7 +571,9 @@ class MessageBubble extends StatelessWidget {
     Widget? textWidget;
     final onOpenLink = this.onOpenLink;
     final hasLinks =
-        !muted && onOpenLink != null && findLinks(shown).isNotEmpty;
+        !muted &&
+        onOpenLink != null &&
+        findLinks(shown, shown: true).isNotEmpty;
     if (message.text.isNotEmpty &&
         !muted &&
         (hasMentions || found || styles.isNotEmpty || hasLinks)) {

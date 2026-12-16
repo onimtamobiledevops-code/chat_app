@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/utils/links.dart';
 import '../../../core/utils/text_format.dart';
 
 /// A style over part of some text: from [start] to [end].
@@ -11,25 +10,28 @@ TextStyle? _styleOf(FormatRun run) => run.isFormatted
         fontWeight: run.bold ? FontWeight.w700 : null,
         fontStyle: run.italic ? FontStyle.italic : null,
         decoration: run.strike ? TextDecoration.lineThrough : null,
+        fontFamily: run.code || run.block ? 'monospace' : null,
+        // iPhones have no font of that name.
+        fontFamilyFallback: run.code || run.block
+            ? const ['Menlo', 'Courier New', 'Courier']
+            : null,
+        // Shows on both sides' bubbles.
+        backgroundColor: run.code ? const Color(0x2E7F7F7F) : null,
       )
     : null;
 
-/// [text] as a bubble shows it, as on WhatsApp: the `*`, `_` and `~`
-/// markers gone, and where bold, italic and strikethrough go in what's
-/// left. A web link is left as written: a `_` in it isn't formatting.
+/// [text] as a bubble shows it, as on WhatsApp: the markers gone, and
+/// where bold, italic, strikethrough and monospace go in what's left.
 ({String shown, List<StyledRange> styles}) formatForBubble(String text) {
   final runs = parseFormatting(text);
   if (!runs.any((run) => run.marker)) return (shown: text, styles: const []);
-  final links = findLinks(text);
-  bool inLink(int at) => links.any((l) => at >= l.start && at < l.end);
   final shown = StringBuffer();
   final styles = <StyledRange>[];
   for (final run in runs) {
-    final linked = inLink(run.start);
-    if (run.marker && !linked) continue;
+    if (run.marker) continue;
     final start = shown.length;
     shown.write(text.substring(run.start, run.end));
-    final style = linked ? null : _styleOf(run);
+    final style = _styleOf(run);
     if (style != null) {
       styles.add((start: start, end: shown.length, style: style));
     }
@@ -83,7 +85,7 @@ List<InlineSpan> styleSpans(List<InlineSpan> spans, List<StyledRange> styles) {
 /// [text] formatted as WhatsApp shows it, e.g. a photo's caption.
 Widget formattedText(String text, {TextStyle? style, TextAlign? textAlign}) {
   final (:shown, :styles) = formatForBubble(text);
-  if (styles.isEmpty) return Text(text, style: style, textAlign: textAlign);
+  if (styles.isEmpty) return Text(shown, style: style, textAlign: textAlign);
   return Text.rich(
     TextSpan(children: styleSpans([TextSpan(text: shown)], styles)),
     style: style,

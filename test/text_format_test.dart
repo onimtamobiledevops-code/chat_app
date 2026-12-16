@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 List<String> _styled(String text) => [
   for (final run in parseFormatting(text))
     if (!run.marker && run.isFormatted)
-      '${[if (run.bold) 'bold', if (run.italic) 'italic', if (run.strike) 'strike'].join('+')}'
+      '${[if (run.bold) 'bold', if (run.italic) 'italic', if (run.strike) 'strike', if (run.code) 'code', if (run.block) 'block'].join('+')}'
           ':${text.substring(run.start, run.end)}',
 ];
 
@@ -80,14 +80,89 @@ void main() {
       expect(hasFormatting('ආ*යු*බෝ'), isFalse);
     });
 
-    test('runs cover the whole text, in order', () {
-      const text = 'x *a _b_ c* ~d~ y';
-      var at = 0;
-      for (final run in parseFormatting(text)) {
-        expect(run.start, at);
-        at = run.end;
+    test('monospace, in a line or a block over several', () {
+      expect(_styled('run `flutter test` now'), ['code:flutter test']);
+      expect(plainText('run `flutter test` now'), 'run flutter test now');
+      expect(_styled('```a = 1\nb = 2```'), ['block:a = 1\nb = 2']);
+      // A block on lines of its own, and right beside a word.
+      expect(_styled('See:\n```\nx\n\ny\n```\nok'), ['block:\nx\n\ny\n']);
+      expect(_styled('a```b```c'), ['block:b']);
+      expect(plainText('a```b```c'), 'abc');
+      for (final text in [
+        '`half',
+        '` a `',
+        '`a\nb`',
+        'a`b`',
+        '``',
+        '```half',
+        '``````',
+      ]) {
+        expect(hasFormatting(text), isFalse, reason: text);
+        expect(plainText(text), text, reason: text);
       }
-      expect(at, text.length);
+    });
+
+    test('nothing is formatted inside monospace, but it can be bold', () {
+      expect(_styled('`a *b* _c_`'), ['code:a *b* _c_']);
+      expect(plainText('`a *b* _c_`'), 'a *b* _c_');
+      expect(_styled('```*a* `b` ~c~```'), ['block:*a* `b` ~c~']);
+      expect(_styled('*see `x` there*'), [
+        'bold:see ',
+        'bold+code:x',
+        'bold: there',
+      ]);
+      expect(_styled('_```x```_'), ['italic+block:x']);
+      // Only what's in it: not what comes after.
+      expect(_styled('`a` *b*'), ['code:a', 'bold:b']);
+    });
+
+    test('nothing is formatted inside a web address', () {
+      for (final text in [
+        'https://a.lk/_x_',
+        'https://a.lk/_x_/menu',
+        'https://a.lk/*x*?q=~y~',
+        'go to www.a.lk/_x_ now',
+        'https://a.lk/_x_.',
+      ]) {
+        expect(hasFormatting(text), isFalse, reason: text);
+        expect(plainText(text), text, reason: text);
+      }
+      // Around one, it is.
+      expect(_styled('*https://a.lk/b_c*'), ['bold:https://a.lk/b_c']);
+      expect(_styled('_https://a.lk/b_, ok'), ['italic:https://a.lk/b']);
+      expect(_styled('*see https://a.lk/x*y now*'), [
+        'bold:see https://a.lk/x*y now',
+      ]);
+      expect(_styled('_a_ https://a.lk/_x_ _b_'), ['italic:a', 'italic:b']);
+    });
+
+    test('runs cover the whole text, in order', () {
+      for (final text in [
+        'x *a _b_ c* ~d~ y',
+        '*a `b` ```c\nd``` e* https://a.lk/_x_ `f`',
+        '``` `*_~ **__~~`` ```*',
+        '',
+      ]) {
+        var at = 0;
+        for (final run in parseFormatting(text)) {
+          expect(run.start, at, reason: text);
+          expect(run.end, greaterThan(run.start), reason: text);
+          at = run.end;
+        }
+        expect(at, text.length, reason: text);
+      }
+    });
+
+    test('a very long message is read quickly', () {
+      for (final text in [
+        '*a `b https://a.lk/_x_ c_d ~e ' * 5000, // 150,000 long
+        'https://a.lk/${'*' * 150000}a',
+        '*a* ' * 37500,
+      ]) {
+        final watch = Stopwatch()..start();
+        parseFormatting(text);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      }
     });
   });
 
@@ -160,6 +235,34 @@ void main() {
       _span(text.text, 'now').style!.decoration,
       TextDecoration.lineThrough,
     );
+  });
+
+  testWidgets('code is in monospace in a bubble, as it was written', (
+    tester,
+  ) async {
+    final message = Message(
+      id: 'm1',
+      text: 'run `a *b*` then\n```c\n  d```',
+      time: DateTime(2026, 12, 16, 10),
+      isMe: true,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(body: MessageBubble(message: message)),
+        ),
+      ),
+    );
+    const shown = 'run a *b* then\nc\n  d';
+    final text = tester
+        .widget<RichText>(find.text(shown, findRichText: true))
+        .text;
+    final code = _span(text, 'a *b*').style!;
+    expect(code.fontFamily, 'monospace');
+    expect(code.fontFamilyFallback, contains('Menlo'));
+    expect(code.backgroundColor, isNotNull);
+    expect(_span(text, 'c\n  d').style!.fontFamily, 'monospace');
+    expect(_span(text, 'run ').style?.fontFamily, isNull);
   });
 
   testWidgets('the composer shows the formatting and keeps the markers', (
