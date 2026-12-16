@@ -2,13 +2,18 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderBase;
 
 import '../../../data/models/models.dart';
+import '../../blocks/providers/blocks_provider.dart';
+import '../../calls/providers/call_history_provider.dart';
+import '../../chats/providers/chats_provider.dart';
 import '../../contacts/providers/contacts_provider.dart';
 import '../../encryption/view/e2ee_gate.dart';
 import '../../encryption/view/recovery_code_entry_screen.dart';
 import '../../presence/presence_heartbeat.dart';
 import '../../push/push_handler.dart';
+import '../../status/providers/statuses_provider.dart';
 import '../providers/auth_provider.dart';
 import 'account_status_screen.dart';
 import 'create_pin_screen.dart';
@@ -64,6 +69,26 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       },
       fireImmediately: true,
     );
+    // Once the others listening to it know as well.
+    ref.listenManual(appSessionProvider, (_, _) => scheduleMicrotask(_forget));
+  }
+
+  /// Forgets what the server told the app before it was locked or unlocked
+  /// (UnlockedData), before the next frame: left to the next screen that
+  /// shows it, they'd change while widgets are being built, which Flutter
+  /// forbids.
+  void _forget() {
+    if (!mounted) return;
+    for (final data in <ProviderBase<Object?>>[
+      chatsProvider,
+      filteredChatsProvider,
+      hiddenChatsProvider,
+      callHistoryProvider,
+      statusesProvider,
+      blockedUsersProvider,
+    ]) {
+      if (ref.exists(data)) ref.read(data);
+    }
   }
 
   /// Back from a picker or another app showing a file, the app may still

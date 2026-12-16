@@ -40,11 +40,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    // Home is built again after every unlock: show what's new since. After
-    // the first frame, as providers can't change while widgets build.
+    // After an unlock the chats are on their way already. Otherwise, e.g.
+    // after entering the recovery code, show what's new since. After the
+    // first frame, as providers can't change while widgets build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(chatsProvider.notifier).refresh();
+      if (!ref.read(chatsProvider).isLoading) {
+        ref.read(chatsProvider.notifier).refresh();
+      }
       ref.read(statusesProvider.notifier).refresh();
       _openRequested();
     });

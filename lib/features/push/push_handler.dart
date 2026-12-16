@@ -227,6 +227,7 @@ Future<void> _announce(Ref ref, PushEvent event) async {
   final push = AnnouncementPush.from(event);
   if (push == null || _isOnScreen(ref, push.chatId)) return;
   try {
+    if (!await _mayTell(ref, push.chatId)) return;
     await ref
         .read(messageNotificationsProvider)
         .showAnnouncement(
@@ -239,6 +240,20 @@ Future<void> _announce(Ref ref, PushEvent event) async {
   }
 }
 
+/// Whether a notification may say what came in the chat. After a wrong PIN
+/// the server lists no chats, and nothing may tell that there are any
+/// (MOBILE_INTEGRATION §3).
+Future<bool> _mayTell(Ref ref, String chatId) async {
+  bool isLocked() => !(ref.read(authProvider).value?.canUseApp ?? false);
+  if (isLocked()) return true;
+  bool isListed() =>
+      ref.read(chatsProvider).value?.any((chat) => chat.id == chatId) ?? false;
+  if (isListed()) return true;
+  // Maybe a new chat.
+  await ref.read(chatsProvider.notifier).refresh();
+  return ref.mounted && (isLocked() || isListed());
+}
+
 /// A new message's notification, unless its chat is on screen.
 Future<void> _notify(Ref ref, PushEvent event) async {
   final push = MessagePush.from(event);
@@ -248,11 +263,8 @@ Future<void> _notify(Ref ref, PushEvent event) async {
   }
   if (_isOnScreen(ref, push.chatId)) return;
   try {
-    final chat = ref
-        .read(chatsProvider)
-        .value
-        ?.where((chat) => chat.id == push.chatId)
-        .firstOrNull;
+    if (!await _mayTell(ref, push.chatId)) return;
+    final chat = ref.read(chatNoticesProvider)[push.chatId];
     // The server sends a muted chat's messages silently; this is in case
     // one comes with a sound anyway.
     if (chat?.isMuted ?? false) return;
@@ -267,7 +279,7 @@ Future<void> _notify(Ref ref, PushEvent event) async {
     final notice = await push.notice(
       ref.read(e2eeRepositoryProvider),
       account,
-      chatTitle: push.isGroup ? chat?.user.name : null,
+      chatTitle: push.isGroup ? chat?.name : null,
       text: text,
     );
     await ref.read(messageNotificationsProvider).show(notice);

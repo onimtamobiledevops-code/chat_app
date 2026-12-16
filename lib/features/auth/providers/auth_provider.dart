@@ -63,6 +63,13 @@ class AuthNotifier extends AsyncNotifier<Account?> {
   @override
   Future<Account?> build() async {
     final repository = ref.watch(authRepositoryProvider);
+    listenSelf((before, now) {
+      bool isOpen(AsyncValue<Account?>? auth) =>
+          auth?.value?.canUseApp ?? false;
+      if (isOpen(before) != isOpen(now)) {
+        ref.read(appSessionProvider.notifier).next();
+      }
+    });
     // Any request can find the session revoked (back to sign-in), the
     // account suspended (back to the approval screen), the PIN needed, too
     // many wrong PINs, or this device not linked.
@@ -333,6 +340,19 @@ class AuthNotifier extends AsyncNotifier<Account?> {
 final authProvider = AsyncNotifierProvider<AuthNotifier, Account?>(
   AuthNotifier.new,
 );
+
+/// Another number each time the app is locked, unlocked, signed in or out.
+/// What the app was told before that isn't for whoever uses it now: see
+/// `UnlockedData`. A number, as locked and unlocked again looks the same as
+/// before to someone who wasn't listening meanwhile.
+class AppSession extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void next() => state++;
+}
+
+final appSessionProvider = NotifierProvider<AppSession, int>(AppSession.new);
 
 /// What a pending device does instead of being linked by its primary.
 enum PendingChoice {

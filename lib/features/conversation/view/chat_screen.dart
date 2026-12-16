@@ -807,7 +807,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final official = _wasOfficial = chat?.isSystem ?? _wasOfficial;
     final isGroup = !official && (chat?.isGroup ?? _wasGroup);
     if (isGroup) _wasGroup = true;
-    final removed = _wasGroup && chat == null;
+    // Locked, there are no chats at all: this screen is on its way out.
+    final open = ref.watch(
+      authProvider.select((a) => a.value?.canUseApp ?? false),
+    );
+    final removed = _wasGroup && chat == null && open;
     // Opened from a notification before the chat list has it: maybe the
     // ChatWBee chat, so nothing to write or call with yet.
     final unknown = user == null && !removed && !official;

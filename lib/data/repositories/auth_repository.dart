@@ -369,6 +369,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
   @override
   Future<void> clearLocalSession() async {
     _api.token = null;
+    _api.forgetExpected();
     _account = null;
     await _storage.clearSession();
     await _signOutOfFirebase();
@@ -425,6 +426,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
 
   @override
   Future<Account> unlock(String pin) async {
+    _api.forgetExpected();
     final body = await _api.post(
       '/auth/unlock',
       body: {
@@ -440,6 +442,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
   @override
   Future<void> lock() async {
     print('Locking device...');
+    _api.forgetExpected();
     try {
       await _api.post('/auth/lock');
     } on ApiException catch (e) {
@@ -524,6 +527,10 @@ class ChatWBeeAuthRepository implements AuthRepository {
 
   /// Reads the answer to `/auth/pin` or `/auth/unlock`.
   Future<Account> _unlocked(Map<String, dynamic> body) async {
+    // The chat list comes along, empty after a wrong PIN: no need to ask
+    // for it, so it's there at once on a slow connection too.
+    final chats = body['chats'];
+    if (chats is List) _api.expect('/chats', {'chats': chats});
     final previous = _account;
     final device = DeviceStatus.fromJson(
       body['device'] as Map<String, dynamic>?,

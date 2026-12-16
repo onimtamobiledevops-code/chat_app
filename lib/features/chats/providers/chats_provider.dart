@@ -1,45 +1,43 @@
 import 'package:clock/clock.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/unlocked_data.dart';
 
 /// The chat list, with each chat's last message decrypted.
-class ChatsNotifier extends AsyncNotifier<List<Chat>> {
+class ChatsNotifier extends AsyncNotifier<List<Chat>>
+    with UnlockedData<List<Chat>> {
   ChatRepository get _repository => ref.read(chatRepositoryProvider);
 
   @override
-  Future<List<Chat>> build() async {
-    // Refetch whenever the signed-in user changes; nothing to show when out.
-    final repo = ref.watch(chatRepositoryProvider);
-    final userId = await ref.watch(
-      authProvider.selectAsync((account) => account?.user.id),
-    );
-    if (userId == null) return const [];
-    return repo.fetchChats();
+  List<Chat> get nothing => const [];
+
+  @override
+  Future<List<Chat>> build() {
+    final notices = ref.watch(chatNoticesProvider);
+    listenSelf((_, chats) {
+      for (final chat in chats.value ?? const <Chat>[]) {
+        notices[chat.id] = ChatNotice(chat);
+      }
+    });
+    return super.build();
   }
 
-  /// Fetches the list again, keeping the current one on screen meanwhile.
-  Future<void> refresh() async {
-    if (state.value == null) return ref.invalidateSelf();
-    try {
-      state = AsyncData(await _repository.fetchChats());
-    } on Object catch (e) {
-      debugPrint('Refreshing chats failed: $e');
-    }
-  }
+  @override
+  Future<List<Chat>> fetch() => _repository.fetchChats();
 
   void _updateChat(String chatId, Chat Function(Chat) update) {
-    final chats = state.value;
+    final chats = shown;
     if (chats == null) return;
-    state = AsyncData([for (final c in chats) c.id == chatId ? update(c) : c]);
+    show([for (final c in chats) c.id == chatId ? update(c) : c]);
   }
 
   /// After sending or receiving in an open chat. A chat that isn't listed
   /// yet (the first message of a new chat) appears on the next refresh.
   void showLastMessage(String chatId, Message message) {
+    if (!ref.mounted) return;
     final known = state.value?.any((c) => c.id == chatId) ?? false;
     if (!known) {
       refresh();
@@ -60,9 +58,9 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
   }
 
   void _drop(String chatId) {
-    final chats = state.value;
+    final chats = shown;
     if (chats == null) return;
-    state = AsyncData([
+    show([
       for (final c in chats)
         if (c.id != chatId) c,
     ]);
@@ -71,13 +69,14 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
   /// The user blocked, or unblocked, [userId]: their one-to-one chat
   /// leaves the list, or comes back, hidden or not.
   void showBlocked(String userId, bool blocked) {
-    final chats = state.value;
-    if (chats != null) state = AsyncData(_withBlock(chats, userId, blocked));
+    final chats = shown;
+    if (chats != null) show(_withBlock(chats, userId, blocked));
     _hidden?.showBlocked(userId, blocked);
   }
 
   /// Hidden chats, if they've been fetched: kept in step with this list.
-  HiddenChatsNotifier? get _hidden => ref.exists(hiddenChatsProvider)
+  HiddenChatsNotifier? get _hidden =>
+      ref.mounted && ref.exists(hiddenChatsProvider)
       ? ref.read(hiddenChatsProvider.notifier)
       : null;
 
@@ -131,49 +130,53 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     String chatId, {
     Iterable<String> messageIds = const [],
   }) async {
+    final asked = session;
     final before = state.value;
     _drop(chatId);
     try {
       await _repository.deleteChat(chatId, messageIds: messageIds);
     } catch (_) {
-      if (before != null) state = AsyncData(before);
+      if (before != null && isStill(asked)) show(before);
       rethrow;
     }
     // Not under Hidden chats either.
     _hidden?.forget(chatId);
   }
 
-  Chat? _chat(String chatId) =>
-      state.value?.where((c) => c.id == chatId).firstOrNull;
+  Chat? _chat(String chatId) => shown?.where((c) => c.id == chatId).firstOrNull;
 
   /// Hides the chat, on all the user's devices, until a new message
   /// arrives in it. It's under Hidden chats meanwhile.
   Future<void> hide(String chatId) async {
+    final asked = session;
     final before = state.value;
     final chat = _chat(chatId);
     _drop(chatId);
     try {
       await _repository.hide(chatId);
     } catch (_) {
-      if (before != null) state = AsyncData(before);
+      if (before != null && isStill(asked)) show(before);
       rethrow;
     }
-    if (chat != null) _hidden?.add(chat);
+    if (chat != null && isStill(asked)) _hidden?.add(chat);
   }
 
   /// Puts a hidden [chat] back on the list.
   Future<void> unhide(Chat chat) async {
+    final asked = session;
     final before = state.value;
     final hidden = _hidden;
     final wasHidden = hidden?.forget(chat.id) ?? false;
     if (before != null && !before.any((c) => c.id == chat.id)) {
-      state = AsyncData([...before, chat]);
+      show([...before, chat]);
     }
     try {
       await _repository.unhide(chat.id);
     } catch (_) {
-      if (before != null) state = AsyncData(before);
-      if (wasHidden) hidden?.add(chat);
+      if (isStill(asked)) {
+        if (before != null) show(before);
+        if (wasHidden) hidden?.add(chat);
+      }
       rethrow;
     }
   }
@@ -183,37 +186,48 @@ final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
   ChatsNotifier.new,
 );
 
+/// What a notification needs to know of a chat while the app is locked,
+/// when the chat list is forgotten: a group's name, and whether it's muted.
+class ChatNotice {
+  ChatNotice(Chat chat)
+    : name = chat.user.name,
+      _muted = chat.muted,
+      _mutedUntil = chat.mutedUntil;
+
+  final String name;
+  final bool _muted;
+  final DateTime? _mutedUntil;
+
+  /// See [Chat.isMuted].
+  bool get isMuted {
+    final until = _mutedUntil;
+    return _muted && (until == null || until.isAfter(clock.now()));
+  }
+}
+
+/// The chats listed since signing in, by id. Only for notifications.
+final chatNoticesProvider = Provider<Map<String, ChatNotice>>((ref) {
+  ref.watch(authProvider.select((account) => account.value?.user.id));
+  return {};
+});
+
 /// The chats the user hid (MOBILE_INTEGRATION §7), fetched when first
 /// needed: for the Hidden chats screen, or to open one of them. Each comes
 /// back to the chat list when a new message arrives in it.
-class HiddenChatsNotifier extends AsyncNotifier<List<Chat>> {
+class HiddenChatsNotifier extends AsyncNotifier<List<Chat>>
+    with UnlockedData<List<Chat>> {
   @override
-  Future<List<Chat>> build() async {
-    final repo = ref.watch(chatRepositoryProvider);
-    final userId = await ref.watch(
-      authProvider.selectAsync((account) => account?.user.id),
-    );
-    if (userId == null) return const [];
-    return repo.fetchHiddenChats();
-  }
+  List<Chat> get nothing => const [];
 
-  /// Fetches them again, keeping the current ones on screen meanwhile.
-  Future<void> refresh() async {
-    if (state.value == null) return ref.invalidateSelf();
-    try {
-      state = AsyncData(
-        await ref.read(chatRepositoryProvider).fetchHiddenChats(),
-      );
-    } on Object catch (e) {
-      debugPrint('Refreshing hidden chats failed: $e');
-    }
-  }
+  @override
+  Future<List<Chat>> fetch() =>
+      ref.read(chatRepositoryProvider).fetchHiddenChats();
 
   /// Just hidden.
   void add(Chat chat) {
-    final chats = state.value;
+    final chats = shown;
     if (chats == null) return;
-    state = AsyncData([
+    show([
       chat,
       for (final c in chats)
         if (c.id != chat.id) c,
@@ -222,15 +236,15 @@ class HiddenChatsNotifier extends AsyncNotifier<List<Chat>> {
 
   /// See [ChatsNotifier.showBlocked].
   void showBlocked(String userId, bool blocked) {
-    final chats = state.value;
-    if (chats != null) state = AsyncData(_withBlock(chats, userId, blocked));
+    final chats = shown;
+    if (chats != null) show(_withBlock(chats, userId, blocked));
   }
 
   /// No longer hidden: unhidden, deleted or left. Whether it was listed.
   bool forget(String chatId) {
-    final chats = state.value;
+    final chats = shown;
     if (chats == null || !chats.any((c) => c.id == chatId)) return false;
-    state = AsyncData([
+    show([
       for (final c in chats)
         if (c.id != chatId) c,
     ]);
@@ -254,7 +268,11 @@ List<Chat> _withBlock(List<Chat> chats, String userId, bool blocked) => [
 
 class SearchQueryNotifier extends Notifier<String> {
   @override
-  String build() => '';
+  String build() {
+    // The search box is empty again after unlocking.
+    ref.watch(appSessionProvider);
+    return '';
+  }
 
   void set(String value) => state = value;
 }

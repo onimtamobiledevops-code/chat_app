@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../data/models/status_models.dart';
 import '../../../data/repositories/status_repository.dart';
-import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/unlocked_data.dart';
 
 /// The live statuses: the user's own and their chat partners'
 /// (MOBILE_INTEGRATION §6). Fetched when the Status tab opens, on
@@ -16,8 +16,9 @@ import '../../auth/providers/auth_provider.dart';
 /// for them.
 ///
 /// Each one goes as soon as its time is up, even on screen. Photos are only
-/// kept in memory, and forgotten then too, and on logout.
-class StatusesNotifier extends AsyncNotifier<StatusFeed> {
+/// kept in memory, and forgotten then too, and when the app is locked.
+class StatusesNotifier extends AsyncNotifier<StatusFeed>
+    with UnlockedData<StatusFeed> {
   StatusRepository get _repository => ref.read(statusRepositoryProvider);
 
   Timer? _expiry;
@@ -25,29 +26,26 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
   final _loaded = <String, Uint8List>{};
 
   @override
-  Future<StatusFeed> build() async {
+  StatusFeed get nothing => StatusFeed.none;
+
+  @override
+  Future<StatusFeed> build() {
     ref.onDispose(_forgetAll);
-    final repository = ref.watch(statusRepositoryProvider);
-    final userId = await ref.watch(
-      authProvider.selectAsync((account) => account?.user.id),
-    );
-    if (userId == null) return StatusFeed.none;
-    final feed = await repository.fetch();
-    return ref.mounted ? _keep(feed) : feed;
+    return super.build();
   }
 
-  /// Fetches them again, keeping the ones shown meanwhile.
+  @override
+  Future<StatusFeed> fetch() async {
+    final asked = session;
+    final feed = await _repository.fetch();
+    return isStill(asked) ? _keep(feed) : feed;
+  }
+
+  /// Nothing says when there are new ones, so those on their way are the
+  /// latest.
+  @override
   Future<void> refresh() async {
-    if (!state.hasValue) {
-      if (!state.isLoading) ref.invalidateSelf();
-      return;
-    }
-    try {
-      final feed = await _repository.fetch();
-      if (ref.mounted) _show(feed);
-    } on Object catch (e) {
-      debugPrint('Refreshing statuses failed: $e');
-    }
+    if (!state.isLoading) await super.refresh();
   }
 
   Future<void> postText(
@@ -68,13 +66,14 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
       _post(() => _repository.postPhoto(bytes, caption: caption));
 
   Future<void> _post(Future<StatusUpdate?> Function() send) async {
+    final asked = session;
     final sending = ref.read(statusesSendingProvider.notifier)..change(1);
     try {
       final update = await send();
-      if (!ref.mounted) return;
+      if (!isStill(asked)) return;
       final feed = state.value;
       if (update == null || feed == null) return await refresh();
-      _show(feed.withMine(update));
+      show(feed.withMine(update));
     } finally {
       sending.change(-1);
     }
@@ -86,7 +85,7 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
     final update = feed?.find(statusId);
     if (feed == null || update == null || update.viewed) return;
     if (feed.isMine(statusId)) return;
-    _show(feed.map((u) => u.id == statusId ? u.copyWith(viewed: true) : u));
+    show(feed.map((u) => u.id == statusId ? u.copyWith(viewed: true) : u));
     try {
       await _repository.markViewed(statusId);
     } on ApiException catch (e) {
@@ -98,9 +97,10 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
   /// A photo status's picture, downloaded once.
   Future<Uint8List> photo(String statusId) =>
       _photos.putIfAbsent(statusId, () async {
+        final asked = session;
         try {
           final bytes = await _repository.photo(statusId);
-          if (ref.mounted && state.value?.find(statusId) != null) {
+          if (isStill(asked) && state.value?.find(statusId) != null) {
             _loaded[statusId] = bytes;
           }
           return bytes;
@@ -116,9 +116,9 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
   Future<List<StatusViewer>> viewers(String statusId) async {
     try {
       final seen = await _repository.viewers(statusId);
-      final feed = state.value;
-      if (ref.mounted && feed != null) {
-        _show(
+      final feed = shown;
+      if (feed != null) {
+        show(
           feed.map(
             (u) => u.id == statusId ? u.copyWith(viewCount: seen.count) : u,
           ),
@@ -148,10 +148,13 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
 
   void remove(String statusId) {
     final feed = state.value;
-    if (feed != null) _show(feed.without(statusId));
+    if (feed != null) show(feed.without(statusId));
   }
 
-  void _show(StatusFeed feed) => state = AsyncData(_keep(feed));
+  @override
+  void show(StatusFeed value) {
+    if (ref.mounted) super.show(_keep(value));
+  }
 
   /// [feed] without the ones whose time is up, and their photos forgotten.
   /// Checks again when the next one's is.
@@ -164,8 +167,8 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed> {
     final next = live.nextExpiry;
     if (next != null) {
       _expiry = Timer(next.difference(clock.now()), () {
-        final feed = state.value;
-        if (ref.mounted && feed != null) _show(feed);
+        final feed = shown;
+        if (feed != null) show(feed);
       });
     }
     return live;

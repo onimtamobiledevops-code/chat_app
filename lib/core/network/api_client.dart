@@ -121,8 +121,23 @@ class ApiClient {
   /// screen, a PIN screen or the link screen, from anywhere.
   Stream<ApiException> get authErrors => _authErrors.stream;
 
-  Future<Map<String, dynamic>> get(String path, {bool authenticated = true}) =>
-      _send('GET', path, authenticated: authenticated);
+  /// Answers that came with another request's: see [expect].
+  final _expected = <String, Map<String, dynamic>>{};
+
+  /// The next [get] of [path] takes [answer] instead of asking: another
+  /// request brought it along, e.g. unlocking brings the chats.
+  void expect(String path, Map<String, dynamic> answer) =>
+      _expected[path] = answer;
+
+  /// Locked or signed out: what came before isn't for who comes next.
+  void forgetExpected() => _expected.clear();
+
+  Future<Map<String, dynamic>> get(
+    String path, {
+    bool authenticated = true,
+  }) async =>
+      _expected.remove(path) ??
+      await _send('GET', path, authenticated: authenticated);
 
   Future<Map<String, dynamic>> post(
     String path, {

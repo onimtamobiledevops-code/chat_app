@@ -19,10 +19,12 @@ import 'package:chat_app/data/repositories/groups_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/features/auth/providers/face_check.dart';
+import 'package:chat_app/features/calls/providers/call_history_provider.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
 import 'package:chat_app/features/calls/services/call_media.dart';
 import 'package:chat_app/features/calls/services/ringback.dart';
 import 'package:chat_app/features/calls/view/call_screen.dart';
+import 'package:chat_app/features/chats/providers/chats_provider.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
@@ -621,6 +623,49 @@ Future<void> _leaveAndComeBack(
   await tester.pumpAndSettle();
 }
 
+ProviderContainer _container(WidgetTester tester) =>
+    ProviderScope.containerOf(tester.element(find.byType(ChatApp)));
+
+/// A server that answers with nothing after a wrong PIN, and only once
+/// [slow] completes.
+class _SlowServer extends DummyChatRepository {
+  _SlowServer(this.auth) : super(DummyChatSource());
+
+  final FakeAuthRepository auth;
+  Completer<void>? slow;
+
+  /// What's asked for now, by the PIN entered before it.
+  Future<T> answer<T>(T all, T nothing) async {
+    final empty = auth.emptyMode;
+    await slow?.future;
+    return empty ? nothing : all;
+  }
+
+  @override
+  Future<List<Chat>> fetchChats() async =>
+      answer(await super.fetchChats(), const []);
+}
+
+class _SlowCalls extends FakeCallsRepository {
+  _SlowCalls(this.server);
+
+  final _SlowServer server;
+
+  @override
+  Future<CallHistoryPage> history({int limit = 30, int? before}) =>
+      server.answer(
+        CallHistoryPage([
+          CallLogEntry(
+            callId: 'call-7',
+            chatId: 'c4',
+            time: DateTime.now(),
+            others: const [User(id: '4', name: 'Ruwan Jayasinghe')],
+          ),
+        ]),
+        const CallHistoryPage([]),
+      );
+}
+
 /// Hands each "typing" update to [said].
 class _TypingChats extends DummyChatRepository {
   _TypingChats(this.said) : super(DummyChatSource());
@@ -1033,6 +1078,64 @@ void main() {
     expect(find.textContaining('wrong'), findsNothing);
     expect(find.text('Messages'), findsOneWidget);
     expect(auth.emptyMode, isTrue);
+  });
+
+  testWidgets('after a wrong PIN nothing from before shows, even while the '
+      'internet is slow or gone', (tester) async {
+    final auth = FakeAuthRepository.signedIn(pin: '4821');
+    final server = _SlowServer(auth);
+    final calls = _SlowCalls(server);
+    await _pumpApp(tester, auth: auth, chats: server, calls: calls);
+    await _enterCode(tester, '4821');
+    expect(find.text('Kasun Silva'), findsWidgets);
+    await tester.tap(find.text('Calls'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ruwan Jayasinghe'), findsOneWidget);
+
+    /// Neither tab has anyone on it.
+    Future<void> expectNobody() async {
+      for (final tab in ['Calls', 'Chats']) {
+        await tester.tap(find.text(tab));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        for (final user in DummyChatSource.users) {
+          expect(find.text(user.name), findsNothing, reason: '$tab: $user');
+        }
+      }
+    }
+
+    // Asked for with the right PIN, answered after the wrong one.
+    final late = server.slow = Completer<void>();
+    unawaited(_container(tester).read(chatsProvider.notifier).refresh());
+    unawaited(_container(tester).read(callHistoryProvider.notifier).refresh());
+    await tester.pump();
+
+    await _leaveAndComeBack(tester);
+    final slow = server.slow = Completer<void>();
+    await tester.enterText(find.byType(TextField), '0000');
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(auth.emptyMode, isTrue);
+    expect(find.text('Messages'), findsOneWidget);
+    await expectNobody();
+    late.complete();
+    await tester.pump(const Duration(milliseconds: 500));
+    await expectNobody();
+
+    // It never answers.
+    slow.completeError(const ApiException("Can't reach ChatWBee."));
+    await tester.pump(const Duration(milliseconds: 500));
+    await expectNobody();
+
+    // The right PIN brings everything back.
+    server.slow = null;
+    await _leaveAndComeBack(tester);
+    await _enterCode(tester, '4821');
+    expect(find.text('Kasun Silva'), findsWidgets);
+    await tester.tap(find.text('Calls'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ruwan Jayasinghe'), findsOneWidget);
   });
 
   testWidgets('too many wrong PINs show the blocked screen', (tester) async {
@@ -2355,6 +2458,61 @@ void main() {
         'Too many codes requested. Please try again later.',
       );
       expect(neither.retryAt, isNull);
+    });
+
+    test('unlocking brings the chats along, for that PIN only', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      var asked = 0;
+      final api = ApiClient(
+        httpClient: MockClient((request) async {
+          final path = request.url.path.replaceFirst('/api', '');
+          if (path == '/chats') asked++;
+          final pin = request.body.isEmpty
+              ? null
+              : (jsonDecode(request.body) as Map)['pin'];
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              if (path == '/auth/unlock') ...{
+                'pinStatus': 'unlocked',
+                'user': {'userId': '+94771234567', 'name': 'Kasun'},
+                'chats': [
+                  if (pin == '4821') {'chatId': 'c1'},
+                ],
+                'groups': <Object>[],
+              },
+              if (path == '/chats') 'chats': 'asked for',
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      final repository = ChatWBeeAuthRepository(
+        api: api,
+        storage: SessionStorage(),
+        firebaseAuth: _NoFirebase(),
+      );
+      Future<Object?> chats() async => (await api.get('/chats'))['chats'];
+
+      await repository.unlock('4821');
+      expect(await chats(), [
+        {'chatId': 'c1'},
+      ]);
+      expect(asked, 0);
+      // Only once: there may be newer ones.
+      expect(await chats(), 'asked for');
+
+      // Locked before they were used: not for whoever comes next.
+      await repository.unlock('4821');
+      await repository.lock();
+      expect(await chats(), 'asked for');
+
+      // A wrong PIN: none.
+      await repository.unlock('4821');
+      await repository.unlock('0000');
+      expect(await chats(), isEmpty);
+      expect(asked, 2);
     });
 
     test("signs in with the server's own SMS code, not Firebase", () async {
@@ -4589,6 +4747,43 @@ void main() {
       expect(notifications.shown, hasLength(1));
       // Lets the chat list reload.
       await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('after a wrong PIN no notification tells of any chat', (
+      tester,
+    ) async {
+      final push = FakePushService();
+      final notifications = FakeMessageNotifications();
+      final auth = FakeAuthRepository.signedIn(pin: '4821');
+      await _pumpApp(
+        tester,
+        auth: auth,
+        chats: _SlowServer(auth),
+        push: push,
+        notifications: notifications,
+      );
+      Future<void> arrive() async {
+        push.arrive(fromNimali);
+        push.arrive(
+          {...fromNimali, 'action': 'group_announcement', 'chatId': 'c6'},
+          title: 'Team Ballys',
+          body: '📢 Closed on Friday',
+        );
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+      }
+
+      await _enterCode(tester, '4821');
+      await arrive();
+      expect(notifications.shown, hasLength(1));
+      expect(notifications.announced, hasLength(1));
+
+      await _leaveAndComeBack(tester);
+      await _enterCode(tester, '0000');
+      expect(auth.emptyMode, isTrue);
+      await arrive();
+      expect(notifications.shown, hasLength(1));
+      expect(notifications.announced, hasLength(1));
     });
 
     const fromChatWBee = {
