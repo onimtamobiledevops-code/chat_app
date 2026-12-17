@@ -7,11 +7,15 @@ import 'package:livekit_client/livekit_client.dart' show Room;
 
 import '../../../core/network/api_client.dart';
 import '../../../core/notifications/push_notification_service.dart';
+import '../../../data/models/call_key.dart';
 import '../../../data/models/call_models.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/calls_repository.dart';
+import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../chats/providers/chats_provider.dart';
 import '../services/call_alerts.dart';
+import '../services/call_keys.dart';
 import '../services/call_media.dart';
 import '../services/ringback.dart';
 
@@ -56,6 +60,10 @@ class CallState {
   final User peer;
   final CallPhase phase;
 
+  /// This phone has the call's key: what it sends and plays is end-to-end
+  /// encrypted. No call connects without.
+  final bool isEncrypted;
+
   /// Outgoing: the other phone is ringing.
   final bool remoteRinging;
 
@@ -92,6 +100,7 @@ class CallState {
     this.type = CallType.audio,
     this.isGroup = false,
     this.outgoing = false,
+    this.isEncrypted = false,
     this.remoteRinging = false,
     this.reconnecting = false,
     this.connectedAt,
@@ -107,9 +116,10 @@ class CallState {
 
   bool get isLive => phase != CallPhase.ended;
 
-  /// Someone can be rung in: the call is running and its id known.
+  /// Someone can be rung in: the call is running, and its id and key known.
   bool get canInvite =>
       callId != null &&
+      isEncrypted &&
       (phase == CallPhase.connected || phase == CallPhase.calling);
 
   /// What the call screen says under the name.
@@ -121,9 +131,7 @@ class CallState {
     CallPhase.connecting => waitingForPin ? 'Enter your PIN' : 'Connecting…',
     CallPhase.connected when reconnecting => 'Reconnecting…',
     CallPhase.connected when isGroup =>
-      others == 0
-          ? 'Waiting for others…'
-          : '${others + 1} people on the call',
+      others == 0 ? 'Waiting for others…' : '${others + 1} people on the call',
     CallPhase.connected => 'Connected',
     CallPhase.ended => endReason ?? 'Call ended',
   };
@@ -132,6 +140,7 @@ class CallState {
     String? callId,
     bool? isGroup,
     CallPhase? phase,
+    bool? isEncrypted,
     bool? remoteRinging,
     bool? reconnecting,
     DateTime? connectedAt,
@@ -152,6 +161,7 @@ class CallState {
     outgoing: outgoing,
     peer: peer,
     phase: phase ?? this.phase,
+    isEncrypted: isEncrypted ?? this.isEncrypted,
     remoteRinging: remoteRinging ?? this.remoteRinging,
     reconnecting: reconnecting ?? this.reconnecting,
     connectedAt: connectedAt ?? this.connectedAt,
@@ -178,7 +188,13 @@ class CallController extends Notifier<CallState?> {
   /// How long the call screen shows that the call is over.
   static const showEndedFor = Duration(seconds: 2);
 
+  static const _noKey = CallException(
+    "The call couldn't be encrypted. Make sure everyone has the latest "
+    'ChatWBee.',
+  );
+
   CallsRepository get _calls => ref.read(callsRepositoryProvider);
+  CallKeys get _keys => ref.read(callKeysProvider);
   late CallAlerts _alerts;
   late Ringback _ringback;
 
@@ -189,6 +205,10 @@ class CallController extends Notifier<CallState?> {
 
   /// The call ringing here, or answered from the system UI.
   IncomingCall? _incoming;
+
+  /// What the call's audio and video are encrypted with, for someone else
+  /// rung into it.
+  CallKey? _key;
   Timer? _noAnswer;
   Timer? _clear;
 
@@ -213,12 +233,12 @@ class CallController extends Notifier<CallState?> {
     _alerts = ref.watch(callAlertsProvider);
     _ringback = ref.watch(ringbackProvider);
     final actions = _alerts.actions.listen(_onAction);
-    ref.listen(
-      authProvider.select((auth) => auth.value?.canUseApp ?? false),
-      (_, canUseApp) {
-        if (canUseApp) _answerAfterPin();
-      },
-    );
+    ref.listen(authProvider.select((auth) => auth.value?.canUseApp ?? false), (
+      _,
+      canUseApp,
+    ) {
+      if (canUseApp) _answerAfterPin();
+    });
     ref.listen(authProvider.select((auth) => auth.value?.user.id), (_, user) {
       if (user == null) _finish(_session, quiet: true);
     });
@@ -259,6 +279,7 @@ class CallController extends Notifier<CallState?> {
     _noAnswer?.cancel();
     _routesCheck?.cancel();
     _wantedRoute = null;
+    _key = null;
     _others.clear();
     return ++_session;
   }
@@ -276,6 +297,10 @@ class CallController extends Notifier<CallState?> {
     required CallType type,
   }) async {
     if (_busy) throw const CallException("You're already on a call.");
+    if (!(_chat(chatId)?.canSend ?? true)) {
+      // The call's key couldn't be sent to the others.
+      throw const CallException('Only admins can call in this group.');
+    }
     final session = _begin();
     _incoming = null;
     state = CallState(
@@ -314,7 +339,16 @@ class CallController extends Notifier<CallState?> {
           video: type.isVideo,
         ),
       );
-      await _connect(session, join);
+      final CallKey? key;
+      if (join.wasRunning) {
+        key = await _findKey(session, join.callId, chatId);
+        if (!_isCurrent(session)) return;
+      } else {
+        key = CallKey.create(join.callId);
+        unawaited(_shareKey(session, chatId, key));
+      }
+      if (key == null) throw _noKey;
+      await _connect(session, join, key);
       if (state?.phase == CallPhase.calling && _isCurrent(session)) {
         unawaited(_ringback.start());
         _noAnswer = Timer(noAnswerAfter, () {
@@ -330,6 +364,43 @@ class CallController extends Notifier<CallState?> {
         await _calls.end(callId).catchError((Object _) => false);
       }
     }
+  }
+
+  Chat? _chat(String? chatId) => ref
+      .read(chatsProvider)
+      .value
+      ?.where((chat) => chat.id == chatId)
+      .firstOrNull;
+
+  /// Sends the key of a call this phone started. If it can't be, nobody
+  /// could hear anybody, so the call is over.
+  Future<void> _shareKey(int session, String chatId, CallKey key) async {
+    try {
+      await _keys.share(chatId, key);
+    } on Object catch (e) {
+      debugPrint('Call key not sent: $e');
+      if (!_isCurrent(session)) return;
+      _finish(session, reason: _describe(e));
+      await _calls.end(key.callId).catchError((Object _) => false);
+    }
+  }
+
+  /// The key of a call someone else started. [chatId]: the call's chat, if
+  /// known.
+  Future<CallKey?> _findKey(int session, String callId, String? chatId) async {
+    var callChat = chatId;
+    if (callChat == null) {
+      try {
+        callChat = (await _calls.details(callId)).$1.chatId;
+      } on Object catch (e) {
+        debugPrint("Call $callId's chat not known: $e");
+      }
+    }
+    return _keys.find(
+      callId,
+      chatId: callChat,
+      isWanted: () => _isCurrent(session),
+    );
   }
 
   /// Joins a group call that's already running, e.g. from the chat.
@@ -450,21 +521,27 @@ class CallController extends Notifier<CallState?> {
       session,
       (c) => c.copyWith(phase: CallPhase.connecting, waitingForPin: false),
     );
+    // Looked for while the server is told.
+    final finding = _findKey(session, call.callId, call.chatId);
     try {
       final join = await _calls.join(call.callId);
+      final key = _isCurrent(session) ? await finding : null;
       if (!_isCurrent(session)) {
         await _calls.end(call.callId).catchError((Object _) => false);
         return;
       }
-      _update(
-        session,
-        (c) => c.copyWith(isGroup: c.isGroup || join.isGroup),
-      );
-      await _connect(session, join);
+      if (key == null) {
+        _finish(session, reason: _noKey.message);
+        await _calls.end(call.callId).catchError((Object _) => false);
+        return;
+      }
+      _update(session, (c) => c.copyWith(isGroup: c.isGroup || join.isGroup));
+      await _connect(session, join, key);
       _answered(session);
     } on Object catch (e) {
       if (!_isCurrent(session)) return;
-      final over = e is ApiException && (e.statusCode == 410 || e.statusCode == 404);
+      final over =
+          e is ApiException && (e.statusCode == 410 || e.statusCode == 404);
       _finish(session, reason: over ? 'The call has ended' : _describe(e));
     }
   }
@@ -474,20 +551,30 @@ class CallController extends Notifier<CallState?> {
     if ((state?.waitingForPin ?? false) && call != null) _join(call);
   }
 
-  Future<void> _connect(int session, CallJoin join) async {
+  Future<void> _connect(int session, CallJoin join, CallKey key) async {
+    _key = key;
+    _update(session, (call) => call.copyWith(isEncrypted: true));
     final media = ref.read(callMediaFactoryProvider)();
     _media = media;
     _mediaEvents = media.events.listen((event) => _onMedia(session, event));
     final call = state;
     final camera = call?.cameraOn ?? false;
-    await media.connect(join.livekitUrl, join.token, camera: camera);
+    await media.connect(
+      join.livekitUrl,
+      join.token,
+      camera: camera,
+      key: key.secret,
+    );
     if (!_isCurrent(session)) return;
     // Changed before the call connected.
     if (call != null && camera != call.type.isVideo) {
       _report(join.callId, CallActivity.camera(on: camera));
     }
-    await _startRoute(session, media, join.callId)
-        .catchError((Object e) => debugPrint('Call audio: $e'));
+    await _startRoute(
+      session,
+      media,
+      join.callId,
+    ).catchError((Object e) => debugPrint('Call audio: $e'));
     final micOn = state?.micOn ?? true;
     if (!micOn) {
       await media.setMicrophone(false);
@@ -512,6 +599,14 @@ class CallController extends Notifier<CallState?> {
             call.phase == CallPhase.connected &&
             _others.isEmpty) {
           hangUp();
+        }
+      case RemoteNotEncrypted():
+        // In a group call the others go on.
+        final call = state;
+        if (call != null && !call.isGroup) {
+          hangUp(
+            reason: '${call.peer.name} needs the latest ChatWBee for calls.',
+          );
         }
       case MediaReconnecting(:final reconnecting):
         _update(session, (call) => call.copyWith(reconnecting: reconnecting));
@@ -685,6 +780,7 @@ class CallController extends Notifier<CallState?> {
     final callId = call.callId;
     if (callId != null) unawaited(_alerts.end(callId, missed: missed));
     _incoming = null;
+    _key = null;
     _others.clear();
     final keptUnlocked = _keepUnlocked;
     _keepUnlocked = null;
@@ -883,11 +979,16 @@ class CallController extends Notifier<CallState?> {
     );
   }
 
-  /// Rings someone else into the call, which becomes a group call.
+  /// Rings someone else into the call, which becomes a group call. If
+  /// they're not in its chat they don't have its key yet.
   Future<void> invite(String userId) async {
-    final call = state;
+    final call = state, key = _key;
     final callId = call?.callId;
-    if (call == null || callId == null || !call.isLive) return;
+    if (call == null || callId == null || key == null || !call.isLive) return;
+    final members = _chat(call.chatId)?.members ?? const <ChatMember>[];
+    if (!members.any((member) => member.user.id == userId)) {
+      await _keys.shareWith(userId, key);
+    }
     await _calls.invite(callId, userId);
     _update(_session, (call) => call.copyWith(isGroup: true));
   }
@@ -895,6 +996,7 @@ class CallController extends Notifier<CallState?> {
   static String _describe(Object error) => switch (error) {
     ApiException(:final message) => message,
     CallException(:final message) => message,
+    E2eeException(:final message) => message,
     _ => "Couldn't connect the call. Check your internet connection.",
   };
 }

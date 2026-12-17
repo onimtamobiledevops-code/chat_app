@@ -21,6 +21,13 @@ enum MessagePreview {
     return "\(icon) \(text)"
   }
 
+  /// It brings a call's media key (CallKey in the app's Dart code).
+  static func isCallKey(payload: Data) -> Bool {
+    let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+    guard let key = json?["callKey"] as? [String: Any] else { return false }
+    return key["callId"] is String && key["key"] is String
+  }
+
   /// For a message that can't be read here, or has no text.
   static func label(_ type: String?) -> String {
     switch type {

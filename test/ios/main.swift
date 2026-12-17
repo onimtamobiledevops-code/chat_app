@@ -26,6 +26,10 @@ func main() throws {
       ?? NSNull()
   }
 
+  let callKeys = (input["previews"] as! [[String: Any]]).map {
+    MessagePreview.isCallKey(payload: Data(($0["payload"] as! String).utf8))
+  }
+
   let vault = input["vault"] as! [String: String]
   let keys = PushKeys.open(
     try Data(contentsOf: URL(fileURLWithPath: vault["file"]!)),
@@ -35,6 +39,7 @@ func main() throws {
     "messages": read,
     "texts": (input["texts"] as! [String]).map(MessagePreview.plainText),
     "previews": previews,
+    "callKeys": callKeys,
     "vault": keys ?? NSNull(),
   ]
   FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output))

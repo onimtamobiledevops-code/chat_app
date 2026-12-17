@@ -50,6 +50,12 @@ class ConversationState {
     this.quoted = const {},
   });
 
+  /// [messages] without those only the app needs: calls' keys.
+  List<Message> get shown => [
+    for (final message in messages)
+      if (message.kind != MessageKind.callKey) message,
+  ];
+
   Message? _loaded(String messageId) =>
       messages.where((m) => m.id == messageId).firstOrNull;
 

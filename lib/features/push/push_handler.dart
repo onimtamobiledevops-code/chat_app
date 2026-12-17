@@ -13,6 +13,7 @@ import '../auth/providers/auth_provider.dart';
 import '../calls/providers/call_history_provider.dart';
 import '../calls/providers/call_provider.dart';
 import '../calls/services/call_alerts.dart';
+import '../calls/services/call_keys.dart';
 import '../chats/providers/chats_provider.dart';
 import '../conversation/providers/conversation_provider.dart';
 import '../devices/providers/devices_provider.dart';
@@ -261,6 +262,7 @@ Future<void> _notify(Ref ref, PushEvent event) async {
     // The server sends a muted chat's messages silently; this is in case
     // one comes with a sound anyway.
     if (chat?.isMuted ?? false) return;
+    var isCallKey = false;
     String? text;
     if (push.envelope == null && account.canUseApp) {
       // Too big for the push: read it from the server.
@@ -268,13 +270,25 @@ Future<void> _notify(Ref ref, PushEvent event) async {
           .read(chatRepositoryProvider)
           .fetchMessage(push.chatId, push.messageId);
       if (message != null && message.isReadable) text = message.preview;
+      isCallKey = message?.callKey != null;
     }
-    final notice = await push.notice(
-      ref.read(e2eeRepositoryProvider),
-      account,
-      chatTitle: push.isGroup ? chat?.name : null,
-      text: text,
-    );
+    final notice = isCallKey
+        ? null
+        : await push.notice(
+            ref.read(e2eeRepositoryProvider),
+            account,
+            chatTitle: push.isGroup ? chat?.name : null,
+            text: text,
+          );
+    if (notice == null) {
+      // A call's key: nothing for the user to read.
+      if (!account.canUseApp) return;
+      await ref.read(callKeysProvider).seen(push.chatId, push.messageId);
+      if (ref.mounted) {
+        ref.read(chatsProvider.notifier).refreshFor(push.chatId);
+      }
+      return;
+    }
     await ref.read(messageNotificationsProvider).show(notice);
   } on Object catch (e) {
     debugPrint('Message notification not shown: $e');

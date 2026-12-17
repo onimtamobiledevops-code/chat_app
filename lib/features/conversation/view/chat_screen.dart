@@ -979,6 +979,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     !official &&
                     !blocked &&
                     !unknown &&
+                    // A call's key goes to the others as a message.
+                    (chat?.canSend ?? true) &&
                     ref.watch(callingAvailableProvider))
                   for (final type in CallType.values)
                     IconButton(
@@ -1264,7 +1266,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // one message, or an album of photos sent together.
     final reversed = albumRows(
       withCodeChanges(
-        state.messages,
+        state.shown,
         ref.watch(codeChangesProvider).value ?? const {},
         people,
       ),

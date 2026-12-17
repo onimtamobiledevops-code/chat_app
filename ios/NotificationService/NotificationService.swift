@@ -25,10 +25,17 @@ class NotificationService: UNNotificationServiceExtension {
     if let action = push["action"], action == "new_message" || action == "mention",
       let sender = push["senderName"] ?? push["senderId"]
     {
+      let message = Self.message(in: push)
       content.title = sender
       content.body =
-        Self.text(of: push)
+        message.flatMap { MessagePreview.of(payload: $0, type: push["messageType"]) }
         ?? (action == "mention" ? "Mentioned you" : Self.label(push["messageType"]))
+      if let message, MessagePreview.isCallKey(payload: message) {
+        // For the app, not the user: the call itself rings. An extension
+        // can't drop an alert, so it only goes on the list, silently.
+        content.sound = nil
+        content.interruptionLevel = .passive
+      }
     }
     // Alerts from ChatWBee come with their own title and text.
     if let chatId = push["chatId"] {
@@ -44,17 +51,16 @@ class NotificationService: UNNotificationServiceExtension {
     }
   }
 
-  /// What the message says, if this phone can read it.
-  private static func text(of push: Push) -> String? {
+  /// What was inside the message's envelope, if this phone can open it.
+  private static func message(in push: Push) -> Data? {
     guard let type = push["envelopeType"],
       let content = push["envelope"].flatMap({ Data(base64Encoded: $0) }),
       let sender = push["senderId"],
       let device = push["senderSignalDeviceId"].flatMap(Int.init),
-      let keys = PushKeys.read(),
-      let message = try? SignalReader(keys: keys)
-        .open(type: type, content: content, sender: sender, device: device)
+      let keys = PushKeys.read()
     else { return nil }
-    return MessagePreview.of(payload: message, type: push["messageType"])
+    return try? SignalReader(keys: keys)
+      .open(type: type, content: content, sender: sender, device: device)
   }
 
   private static func label(_ type: String?) -> String {

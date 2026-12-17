@@ -5,6 +5,7 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/core/realtime/realtime_source.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
@@ -238,7 +239,7 @@ void main() {
       final e2ee = _Decrypting({
         'm1': {'text': 'Look!'},
       });
-      final notice = await push.notice(e2ee, account, chatTitle: 'Team');
+      final notice = (await push.notice(e2ee, account, chatTitle: 'Team'))!;
       expect(e2ee.envelopes.single, {'type': 'whisper', 'content': 'AAEC'});
       expect(notice.text, '📷 Look!');
       expect(notice.senderName, 'Kasun');
@@ -246,6 +247,21 @@ void main() {
       expect(notice.isGroup, isTrue);
       expect(push.senderSignalDeviceId, 2);
       expect(notice.time, DateTime.fromMillisecondsSinceEpoch(1763380000000));
+    });
+
+    test("a call's key makes none: the call rings", () async {
+      final push = MessagePush.from(
+        _push({
+          'action': 'new_message',
+          'chatId': 'c1',
+          'messageId': 'k1',
+          'senderId': _kasun,
+          'envelopeType': 'whisper',
+          'envelope': 'AAEC',
+        }),
+      )!;
+      final e2ee = _Decrypting({'k1': CallKey.create('call-1').toPayload()});
+      expect(await push.notice(e2ee, account), isNull);
     });
 
     test('one that can\'t be read still says who it\'s from', () async {
@@ -259,7 +275,7 @@ void main() {
         }),
       )!;
       expect(push.envelope, isNull); // Too big for the push.
-      final notice = await push.notice(_Decrypting({}), account);
+      final notice = (await push.notice(_Decrypting({}), account))!;
       expect(notice.text, 'New message');
       expect(notice.senderName, _kasun);
     });

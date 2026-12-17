@@ -67,7 +67,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     for (final user in picked) {
       try {
         await _controller.invite(user.id);
-        messenger.showSnackBar(SnackBar(content: Text('Ringing ${user.name}…')));
+        messenger.showSnackBar(
+          SnackBar(content: Text('Ringing ${user.name}…')),
+        );
       } on Object catch (e) {
         messenger.showSnackBar(SnackBar(content: Text(e.toString())));
       }
@@ -537,33 +539,49 @@ class _Header extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    Text(
-                      status,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (call.isEncrypted) ...[
+                          const Icon(
+                            Icons.lock_rounded,
+                            size: 13,
+                            color: Colors.white70,
+                            semanticLabel: 'End-to-end encrypted',
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            status,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 )
-              : Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+              : Column(
                   children: [
-                    Icon(
-                      call.type.isVideo
+                    _HeaderLine(
+                      icon: call.type.isVideo
                           ? Icons.videocam_rounded
                           : Icons.call_rounded,
-                      size: 14,
-                      color: Colors.white60,
+                      text:
+                          'ChatWBee ${call.type.isVideo ? 'video' : 'voice'} '
+                          'call',
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'ChatWBee ${call.type.isVideo ? 'video' : 'voice'} call',
-                      style: const TextStyle(
-                        color: Colors.white60,
-                        fontSize: 12,
+                    if (call.isEncrypted) ...[
+                      const SizedBox(height: 3),
+                      const _HeaderLine(
+                        icon: Icons.lock_rounded,
+                        text: 'End-to-end encrypted',
                       ),
-                    ),
+                    ],
                   ],
                 ),
         ),
@@ -578,6 +596,29 @@ class _Header extends StatelessWidget {
           const SizedBox(width: 48),
       ],
     ),
+  );
+}
+
+class _HeaderLine extends StatelessWidget {
+  final IconData icon;
+  final String text;
+
+  const _HeaderLine({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      Icon(icon, size: 14, color: Colors.white60),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Text(
+          text,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white60, fontSize: 12),
+        ),
+      ),
+    ],
   );
 }
 
@@ -696,10 +737,7 @@ class _Controls extends StatelessWidget {
                   onPressed: ended
                       ? null
                       : () async {
-                          final route = await _pickAudioOutput(
-                            context,
-                            routes,
-                          );
+                          final route = await _pickAudioOutput(context, routes);
                           if (route != null) controller.setAudioRoute(route);
                         },
                 )
@@ -817,15 +855,12 @@ Future<AudioRoute?> _pickAudioOutput(
             ListTile(
               key: ValueKey('route-${route.name}'),
               leading: Icon(_routeIcon(route), color: Colors.white),
-              title: Text(
-                switch (route) {
-                  AudioRoute.bluetooth => routes.bluetoothName ?? 'Bluetooth',
-                  AudioRoute.speaker => 'Speaker',
-                  AudioRoute.wired => 'Wired headset',
-                  AudioRoute.earpiece => 'Phone',
-                },
-                style: const TextStyle(color: Colors.white),
-              ),
+              title: Text(switch (route) {
+                AudioRoute.bluetooth => routes.bluetoothName ?? 'Bluetooth',
+                AudioRoute.speaker => 'Speaker',
+                AudioRoute.wired => 'Wired headset',
+                AudioRoute.earpiece => 'Phone',
+              }, style: const TextStyle(color: Colors.white)),
               trailing: routes.current == route
                   ? const Icon(Icons.check_rounded, color: AppColors.accent)
                   : null,
@@ -914,7 +949,8 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fill =
-        color ?? (selected ? Colors.white : Colors.white.withValues(alpha: 0.14));
+        color ??
+        (selected ? Colors.white : Colors.white.withValues(alpha: 0.14));
     final iconColor = color != null
         ? Colors.white
         : selected

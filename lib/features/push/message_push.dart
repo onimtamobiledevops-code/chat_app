@@ -6,6 +6,7 @@ import '../../core/crypto/background_crypto_lock.dart';
 import '../../core/network/api_client.dart';
 import '../../core/notifications/message_notifications.dart';
 import '../../core/notifications/push_notification_service.dart';
+import '../../data/models/call_key.dart';
 import '../../data/models/models.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/e2ee_repository.dart';
@@ -76,7 +77,9 @@ class MessagePush {
   ///
   /// [text] is the message already read some other way, e.g. fetched from
   /// the server because it didn't fit in the push.
-  Future<MessageNotice> notice(
+  ///
+  /// `null` for a call's key, which is for the app itself: the call rings.
+  Future<MessageNotice?> notice(
     E2eeRepository e2ee,
     Account account, {
     String? chatTitle,
@@ -98,6 +101,7 @@ class MessagePush {
         debugPrint('Message $messageId not decrypted for its notification: $e');
       }
     }
+    if (CallKey.isIn(payload)) return null;
     return MessageNotice(
       chatId: chatId,
       senderId: senderId,
@@ -176,5 +180,5 @@ Future<void> handleBackgroundMessagePush(PushEvent event) async {
     await e2ee.flush();
     return notice;
   });
-  await MessageNotifications().show(notice);
+  if (notice != null) await MessageNotifications().show(notice);
 }

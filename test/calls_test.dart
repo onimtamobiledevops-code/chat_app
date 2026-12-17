@@ -2,14 +2,18 @@ import 'dart:convert';
 
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/call_models.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/calls_repository.dart';
+import 'package:chat_app/data/repositories/chat_repository.dart';
+import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/features/calls/providers/call_provider.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
 import 'package:chat_app/features/calls/services/call_media.dart';
 import 'package:chat_app/features/calls/services/ringback.dart';
+import 'package:chat_app/features/chats/providers/chats_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -50,6 +54,7 @@ class _SignedIn extends AuthNotifier {
 
 class _Phone {
   final calls = FakeCallsRepository();
+  final chats = FakeCallChats();
   final alerts = FakeCallAlerts();
   final ringback = FakeRingback();
   final media = <FakeCallMedia>[];
@@ -61,6 +66,7 @@ class _Phone {
       overrides: [
         authProvider.overrideWith(() => auth),
         callsRepositoryProvider.overrideWithValue(calls),
+        chatRepositoryProvider.overrideWithValue(chats),
         callAlertsProvider.overrideWithValue(alerts),
         ringbackProvider.overrideWithValue(ringback),
         callMediaFactoryProvider.overrideWithValue(() {
@@ -87,16 +93,20 @@ class _Phone {
         .onPush(PushEvent(null, {'msg_type': msgType, ...data}));
   }
 
-  /// An incoming 1:1 voice call from Nimal.
-  void ring([String callId = 'c2']) => push('20', {
-    'action': 'call_incoming',
-    'callId': callId,
-    'chatId': 'chat-2',
-    'callType': 'audio',
-    'isGroupCall': 'false',
-    'callerId': '+94771234569',
-    'callerName': 'Nimal',
-  });
+  /// An incoming 1:1 voice call from Nimal, with its key unless [withKey]
+  /// is false.
+  void ring([String callId = 'c2', bool withKey = true]) {
+    if (withKey) chats.callKeyCame('chat-2', callId);
+    push('20', {
+      'action': 'call_incoming',
+      'callId': callId,
+      'chatId': 'chat-2',
+      'callType': 'audio',
+      'isGroupCall': 'false',
+      'callerId': '+94771234569',
+      'callerName': 'Nimal',
+    });
+  }
 }
 
 void main() {
@@ -577,6 +587,7 @@ void main() {
   ) async {
     final phone = _Phone(unlocked: false);
     await phone.ready();
+    phone.chats.callKeyCame('chat-3', 'c3');
     phone.alerts.act(
       CallAccepted(
         'c3',
@@ -617,6 +628,7 @@ void main() {
       'person leaves', (tester) async {
     final phone = _Phone();
     final calls = await phone.ready();
+    phone.chats.callKeyCame('g1', 'g-call');
     await calls.joinRunning(
       chatId: 'g1',
       group: const User(id: 'g1', name: 'Team Ballys'),
@@ -691,6 +703,314 @@ void main() {
     expect(phone.call, isNull);
   });
 
+  group('end-to-end encryption', () {
+    Future<void> callKasun(CallController calls) => calls.start(
+      chatId: 'chat-1',
+      peer: _kasun,
+      isGroup: false,
+      type: CallType.audio,
+    );
+    const noKey =
+        "The call couldn't be encrypted. Make sure everyone has the latest "
+        'ChatWBee.';
+
+    testWidgets('who starts a call makes its key and sends it to the chat', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      for (var i = 0; i < 2; i++) {
+        final starting = callKasun(calls);
+        expect(phone.call!.isEncrypted, isFalse);
+        expect(phone.call!.canInvite, isFalse);
+        await starting;
+        expect(phone.call!.isEncrypted, isTrue);
+        await calls.hangUp();
+        await tester.pump(CallController.showEndedFor);
+      }
+      final [(chatId, first), (_, second)] = phone.chats.callKeysSent;
+      expect(chatId, 'chat-1');
+      expect(first.callId, 'call-1');
+      expect(base64Decode(first.secret), hasLength(32));
+      expect(second.secret, isNot(first.secret)); // a key per call
+      expect(phone.media.map((room) => room.key), [
+        first.secret,
+        second.secret,
+      ]);
+    });
+
+    testWidgets('who answers uses the key that came, and it is not unread', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.ring();
+      await tester.pump();
+      expect(phone.call!.isEncrypted, isFalse);
+      await calls.answer();
+      expect(phone.media.single.key, 'their-key');
+      expect(phone.call!.isEncrypted, isTrue);
+      expect(phone.chats.callKeysSent, isEmpty);
+      expect(phone.chats.read, {
+        'chat-2': [CallKey.messageIdFor('c2', 'chat-2')],
+      });
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('a key that comes late is waited for', (tester) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.ring('c2', false);
+      await tester.pump();
+      calls.answer();
+      await tester.pump(const Duration(seconds: 3));
+      expect(phone.call!.status, 'Connecting…');
+      expect(phone.media, isEmpty);
+      phone.chats.callKeyCame('chat-2', 'c2');
+      await tester.pump(const Duration(seconds: 1));
+      expect(phone.call!.phase, CallPhase.connected);
+      expect(phone.media.single.key, 'their-key');
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('without its key a call never connects', (tester) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.chats.callKeyCame('chat-2', 'another call');
+      phone.ring('c2', false);
+      await tester.pump();
+      calls.answer();
+      for (var i = 0; i < 12 && phone.call!.isLive; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(phone.call!.status, noKey);
+      expect(phone.media, isEmpty);
+      expect(phone.calls.log.last, 'end c2');
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('hung up while waiting for the key, it stops looking', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.ring('c2', false);
+      await tester.pump();
+      calls.answer();
+      await tester.pump(const Duration(seconds: 1));
+      await calls.hangUp();
+      phone.chats.callKeyCame('chat-2', 'c2');
+      await tester.pump(const Duration(seconds: 3));
+      expect(phone.media, isEmpty);
+      expect(phone.call, isNull);
+    });
+
+    testWidgets('both calling at once use the key of the first', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.calls.startedByOther = true;
+      phone.chats.callKeyCame('chat-1', 'call-1');
+      await callKasun(calls);
+      expect(phone.media.single.key, 'their-key');
+      expect(phone.chats.callKeysSent, isEmpty);
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('someone rung in gets the key first, unless they are in the '
+        "call's chat", (tester) async {
+      final phone = _Phone();
+      phone.chats.listed = const [
+        Chat(
+          id: 'g1',
+          user: User(id: 'g1', name: 'Team'),
+          isGroup: true,
+          members: [ChatMember(_kasun)],
+        ),
+      ];
+      final calls = await phone.ready();
+      await phone.container.read(chatsProvider.future);
+      await calls.start(
+        chatId: 'g1',
+        peer: const User(id: 'g1', name: 'Team'),
+        isGroup: true,
+        type: CallType.audio,
+      );
+      await calls.invite(_kasun.id);
+      expect(phone.chats.callKeysSent.map((sent) => sent.$1), ['g1']);
+
+      await calls.invite('+94771234570');
+      expect(phone.chats.callKeysSent.map((sent) => sent.$1), [
+        'g1',
+        'chat-+94771234570',
+      ]);
+      expect(phone.chats.callKeysSent.last.$2.secret, phone.media.single.key);
+      expect(phone.calls.log.last, 'invite call-1 +94771234570');
+
+      // It can't be sent: they aren't rung.
+      phone.chats.callKeyError = () =>
+          const ApiException('You blocked them.', statusCode: 403);
+      await expectLater(
+        calls.invite('+94771234571'),
+        throwsA(isA<ApiException>()),
+      );
+      expect(phone.calls.log.last, 'invite call-1 +94771234570');
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets("rung into a call of a chat that isn't the user's, the key is "
+        'in the chat with who rang them', (tester) async {
+      final phone = _Phone();
+      phone.chats.notMine.add('chat-2');
+      final message = FakeCallChats().callKeyCame('chat-9', 'c2');
+      phone.chats.listed = [
+        const Chat(id: 'chat-8', user: _kasun),
+        Chat(
+          id: 'chat-9',
+          user: const User(id: '9', name: 'Amila'),
+          lastMessage: message,
+        ),
+      ];
+      final calls = await phone.ready();
+      phone.ring('c2', false);
+      await tester.pump();
+      await calls.answer();
+      expect(phone.media.single.key, 'their-key');
+      expect(phone.chats.read.keys, ['chat-9']);
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('a key that fails to go is sent again', (tester) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      var failures = 2;
+      phone.chats.callKeyError = () =>
+          failures-- > 0 ? const ApiException('No internet') : null;
+      await callKasun(calls);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(phone.chats.callKeysSent.single.$2.secret, phone.media.single.key);
+      expect(phone.call!.phase, CallPhase.calling);
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets("a key that can't be sent ends the call, and says why", (
+      tester,
+    ) async {
+      for (final (error, reason) in [
+        (
+          const E2eeException("This person can't get messages yet."),
+          "This person can't get messages yet.",
+        ),
+        (
+          const ApiException('You blocked this person.', statusCode: 403),
+          'You blocked this person.',
+        ),
+      ]) {
+        final phone = _Phone();
+        final calls = await phone.ready();
+        phone.chats.callKeyError = () => error;
+        await callKasun(calls);
+        await tester.pump();
+        expect(phone.call!.status, reason);
+        expect(phone.calls.log.last, 'end call-1');
+        expect(phone.media.every((room) => room.left), isTrue);
+        await tester.pump(CallController.showEndedFor);
+      }
+    });
+
+    testWidgets("an app too old for encryption isn't heard: a 1:1 call ends, "
+        'a group call goes on', (tester) async {
+      for (final isGroup in [false, true]) {
+        final phone = _Phone();
+        final calls = await phone.ready();
+        await calls.start(
+          chatId: 'chat-1',
+          peer: _kasun,
+          isGroup: isGroup,
+          type: CallType.audio,
+        );
+        phone.media.single.emit(const RemoteJoined('+94771234568'));
+        phone.media.single.emit(const RemoteNotEncrypted());
+        await tester.pump();
+        await tester.pump();
+        expect(phone.call!.isLive, isGroup);
+        if (!isGroup) {
+          expect(
+            phone.call!.status,
+            'Kasun Silva needs the latest ChatWBee for calls.',
+          );
+          expect(phone.calls.log.last, 'end call-1');
+        }
+        await calls.hangUp();
+        await tester.pump(CallController.showEndedFor);
+      }
+    });
+
+    testWidgets('a group only admins write in is only for admins to call', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      phone.chats.listed = const [
+        Chat(
+          id: 'chat-1',
+          user: User(id: 'g1', name: 'News'),
+          isGroup: true,
+          adminOnlyMessaging: true,
+        ),
+      ];
+      final calls = await phone.ready();
+      await phone.container.read(chatsProvider.future);
+      await expectLater(callKasun(calls), throwsA(isA<CallException>()));
+      expect(phone.call, isNull);
+      expect(phone.calls.log, isEmpty);
+    });
+
+    test('the message with a key', () {
+      final key = CallKey.create('call-1');
+      final payload =
+          jsonDecode(jsonEncode(key.toPayload())) as Map<String, dynamic>;
+      expect(payload, {
+        'text': '🔒 Encrypted call',
+        'callKey': {'callId': 'call-1', 'key': key.secret},
+      });
+      expect(CallKey.fromPayload(payload)!.secret, key.secret);
+      for (final other in [
+        null,
+        {'text': 'Hi'},
+        {'callKey': 'x'},
+        {
+          'callKey': {'callId': 'call-1'},
+        },
+        {
+          'callKey': {'callId': 'call-1', 'key': ''},
+        },
+      ]) {
+        expect(CallKey.fromPayload(other), isNull, reason: '$other');
+      }
+      // The same on every phone, and a UUID like any message's.
+      final id = CallKey.messageIdFor('call-1', 'chat-1');
+      expect(id, CallKey.messageIdFor('call-1', 'chat-1'));
+      expect(id, isNot(CallKey.messageIdFor('call-1', 'chat-2')));
+      expect(
+        id,
+        matches(
+          RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-'
+            r'[0-9a-f]{12}$',
+          ),
+        ),
+      );
+    });
+  });
+
   group('CallsRepository', () {
     CallsRepository repository(
       Future<http.Response> Function(http.Request request) handler,
@@ -724,6 +1044,7 @@ void main() {
       expect(join.callId, 'running');
       expect(join.type, CallType.video);
       expect(join.isGroup, isTrue);
+      expect(join.wasRunning, isTrue); // so the key is someone else's
       expect(requests, [
         'POST /api/calls/start',
         'POST /api/calls/running/join',

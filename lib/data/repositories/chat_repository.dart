@@ -8,6 +8,7 @@ import '../../core/network/api_client.dart';
 import '../../core/utils/ids.dart';
 import '../../core/utils/text_format.dart';
 import '../../features/auth/providers/auth_provider.dart';
+import '../models/call_key.dart';
 import '../models/models.dart';
 import 'attachment_repository.dart';
 import 'e2ee_repository.dart';
@@ -67,6 +68,10 @@ abstract class ChatRepository {
   /// Encrypts and sends [message]: its text, the reply it quotes and its
   /// uploaded attachment. Retrying with the same id never sends it twice.
   Future<Message> send(String chatId, Message message);
+
+  /// Sends a call's media [key] to everyone in the chat, as a message the
+  /// app doesn't show (MOBILE_INTEGRATION §11 "Encrypting call media").
+  Future<void> sendCallKey(String chatId, CallKey key);
 
   /// The sender changes the text of [message].
   /// [mentions] replace the message's own.
@@ -173,7 +178,6 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   Future<Chat> _chat(Map<String, dynamic> json, Account account) async {
-    print('chat json: $json');
     final chatId = (json['chatId'] ?? json['id']) as String;
     final isGroup = json['isGroup'] == true;
     // Before the last message, as it's older: see [_messages].
@@ -295,7 +299,6 @@ class ChatWBeeChatRepository implements ChatRepository {
     String? fallback,
     bool isPreview = false,
   }) async {
-    print('message json: $json');
     final id = (json['messageId'] ?? json['id']) as String;
     final senderId = json['senderId'] as String?;
     final isMe = senderId == account.user.id;
@@ -354,6 +357,9 @@ class ChatWBeeChatRepository implements ChatRepository {
             Reaction(reaction['userId'] as String, reaction['emoji'] as String),
       ],
       systemEvent: json['systemEvent'] as String?,
+      callKey: kind == MessageKind.callKey
+          ? CallKey.fromPayload(payload)
+          : null,
     );
 
     // First, as an admin can delete a system message: an announcement.
@@ -391,6 +397,9 @@ class ChatWBeeChatRepository implements ChatRepository {
       return fallback != null && fallback.isNotEmpty
           ? build(fallback, MessageKind.text)
           : build(Message.lockedText, MessageKind.locked);
+    }
+    if (CallKey.isIn(payload)) {
+      return build(CallKey.text, MessageKind.callKey, payload: payload);
     }
 
     final text = payload['text'] is String ? payload['text'] as String : '';
@@ -579,9 +588,6 @@ class ChatWBeeChatRepository implements ChatRepository {
 
   @override
   Future<Message> send(String chatId, Message message) async {
-    print(
-      'send: chatId=$chatId, messageId=${message.id}, type=${message.type}',
-    );
     final account = _account;
     final attachment = message.attachment;
     if (attachment != null && attachment.id == null) {
@@ -603,6 +609,14 @@ class ChatWBeeChatRepository implements ChatRepository {
       time: sent.time,
     );
   }
+
+  @override
+  Future<void> sendCallKey(String chatId, CallKey key) => _e2ee.send(
+    _account,
+    chatId: chatId,
+    messageId: CallKey.messageIdFor(key.callId, chatId),
+    payload: key.toPayload(),
+  );
 
   @override
   Future<void> edit(

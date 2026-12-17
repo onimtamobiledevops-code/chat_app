@@ -23,6 +23,12 @@ class RemoteLeft extends CallMediaEvent {
   const RemoteLeft(this.userId);
 }
 
+/// Someone's audio or video came without the call's encryption, so it isn't
+/// played: their app is too old to have the key, and can't hear this phone.
+class RemoteNotEncrypted extends CallMediaEvent {
+  const RemoteNotEncrypted();
+}
+
 /// The connection dropped and is being restored, or is back.
 class MediaReconnecting extends CallMediaEvent {
   final bool reconnecting;
@@ -53,7 +59,14 @@ abstract class CallMedia {
   Room? get room;
 
   /// Joins the room with the microphone on, and the camera if [camera].
-  Future<void> connect(String url, String token, {required bool camera});
+  /// Audio, video and the shared screen are end-to-end encrypted with [key],
+  /// everyone's on the call (MOBILE_INTEGRATION §11).
+  Future<void> connect(
+    String url,
+    String token, {
+    required bool camera,
+    required String key,
+  });
 
   /// How many other people are in the room.
   int get remoteCount;
@@ -92,6 +105,7 @@ class LiveKitCallMedia implements CallMedia {
 
   final _events = StreamController<CallMediaEvent>.broadcast();
   Room? _room;
+  BaseKeyProvider? _keys;
   EventsListener<RoomEvent>? _listener;
   bool _leaving = false;
   bool _sharing = false;
@@ -111,16 +125,29 @@ class LiveKitCallMedia implements CallMedia {
   }
 
   @override
-  Future<void> connect(String url, String token, {required bool camera}) async {
+  Future<void> connect(
+    String url,
+    String token, {
+    required bool camera,
+    required String key,
+  }) async {
+    final keys = await BaseKeyProvider.create(
+      // Nothing goes out, or is played, before its encryption is ready.
+      discardFrameWhenCryptorNotReady: true,
+    );
+    await keys.setSharedKey(key);
+    if (_leaving) return keys.keyProvider.dispose();
+    _keys = keys;
     final room = Room(
-      roomOptions: const RoomOptions(
+      roomOptions: RoomOptions(
         adaptiveStream: true,
         dynacast: true,
-        defaultCameraCaptureOptions: CameraCaptureOptions(
+        encryption: E2EEOptions(keyProvider: keys),
+        defaultCameraCaptureOptions: const CameraCaptureOptions(
           cameraPosition: CameraPosition.front,
         ),
         // iOS: the whole screen, through the Broadcast Upload Extension.
-        defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
+        defaultScreenShareCaptureOptions: const ScreenShareCaptureOptions(
           useiOSBroadcastExtension: true,
         ),
       ),
@@ -133,6 +160,11 @@ class LiveKitCallMedia implements CallMedia {
       ..on<ParticipantDisconnectedEvent>(
         (event) => _add(RemoteLeft(event.participant.identity)),
       )
+      ..on<TrackSubscribedEvent>((event) {
+        if (event.publication.encryptionType != EncryptionType.kNone) return;
+        unawaited(event.publication.unsubscribe());
+        _add(const RemoteNotEncrypted());
+      })
       ..on<LocalTrackPublishedEvent>((event) {
         if (event.publication.source == TrackSource.screenShareVideo) {
           _add(const ScreenShareChanged(true));
@@ -266,13 +298,15 @@ class LiveKitCallMedia implements CallMedia {
   Future<void> disconnect() async {
     if (_leaving) return;
     _leaving = true;
-    final room = _room, listener = _listener;
+    final room = _room, listener = _listener, keys = _keys;
     _room = null;
     _listener = null;
+    _keys = null;
     try {
       await listener?.dispose();
       await room?.disconnect();
       await room?.dispose();
+      await keys?.keyProvider.dispose();
     } on Object catch (e) {
       debugPrint('Leaving the call room failed: $e');
     }

@@ -1,5 +1,6 @@
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/utils/ids.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/blocks_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
@@ -440,6 +441,56 @@ class DummyChatRepository implements ChatRepository {
     read.putIfAbsent(chatId, () => []).addAll(messageIds);
     final chat = _chats[chatId];
     if (chat != null) _chats[chatId] = chat.copyWith(unreadCount: 0);
+  }
+
+  /// The calls' keys this phone sent, and where.
+  final callKeysSent = <(String, CallKey)>[];
+
+  /// Makes [sendCallKey] fail, until it returns `null`.
+  Object? Function()? callKeyError;
+
+  @override
+  Future<void> sendCallKey(String chatId, CallKey key) async {
+    final error = callKeyError?.call();
+    if (error != null) throw error;
+    callKeysSent.add((chatId, key));
+    _addCallKey(chatId, key, senderId: myId);
+  }
+
+  /// The key of a call [senderId] started in [chatId] came.
+  Message callKeyCame(
+    String chatId,
+    String callId, {
+    String senderId = '2',
+    String secret = 'their-key',
+  }) => _addCallKey(
+    chatId,
+    CallKey(callId: callId, secret: secret),
+    senderId: senderId,
+  );
+
+  Message _addCallKey(String chatId, CallKey key, {required String senderId}) {
+    final messages = _messages.putIfAbsent(chatId, () => []);
+    final message = Message(
+      id: CallKey.messageIdFor(key.callId, chatId),
+      text: CallKey.text,
+      time: DateTime.now(),
+      isMe: senderId == myId,
+      status: MessageStatus.sent,
+      kind: MessageKind.callKey,
+      cursor: messages.length + 1,
+      senderId: senderId,
+      callKey: key,
+    );
+    messages.add(message);
+    final chat = _chats[chatId];
+    if (chat != null) {
+      _chats[chatId] = chat.copyWith(
+        lastMessage: message,
+        unreadCount: message.isMe ? null : chat.unreadCount + 1,
+      );
+    }
+    return message;
   }
 
   @override

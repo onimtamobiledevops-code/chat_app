@@ -8,6 +8,7 @@ import 'dart:math';
 import 'package:chat_app/core/crypto/e2ee_store.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/utils/text_format.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -274,6 +275,10 @@ void main() {
         for (final (payload, type) in payloads)
           {'payload': jsonEncode(payload), 'type': type},
         {'payload': 'not json', 'type': 'text'},
+        {
+          'payload': jsonEncode(CallKey.create('call-1').toPayload()),
+          'type': 'text',
+        },
       ],
     );
     final plain = answer['texts'] as List;
@@ -284,6 +289,9 @@ void main() {
       for (final (payload, type) in payloads)
         ChatWBeeChatRepository.previewOf(payload, type),
       null,
+      CallKey.text,
     ]);
+    // A call's key comes without a sound.
+    expect(answer['callKeys'], [for (final _ in payloads) false, false, true]);
   });
 }

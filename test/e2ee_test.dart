@@ -4,12 +4,14 @@ import 'dart:typed_data';
 import 'package:chat_app/core/crypto/history_crypto.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/network/api_client.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/devices_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
+import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -635,6 +637,47 @@ void main() {
     expect(received?.text, 'Yes!');
     expect(received?.replyTo?.messageId, 'question');
     expect(received?.replyTo?.isBare, isTrue);
+  });
+
+  test("a call's key reaches the others' phones, and the sender's, as a "
+      "message that isn't shown", () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    final key = CallKey.create('call-1');
+    final alices = chatsOf(alice, alicePhone);
+    final bobs = chatsOf(bob, bobPhone);
+    await alices.sendCallKey(FakeServer.chatId, key);
+    for (final chats in [alices, bobs]) {
+      final message = await chats.fetchMessage(
+        FakeServer.chatId,
+        CallKey.messageIdFor('call-1', FakeServer.chatId),
+      );
+      expect(message?.kind, MessageKind.callKey);
+      expect(message?.callKey?.callId, 'call-1');
+      expect(message?.callKey?.secret, key.secret);
+      expect(message?.preview, CallKey.text);
+      expect(message?.isReadable, isFalse);
+      expect(message?.hasTicks, isFalse);
+      expect(ConversationState(messages: [message!]).shown, isEmpty);
+    }
   });
 
   test('a reply to a status says which one only inside the message, also '

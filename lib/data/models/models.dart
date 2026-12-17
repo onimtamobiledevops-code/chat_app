@@ -6,6 +6,7 @@ import 'package:clock/clock.dart';
 import '../../core/utils/data_image.dart';
 import '../../core/utils/links.dart';
 import '../../core/utils/text_format.dart';
+import 'call_key.dart';
 
 /// What someone is online on (MOBILE_INTEGRATION §6 "Presence").
 enum OnlineOn {
@@ -404,6 +405,10 @@ enum MessageKind {
   /// Can't be decrypted on this device, e.g. sent before it was linked
   /// and without a history copy.
   locked,
+
+  /// A call's media key, for the app itself: see [Message.callKey]. The
+  /// chat doesn't show it.
+  callKey,
 }
 
 /// Someone's emoji on a message. Reactions are not end-to-end encrypted.
@@ -908,6 +913,9 @@ class Message {
   /// or `announcement` (MOBILE_INTEGRATION §8).
   final String? systemEvent;
 
+  /// The key of a call in this chat, which came as a message.
+  final CallKey? callKey;
+
   const Message({
     required this.id,
     required this.text,
@@ -928,6 +936,7 @@ class Message {
     this.albumId,
     this.link,
     this.systemEvent,
+    this.callKey,
   });
 
   /// Whether [userId] is named with "@".
@@ -1033,6 +1042,7 @@ class Message {
     albumId: albumId,
     link: dropLink ? null : link,
     systemEvent: systemEvent,
+    callKey: callKey,
   );
 }
 

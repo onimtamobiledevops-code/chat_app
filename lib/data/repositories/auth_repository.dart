@@ -435,13 +435,11 @@ class ChatWBeeAuthRepository implements AuthRepository {
         'platform': _platform,
       },
     );
-    print('Unlock response: $body');
     return _unlocked(body);
   }
 
   @override
   Future<void> lock() async {
-    print('Locking device...');
     _api.forgetExpected();
     try {
       await _api.post('/auth/lock');

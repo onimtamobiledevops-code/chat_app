@@ -841,9 +841,6 @@ class E2eeRepository {
     List<String> attachmentIds = const [],
     List<String> mentions = const [],
   }) => _queue.run(() async {
-    print(
-      'send: chatId=$chatId, messageId=$messageId, payload=$payload, type=$type',
-    );
     final body = await _sealAndPost(
       account,
       chatId: chatId,

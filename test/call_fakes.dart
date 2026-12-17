@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/call_models.dart';
+import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/calls_repository.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
 import 'package:chat_app/features/calls/services/call_media.dart';
 import 'package:chat_app/features/calls/services/ringback.dart';
 import 'package:livekit_client/livekit_client.dart' show Room;
+
+import 'fake_chats.dart';
 
 /// Stands in for the phone's call UI (CallKit / the Android notification).
 class FakeCallAlerts implements CallAlerts {
@@ -72,6 +75,7 @@ class FakeCallMedia implements CallMedia {
   String? url;
   String? token;
   bool? camera;
+  String? key;
   bool left = false;
 
   /// Something happened in the room.
@@ -87,7 +91,13 @@ class FakeCallMedia implements CallMedia {
   int get remoteCount => 0;
 
   @override
-  Future<void> connect(String url, String token, {required bool camera}) async {
+  Future<void> connect(
+    String url,
+    String token, {
+    required bool camera,
+    required String key,
+  }) async {
+    this.key = key;
     this.url = url;
     this.token = token;
     this.camera = camera;
@@ -128,6 +138,28 @@ class FakeCallMedia implements CallMedia {
   Future<void> disconnect() async => left = true;
 }
 
+/// The chats calls' keys come and go in, answering at once.
+class FakeCallChats extends DummyChatRepository {
+  FakeCallChats() : super(DummyChatSource());
+
+  /// Chats the user isn't in.
+  final notMine = <String>{};
+
+  /// The chat list.
+  List<Chat> listed = const [];
+
+  @override
+  Future<List<Chat>> fetchChats() async => listed;
+
+  @override
+  Future<Message?> fetchMessage(String chatId, String messageId) async {
+    if (notMine.contains(chatId)) {
+      throw const ApiException('Not your chat', statusCode: 403);
+    }
+    return super.fetchMessage(chatId, messageId);
+  }
+}
+
 class FakeRingback implements Ringback {
   bool playing = false;
 
@@ -146,22 +178,25 @@ class FakeCallsRepository extends CallsRepository {
   List<CallLogEntry> recent = const [];
   CallInfo? running;
 
+  /// Both call at once, and the other one was first.
+  bool startedByOther = false;
+
   /// Makes `join` fail, e.g. with a 410 when the call is over.
   Object? joinError;
 
-  CallJoin _join(String callId, CallType type, {bool isGroup = false}) =>
+  CallJoin _join(String callId, CallType type, {bool wasRunning = false}) =>
       CallJoin(
         callId: callId,
         livekitUrl: 'wss://livekit.test',
         token: 'token-$callId',
         type: type,
-        isGroup: isGroup,
+        wasRunning: wasRunning,
       );
 
   @override
   Future<CallJoin> start(String chatId, CallType type) async {
     log.add('start $chatId ${type.name}');
-    return _join('call-1', type);
+    return _join('call-1', type, wasRunning: startedByOther);
   }
 
   @override
@@ -175,7 +210,7 @@ class FakeCallsRepository extends CallsRepository {
     log.add('join $callId');
     final error = joinError;
     if (error != null) throw error;
-    return _join(callId, running?.type ?? CallType.audio);
+    return _join(callId, running?.type ?? CallType.audio, wasRunning: true);
   }
 
   @override

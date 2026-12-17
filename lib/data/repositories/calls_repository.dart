@@ -54,6 +54,7 @@ class CallsRepository {
   /// Answers a ringing call, or joins a group call that's running.
   Future<CallJoin> join(String callId) async => CallJoin.fromJson(
     await _guard(() => _api.post('/calls/${pathSegment(callId)}/join')),
+    wasRunning: true,
   );
 
   Future<void> decline(String callId) =>

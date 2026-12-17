@@ -8,6 +8,7 @@ import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
 import 'package:chat_app/data/models/call_models.dart';
+import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
@@ -37,6 +38,7 @@ import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/swipe_to_reply.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
+import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
 import 'package:chat_app/features/groups/view/group_info_screen.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
@@ -4651,6 +4653,103 @@ void main() {
     await tester.tap(find.text('View all chats'));
     await tester.pumpAndSettle();
     expect(find.text('Nimali Perera'), findsOneWidget);
+  });
+
+  group("a call's key", () {
+    Finder tile() => find.ancestor(
+      of: find.text('Kasun Silva'),
+      matching: find.byType(ChatTile),
+    );
+
+    testWidgets("isn't shown in the chat, and counts as read there", (
+      tester,
+    ) async {
+      final chats = DummyChatRepository(DummyChatSource());
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      final bubbles = tester.widgetList(find.byType(MessageBubble)).length;
+      final key = chats.callKeyCame('c2', 'call-9');
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(chats.read['c2'], contains(key.id));
+      expect(find.byType(MessageBubble), findsNWidgets(bubbles));
+      expect(find.text(CallKey.text), findsNothing);
+
+      // On the list, until the call's own line comes.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: tile(), matching: find.text(CallKey.text)),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('makes no notification, and no unread message', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource());
+      final push = FakePushService();
+      final notifications = FakeMessageNotifications();
+      await _pumpApp(
+        tester,
+        chats: chats,
+        push: push,
+        notifications: notifications,
+      );
+      await _login(tester);
+      // Without its envelope, so it's read from the server.
+      void arrive(String messageId) => push.arrive({
+        'msg_type': '11',
+        'action': 'new_message',
+        'chatId': 'c2',
+        'messageId': messageId,
+        'senderId': '2',
+        'senderName': 'Kasun Silva',
+      });
+      final key = chats.callKeyCame('c2', 'call-9');
+      arrive(key.id);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(notifications.shown, isEmpty);
+      expect(chats.read['c2'], [key.id]);
+
+      // Any other message still does.
+      arrive('m9');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(notifications.shown, hasLength(1));
+    });
+
+    testWidgets('once it is there, the call says it is encrypted', (
+      tester,
+    ) async {
+      final chats = DummyChatRepository(DummyChatSource());
+      final rooms = <FakeCallMedia>[];
+      await _pumpApp(
+        tester,
+        chats: chats,
+        calls: FakeCallsRepository(),
+        rooms: rooms,
+      );
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Voice call'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(CallScreen),
+          matching: find.text('End-to-end encrypted'),
+        ),
+        findsOneWidget,
+      );
+      expect(chats.callKeysSent.single.$1, 'c2');
+      expect(rooms.single.key, chats.callKeysSent.single.$2.secret);
+      await tester.tap(find.byIcon(Icons.call_end_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+    });
   });
 
   group('ticks', () {

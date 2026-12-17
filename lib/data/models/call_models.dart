@@ -44,6 +44,9 @@ class CallJoin {
   final CallType type;
   final bool isGroup;
 
+  /// Someone else had started the call already.
+  final bool wasRunning;
+
   const CallJoin({
     required this.callId,
     required this.livekitUrl,
@@ -51,15 +54,20 @@ class CallJoin {
     this.roomName = '',
     this.type = CallType.audio,
     this.isGroup = false,
+    this.wasRunning = false,
   });
 
-  factory CallJoin.fromJson(Map<String, dynamic> json) => CallJoin(
+  factory CallJoin.fromJson(
+    Map<String, dynamic> json, {
+    bool wasRunning = false,
+  }) => CallJoin(
     callId: json['callId'] as String,
     roomName: json['roomName'] as String? ?? '',
     livekitUrl: json['livekitUrl'] as String,
     token: json['token'] as String,
     type: CallType.parse(json['callType']),
     isGroup: _flag(json['isGroupCall']),
+    wasRunning: wasRunning,
   );
 }
 
