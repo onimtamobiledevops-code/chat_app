@@ -1882,29 +1882,45 @@ void main() {
     tester,
   ) async {
     final auth = await _pumpApp(tester);
+    // A small phone: the form scrolls.
+    tester.view.physicalSize = const Size(1080, 1500);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Sign up'));
     await tester.tap(find.text('Sign up'));
     await tester.pumpAndSettle();
 
     expect(find.text('Join ChatWBee'), findsOneWidget);
     expect(find.byType(AppLogo), findsNothing);
+    // Plainly needed, and how it goes.
+    expect(find.text('Face verification'), findsOneWidget);
+    expect(find.text('Required'), findsOneWidget);
+    for (final step in ['1. Fit your face', '2. Blink', '3. Turn left']) {
+      expect(find.text(step), findsOneWidget);
+    }
     expect(find.text('Start face verification'), findsOneWidget);
     expect(find.text('Full name'), findsOneWidget);
     expect(find.text('Mobile number'), findsNWidgets(2));
     expect(find.text('Membership number'), findsNothing);
     expect(find.text('PIN'), findsNothing);
 
+    final face = find.text('Face verification');
     await tester.ensureVisible(find.text('Send code'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(face).dy, lessThan(0));
     await tester.tap(find.text('Send code'));
     await tester.pumpAndSettle();
+    // All that's missing at once, and back up to the face.
     expect(find.text('Please enter your name'), findsOneWidget);
     expect(find.text('Please enter your mobile number'), findsOneWidget);
+    expect(find.text('Please verify your face to continue.'), findsOneWidget);
+    expect(tester.getTopLeft(face).dy, greaterThanOrEqualTo(0));
 
     await tester.enterText(find.byType(TextFormField).at(0), 'Member Test');
     await tester.enterText(find.byType(TextFormField).at(1), '771234567');
     await tester.ensureVisible(find.text('Send code'));
     await tester.tap(find.text('Send code'));
     await tester.pumpAndSettle();
-    expect(find.text('Please take a selfie to continue.'), findsOneWidget);
+    expect(find.text('Please verify your face to continue.'), findsOneWidget);
     expect(auth.codeSentTo, isNull);
   });
 
@@ -1970,7 +1986,24 @@ void main() {
 
     // Back on sign-up, with the photo.
     expect(find.text('Join ChatWBee'), findsOneWidget);
+    expect(find.text('Face verified'), findsOneWidget);
+    expect(find.text('Required'), findsNothing);
     expect(find.text('Verify again'), findsOneWidget);
+
+    // Tapped, it shows large.
+    bool large(Widget widget) =>
+        widget is Image &&
+        widget.image is MemoryImage &&
+        identical((widget.image as MemoryImage).bytes, second);
+    expect(find.byWidgetPredicate(large), findsNothing);
+    await tester.tap(find.byIcon(Icons.zoom_in_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Your photo'), findsOneWidget);
+    expect(find.byWidgetPredicate(large), findsOneWidget);
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate(large), findsNothing);
     await tester.enterText(find.byType(TextFormField).at(0), 'Member Test');
     await tester.enterText(find.byType(TextFormField).at(1), '771234567');
     await tester.ensureVisible(find.text('Send code'));

@@ -46,6 +46,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String? _error;
   Uint8List? _photoBytes;
 
+  /// Sign-up's face verification, to scroll to when it's missing.
+  final _faceKey = GlobalKey();
+  static const _noFace = 'Please verify your face to continue.';
+
   /// The code texted to the number, for checking what the user types.
   SentCode? _sent;
 
@@ -92,11 +96,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       phoneNumber = _sent!.phoneNumber;
     } else {
       FocusScope.of(context).unfocus();
-      if (!_formKey.currentState!.validate()) return;
+      // Everything missing says so at once.
+      final valid = _formKey.currentState!.validate();
       if (_isSigningUp && _photoBytes == null) {
-        setState(() => _error = 'Please take a selfie to continue.');
+        setState(() => _error = _noFace);
+        _showFace();
         return;
       }
+      if (!valid) return;
       phoneNumber = _fullMobileNumber;
       // From the keyboard, as the button is off.
       if (_waitFor(_limits[phoneNumber]?.until) != null) return;
@@ -311,6 +318,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  /// Scrolls up to the face verification if it's above the screen.
+  void _showFace() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final face = _faceKey.currentContext;
+    if (face == null || !face.mounted) return;
+    Scrollable.ensureVisible(
+      face,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+    );
+  });
+
   Future<void> _pickPhoto() async {
     setState(() {
       _verifyingSelfie = true;
@@ -378,15 +397,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           const SizedBox(height: 8),
           Text(
             _isSigningUp
-                ? "Create your account. We'll text you a code to verify your number."
+                ? 'Verify your face and your number to create your account.'
                 : "Enter your mobile number and we'll text you a code to log in.",
             textAlign: TextAlign.center,
             style: TextStyle(color: context.subtext, fontSize: 15),
           ),
           const SizedBox(height: 36),
           if (_isSigningUp) ...[
-            _selfie(),
-            const SizedBox(height: 12),
+            _FaceVerification(
+              key: _faceKey,
+              photo: _photoBytes,
+              opening: _verifyingSelfie,
+              missing: _error == _noFace,
+              onStart: _verifyingSelfie || _busy ? null : _pickPhoto,
+            ),
+            const SizedBox(height: 22),
             const _FieldLabel('Full name'),
             TextFormField(
               controller: _name,
@@ -443,64 +468,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
             ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _selfie() {
-    final primary = Theme.of(context).colorScheme.primary;
-
-    return Center(
-      child: Column(
-        children: [
-          if (_photoBytes == null)
-            Container(
-              width: 88,
-              height: 88,
-              decoration: BoxDecoration(
-                color: primary.withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.person_outline_rounded,
-                size: 42,
-                color: primary,
-              ),
-            )
-          else
-            Avatar(
-              user: User(
-                id: 'signup-photo',
-                name: _name.text.isEmpty ? 'New Member' : _name.text,
-                photoBytes: _photoBytes,
-              ),
-              size: 88,
-              showOnline: false,
-            ),
-          TextButton.icon(
-            onPressed: _verifyingSelfie || _busy ? null : _pickPhoto,
-            icon: _verifyingSelfie
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.face_retouching_natural),
-            label: Text(
-              _verifyingSelfie
-                  ? 'Opening verification...'
-                  : _photoBytes == null
-                  ? 'Start face verification'
-                  : 'Verify again',
-            ),
-          ),
-          Text(
-            _photoBytes == null
-                ? 'Fit your face in the circle, blink, then turn your head left.'
-                : 'Liveness check passed. This does not guarantee protection from every spoofing attempt.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: context.subtext, fontSize: 12),
           ),
         ],
       ),
@@ -785,6 +752,266 @@ class _Logo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const AppLogo(markSize: 92, showName: true);
+  }
+}
+
+/// Sign-up's first step: a selfie proving a live face, which becomes the
+/// profile photo. It says plainly that it's needed and how it goes; once
+/// taken, the photo opens large when tapped.
+class _FaceVerification extends StatelessWidget {
+  const _FaceVerification({
+    super.key,
+    required this.photo,
+    required this.opening,
+    required this.missing,
+    required this.onStart,
+  });
+
+  final Uint8List? photo;
+
+  /// The verification screen is on its way.
+  final bool opening;
+
+  /// Sign-up was tried without it.
+  final bool missing;
+
+  /// `null` while it can't start.
+  final VoidCallback? onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final photo = this.photo;
+    final done = photo != null;
+    final wanted = missing && !done;
+    final accent = wanted ? scheme.error : scheme.primary;
+    final starting = opening
+        ? const SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : null;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: accent.withValues(alpha: wanted ? 0.9 : 0.3),
+          width: wanted ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              if (done)
+                _SelfiePhoto(photo)
+              else
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.face_retouching_natural,
+                    size: 32,
+                    color: accent,
+                  ),
+                ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          done ? 'Face verified' : 'Face verification',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        if (done)
+                          Icon(
+                            Icons.verified_rounded,
+                            size: 20,
+                            color: scheme.primary,
+                          )
+                        else
+                          _Tag('Required', color: accent),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      done
+                          ? "It'll be your profile photo. Tap it to see it "
+                                'larger.'
+                          : "A quick selfie, so we know it's really you. "
+                                "It'll be your profile photo.",
+                      style: TextStyle(
+                        color: context.subtext,
+                        fontSize: 13,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (!done) ...[
+            const SizedBox(height: 16),
+            const Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _HowStep(Icons.crop_free_rounded, '1. Fit your face'),
+                ),
+                Expanded(child: _HowStep(Icons.visibility_rounded, '2. Blink')),
+                Expanded(
+                  child: _HowStep(Icons.turn_left_rounded, '3. Turn left'),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 16),
+          if (done)
+            OutlinedButton.icon(
+              onPressed: onStart,
+              icon: starting ?? const Icon(Icons.refresh_rounded),
+              label: Text(opening ? 'Opening camera…' : 'Verify again'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(44),
+              ),
+            )
+          else
+            FilledButton.icon(
+              onPressed: onStart,
+              icon: starting ?? const Icon(Icons.camera_alt_rounded),
+              label: Text(
+                opening ? 'Opening camera…' : 'Start face verification',
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: accent,
+                // The dark theme's red is pale; its green isn't.
+                foregroundColor: wanted ? scheme.onError : Colors.white,
+                minimumSize: const Size.fromHeight(48),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The selfie, small; tapping it shows it large, to zoom into.
+class _SelfiePhoto extends StatelessWidget {
+  const _SelfiePhoto(this.photo);
+
+  final Uint8List photo;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: 'Your photo. Tap to see it larger.',
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => showAvatarPopup(
+          context,
+          User(id: 'signup-photo', name: 'Your photo', photoBytes: photo),
+        ),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Avatar(
+              user: User(id: 'signup-photo', name: '', photoBytes: photo),
+              size: 64,
+              showOnline: false,
+            ),
+            Positioned(
+              right: -4,
+              bottom: -4,
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: scheme.surface, width: 2),
+                ),
+                child: Icon(
+                  Icons.zoom_in_rounded,
+                  size: 14,
+                  color: scheme.onPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A small coloured label, e.g. "Required".
+class _Tag extends StatelessWidget {
+  const _Tag(this.text, {required this.color});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
+    ),
+  );
+}
+
+/// One of the things face verification asks for.
+class _HowStep extends StatelessWidget {
+  const _HowStep(this.icon, this.label);
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 18, color: scheme.primary),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: context.subtext, fontSize: 12),
+        ),
+      ],
+    );
   }
 }
 
