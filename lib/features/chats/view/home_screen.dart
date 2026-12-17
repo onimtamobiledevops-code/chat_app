@@ -469,25 +469,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           const AppLogo(markSize: 38),
           const SizedBox(width: 12),
           Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    'Messages',
-                    style: Theme.of(context).textTheme.headlineMedium,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                // An admin's notices, e.g. an update.
-                const NoticeButton(),
-              ],
+            child: Text(
+              'Messages',
+              style: Theme.of(context).textTheme.headlineMedium,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           // IconButton(
           //   onPressed: () {},
           //   icon: const Icon(Icons.camera_alt_outlined),
           // ),
+          // An admin's notices, e.g. an update, beside the menu.
+          const NoticeButton(),
           _menu(),
         ],
       ),

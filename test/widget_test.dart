@@ -5861,15 +5861,14 @@ void main() {
       }
       expect(icon, findsOneWidget);
       expect(tester.hasRunningAnimations, isTrue);
-      // Beside the title, left of the menu; only the icon until it's tapped.
+      // Right beside the menu, on its left; only the icon until it's tapped.
       final title = tester.getRect(find.text('Messages'));
       final at = tester.getRect(icon);
-      expect(at.center.dy, moreOrLessEquals(title.center.dy, epsilon: 4));
-      expect(at.left, greaterThanOrEqualTo(title.right));
-      expect(
-        at.right,
-        lessThan(tester.getRect(find.byIcon(Icons.more_vert_rounded)).left),
-      );
+      final menu = tester.getRect(find.byIcon(Icons.more_vert_rounded));
+      expect(at.center.dy, moreOrLessEquals(menu.center.dy, epsilon: 1));
+      expect(at.left, greaterThan(title.right));
+      expect(at.right, lessThan(menu.left));
+      expect(menu.left - at.right, lessThan(24));
       expect(find.text('Scheduled maintenance'), findsNothing);
 
       await tester.tap(icon);
