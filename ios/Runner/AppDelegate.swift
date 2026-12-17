@@ -10,6 +10,9 @@ import flutter_callkit_incoming
   /// instead of the chats (as WhatsApp does).
   private var cover: UIView?
 
+  /// The observer of screen recording, for view once messages.
+  private var screenCapture: NSObjectProtocol?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -20,6 +23,9 @@ import flutter_callkit_incoming
     GeneratedPluginRegistrant.register(with: self)
     if let registrar = registrar(forPlugin: "ChatWBeeScreenShare") {
       Self.listenForScreenShare(on: registrar.messenger())
+    }
+    if let registrar = registrar(forPlugin: "ChatWBeeScreenSecurity") {
+      listenForScreenCapture(on: registrar.messenger())
     }
 
     // Incoming calls ring through CallKit from PushKit (VoIP) pushes, even
@@ -72,6 +78,27 @@ import flutter_callkit_incoming
   @objc private func uncoverApp() {
     cover?.removeFromSuperview()
     cover = nil
+  }
+
+  /// Tells the app when the screen starts or stops being recorded,
+  /// mirrored or shared, so an open view once message can hide
+  /// (MOBILE_INTEGRATION §8 "View once"). Screenshots can't be stopped.
+  private func listenForScreenCapture(on messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "chatwbee/screen_security", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "isCaptured": result(UIScreen.main.isCaptured)
+      // Android's secure window: iOS has none.
+      case "secure": result(nil)
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+    screenCapture = NotificationCenter.default.addObserver(
+      forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main
+    ) { _ in
+      channel.invokeMethod("capturedChanged", arguments: UIScreen.main.isCaptured)
+    }
   }
 
   /// Screen sharing on calls: the Broadcast Upload Extension (ios/ScreenShare)

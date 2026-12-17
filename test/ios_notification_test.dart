@@ -9,6 +9,7 @@ import 'package:chat_app/core/crypto/e2ee_store.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/utils/text_format.dart';
 import 'package:chat_app/data/models/call_key.dart';
+import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -50,6 +51,7 @@ void main() {
     List<Map<String, Object?>> messages = const [],
     List<String> texts = const [],
     List<Map<String, Object?>> previews = const [],
+    List<String?> viewOnceTypes = const [],
     Map<String, dynamic> keys = const {'identity': 'abc'},
   }) async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -64,6 +66,7 @@ void main() {
           'messages': messages,
           'texts': texts,
           'previews': previews,
+          'viewOnceTypes': viewOnceTypes,
           'vault': {
             'file': '${folder.path}/push-keys.vault',
             'key': await const FlutterSecureStorage().read(
@@ -269,8 +272,10 @@ void main() {
         for (final text in [null, '', '  ', '*Look* at this'])
           ({'text': ?text}, type),
     ];
+    const types = [null, 'text', 'image', 'video', 'audio', 'voice', 'file'];
     final answer = await run(
       texts: texts,
+      viewOnceTypes: types,
       previews: [
         for (final (payload, type) in payloads)
           {'payload': jsonEncode(payload), 'type': type},
@@ -293,5 +298,9 @@ void main() {
     ]);
     // A call's key comes without a sound.
     expect(answer['callKeys'], [for (final _ in payloads) false, false, true]);
+    // View once says only what it is, as on Android.
+    expect(answer['viewOnce'], [
+      for (final type in types) ViewOnce.ofType(type).preview,
+    ]);
   });
 }

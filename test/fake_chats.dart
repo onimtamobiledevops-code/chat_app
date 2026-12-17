@@ -344,20 +344,80 @@ class DummyChatRepository implements ChatRepository {
 
   @override
   Future<Message> send(String chatId, Message message) async {
+    given.add(message);
     await Future.delayed(_latency);
     if (blocked.contains(_chats[chatId]?.user.id)) {
       throw const ApiException('You blocked this person.', statusCode: 403);
     }
-    final sent = message.copyWith(
+    final done = message.copyWith(
       status: MessageStatus.sent,
       time: DateTime.now(),
     );
+    final sent = message.viewOnce == null ? done : done.sealed();
     _messages.putIfAbsent(chatId, () => []).add(sent);
     for (final chats in [_chats, _hidden]) {
       final chat = chats[chatId];
       if (chat != null) chats[chatId] = chat.copyWith(lastMessage: sent);
     }
     return sent;
+  }
+
+  /// The messages of [chatId] as the server has them.
+  List<Message> serverMessages(String chatId) => [...?_messages[chatId]];
+
+  /// Every message [send] was given, as it was given: a view once one
+  /// before it's sealed.
+  final given = <Message>[];
+
+  /// What each view once message holds, by id, for [openViewOnce].
+  final viewOnceContents = <String, ViewOnceContent>{};
+
+  /// The view once messages opened, in order.
+  final viewOnceOpened = <String>[];
+
+  @override
+  Future<ViewOnceContent> openViewOnce(String chatId, Message message) async {
+    await Future.delayed(_latency);
+    if (message.isMe) {
+      throw const ViewOnceException(
+        "You can't open your own view once message.",
+      );
+    }
+    final served = _find(chatId, message.id);
+    final viewOnce = served?.viewOnce;
+    if (served == null || viewOnce == null) {
+      throw const ViewOnceException(
+        'This message is no longer available.',
+        used: true,
+      );
+    }
+    if (viewOnce.opened) throw ViewOnceException.opened;
+    final content = viewOnceContents[message.id];
+    if (content == null) {
+      throw const ViewOnceException(
+        "This can't be opened on this device. Try another of your devices.",
+      );
+    }
+    viewOnceOpened.add(message.id);
+    markViewOnceOpened(chatId, message.id);
+    return content;
+  }
+
+  /// The view once message [messageId] was opened, e.g. on another of the
+  /// user's devices.
+  void markViewOnceOpened(String chatId, String messageId) {
+    final viewOnce = _find(chatId, messageId)?.viewOnce;
+    if (viewOnce == null) return;
+    final opened = viewOnce.withOpened(true);
+    _replace(chatId, messageId, (m) => m.copyWith(viewOnce: opened));
+    for (final chats in [_chats, _hidden]) {
+      final chat = chats[chatId], last = chat?.lastMessage;
+      if (chat != null && last?.id == messageId) {
+        chats[chatId] = chat.copyWith(
+          lastMessage: last!.copyWith(viewOnce: opened),
+        );
+      }
+    }
   }
 
   @override

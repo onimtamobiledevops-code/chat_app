@@ -15,15 +15,29 @@ import '../../auth/providers/auth_provider.dart';
 import '../../links/page_previews.dart';
 import 'formatted_text.dart';
 import 'link_preview_bubble.dart';
+import 'view_once.dart';
 
 /// A recorded voice message, ready to send: how loud it was every tenth
-/// of a second (0–1) draws its waveform.
-typedef VoiceNote = ({String path, int seconds, List<double> levels});
+/// of a second (0–1) draws its waveform. [viewOnce]: it can be played
+/// once (MOBILE_INTEGRATION §8 "View once").
+typedef VoiceNote = ({
+  String path,
+  int seconds,
+  List<double> levels,
+  bool viewOnce,
+});
 
-/// The text to send, the group members "@"-mentioned in it, and the
-/// preview of a link in it, if one was made and not closed.
+/// The text to send, the group members "@"-mentioned in it, the preview
+/// of a link in it, if one was made and not closed, and whether it can be
+/// opened only once (MOBILE_INTEGRATION §8 "View once"; never while
+/// editing, and then without a link preview).
 typedef SendText =
-    void Function(String text, List<Mention> mentions, MessageLink? link);
+    void Function(
+      String text,
+      List<Mention> mentions,
+      MessageLink? link,
+      bool viewOnce,
+    );
 
 class MessageInput extends ConsumerStatefulWidget {
   final SendText onSend;
@@ -103,6 +117,12 @@ class _MessageInputState extends ConsumerState<MessageInput>
   VoiceRecorder? _recorder;
   _Recording _recording = _Recording.off;
   bool _paused = false;
+
+  /// Locked: the recording is to be played once.
+  bool _viewOnce = false;
+
+  /// The text being typed is to be opened once. Until it's sent.
+  bool _textViewOnce = false;
   bool _starting = false;
   bool _fingerDown = false;
 
@@ -217,6 +237,7 @@ class _MessageInputState extends ConsumerState<MessageInput>
     final editing = widget.editingText;
     if (editing != old.editingText) {
       _picked.clear();
+      _textViewOnce = false;
       _controller.text = editing ?? '';
       if (editing != null) {
         _controller.selection = TextSelection.collapsed(offset: editing.length);
@@ -254,15 +275,17 @@ class _MessageInputState extends ConsumerState<MessageInput>
       // Kept, to shorten or split.
       return _tell('This message is too long. Send it in parts.');
     }
+    final viewOnce = _textViewOnce && widget.editingText == null;
     // The preview, if it's ready: the message doesn't wait for it.
     final url = _link;
-    final link = url == null || widget.editingText != null
+    final link = url == null || widget.editingText != null || viewOnce
         ? null
         : ref.read(pagePreviewProvider(url)).value;
-    widget.onSend(text, Mention.stillIn(text, _picked), link);
+    widget.onSend(text, Mention.stillIn(text, _picked), link, viewOnce);
     _picked.clear();
     _closedLinks.clear();
     _controller.clear();
+    if (_textViewOnce) setState(() => _textViewOnce = false);
   }
 
   void _tell(String text) {
@@ -376,10 +399,12 @@ class _MessageInputState extends ConsumerState<MessageInput>
     final recorder = _recorder!;
     final recorded = _recorded;
     final levels = List<double>.of(_levels);
+    final viewOnce = _viewOnce;
     setState(() {
       _recording = _Recording.off;
       _paused = false;
       _drag = Offset.zero;
+      _viewOnce = false;
     });
     unawaited(amplitude?.cancel());
     try {
@@ -394,6 +419,7 @@ class _MessageInputState extends ConsumerState<MessageInput>
         path: path,
         seconds: (recorded.inMilliseconds / 1000).round(),
         levels: levels,
+        viewOnce: viewOnce,
       ));
     } catch (e) {
       _tell("Couldn't record: $e");
@@ -407,6 +433,9 @@ class _MessageInputState extends ConsumerState<MessageInput>
     final showMic = !_hasText && !editing && widget.onVoice != null;
     final holding = _recording == _Recording.holding;
     final suggestions = _isRecording ? const <ChatMember>[] : _suggestions;
+    // Once something is typed, as WhatsApp shows the camera until then.
+    final canViewOnce = _hasText && !editing && !_isRecording;
+    final viewOnce = canViewOnce && _textViewOnce;
 
     return Container(
       color: context.surface,
@@ -419,8 +448,15 @@ class _MessageInputState extends ConsumerState<MessageInput>
             if (suggestions.isNotEmpty)
               _MentionList(members: suggestions, onPick: _mention),
             if (widget.banner != null && !_isRecording) widget.banner!,
+            if (viewOnce)
+              Padding(
+                key: const ValueKey('view-once-notice'),
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: ViewOnceNotice(color: context.subtext),
+              ),
+            // A view once text goes without one.
             if (_link case final link?
-                when widget.editingText == null && !_isRecording)
+                when widget.editingText == null && !_isRecording && !viewOnce)
               ComposerLinkPreview(
                 key: ValueKey(link),
                 url: link,
@@ -435,6 +471,8 @@ class _MessageInputState extends ConsumerState<MessageInput>
                 onDelete: () => _stopRecording(send: false),
                 onPause: _togglePause,
                 onSend: () => _stopRecording(send: true),
+                viewOnce: _viewOnce,
+                onViewOnce: (on) => setState(() => _viewOnce = on),
               )
             else
               Stack(
@@ -475,6 +513,13 @@ class _MessageInputState extends ConsumerState<MessageInput>
                               fillColor: Theme.of(
                                 context,
                               ).scaffoldBackgroundColor,
+                              suffixIcon: canViewOnce
+                                  ? ViewOnceToggle(
+                                      on: _textViewOnce,
+                                      onChanged: (on) =>
+                                          setState(() => _textViewOnce = on),
+                                    )
+                                  : null,
                             ),
                           ),
                         ),
@@ -650,6 +695,8 @@ class _LockedRecording extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onPause;
   final VoidCallback onSend;
+  final bool viewOnce;
+  final ValueChanged<bool> onViewOnce;
 
   const _LockedRecording({
     required this.recorded,
@@ -659,6 +706,8 @@ class _LockedRecording extends StatelessWidget {
     required this.onDelete,
     required this.onPause,
     required this.onSend,
+    required this.viewOnce,
+    required this.onViewOnce,
   });
 
   @override
@@ -717,6 +766,8 @@ class _LockedRecording extends StatelessWidget {
               iconSize: 32,
             ),
             const Spacer(),
+            ViewOnceToggle(on: viewOnce, onChanged: onViewOnce),
+            const SizedBox(width: 4),
             _RoundButton(
               tooltip: 'Send voice message',
               icon: Icons.send_rounded,

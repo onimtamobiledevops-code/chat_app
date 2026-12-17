@@ -48,6 +48,7 @@ class _Decrypting extends E2eeRepository {
     String? editedAt,
     bool anyVersion = false,
     Future<Map<String, dynamic>?> Function()? fetchHistory,
+    bool remember = true,
   }) async {
     envelopes.add(envelope);
     return payloads[messageId];
@@ -247,6 +248,39 @@ void main() {
       expect(notice.isGroup, isTrue);
       expect(push.senderSignalDeviceId, 2);
       expect(notice.time, DateTime.fromMillisecondsSinceEpoch(1763380000000));
+    });
+
+    test('a view once message says only what it is, and nothing is '
+        'decrypted', () async {
+      final push = MessagePush.from(
+        _push({
+          'action': 'new_message',
+          'chatId': 'c1',
+          'messageId': 'v1',
+          'senderId': _kasun,
+          'senderName': 'Kasun',
+          'messageType': 'image',
+          'viewOnce': 'true',
+        }),
+      )!;
+      expect(push.viewOnce, isTrue);
+      final e2ee = _Decrypting({
+        'v1': {'text': 'Secret'},
+      });
+      final notice = (await push.notice(e2ee, account))!;
+      expect(notice.text, '📷 View once photo');
+      expect(e2ee.envelopes, isEmpty);
+      final text = MessagePush.from(
+        _push({
+          'action': 'new_message',
+          'chatId': 'c1',
+          'messageId': 'v2',
+          'senderId': _kasun,
+          'messageType': 'text',
+          'viewOnce': 'true',
+        }),
+      )!;
+      expect((await text.notice(e2ee, account))!.text, 'View once message');
     });
 
     test("a call's key makes none: the call rings", () async {

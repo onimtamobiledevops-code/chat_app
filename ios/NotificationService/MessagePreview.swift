@@ -28,6 +28,18 @@ enum MessagePreview {
     return key["callId"] is String && key["key"] is String
   }
 
+  /// A view once message, e.g. "📷 View once photo" (ViewOnce.preview in
+  /// the app's Dart code).
+  static func viewOnce(_ type: String?) -> String {
+    switch type {
+    case "image": return "📷 View once photo"
+    case "video": return "🎥 View once video"
+    case "voice": return "🎤 View once voice message"
+    case "audio": return "🎵 View once audio"
+    default: return "View once message"
+    }
+  }
+
   /// For a message that can't be read here, or has no text.
   static func label(_ type: String?) -> String {
     switch type {

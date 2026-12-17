@@ -7,6 +7,7 @@ import '../../../data/models/models.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/status_ticks.dart';
 import '../../conversation/widgets/formatted_text.dart';
+import '../../conversation/widgets/view_once.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 
@@ -47,8 +48,34 @@ class ChatTile extends ConsumerWidget {
   }
 
   /// What [message] says, formatted as in the chat (MOBILE_INTEGRATION §8
-  /// "Text formatting"), between [before] and [after], which aren't.
+  /// "Text formatting"), between [before] and [after], which aren't. View
+  /// once: its mark and what it is, or "Opened".
   TextSpan _quoting(Message message, {String before = '', String after = ''}) {
+    if (message.viewOnce case final viewOnce? when message.isViewOnce) {
+      return TextSpan(
+        children: [
+          if (before.isNotEmpty) TextSpan(text: before),
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Builder(
+                builder: (context) => ViewOnceMark(
+                  key: const ValueKey('view-once-mark'),
+                  size: 15,
+                  opened: viewOnce.opened,
+                  color:
+                      DefaultTextStyle.of(context).style.color ??
+                      context.subtext,
+                ),
+              ),
+            ),
+          ),
+          TextSpan(text: viewOnce.opened ? 'Opened' : viewOnce.label),
+          if (after.isNotEmpty) TextSpan(text: after),
+        ],
+      );
+    }
     final text = message.markedPreview;
     final (:shown, :styles) = message.isWritten
         ? formatForBubble(text)
@@ -91,7 +118,10 @@ class ChatTile extends ConsumerWidget {
         ? _reactionLine(reaction)
         : last == null
         ? const TextSpan()
-        : chat.isGroup && !last.isMe && last.kind == MessageKind.text
+        : chat.isGroup &&
+              !last.isMe &&
+              (last.kind == MessageKind.text ||
+                  last.kind == MessageKind.viewOnce)
         ? _quoting(last, before: '${last.senderName ?? last.senderId}: ')
         : _quoting(last);
 

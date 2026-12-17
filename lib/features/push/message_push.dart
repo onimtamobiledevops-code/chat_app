@@ -29,6 +29,10 @@ class MessagePush {
   /// This device's ciphertext, when it fitted in the push.
   final Map<String, dynamic>? envelope;
 
+  /// View once: the push has no content, and the notification says only
+  /// what it is (MOBILE_INTEGRATION §8 "View once").
+  final bool viewOnce;
+
   const MessagePush({
     required this.chatId,
     required this.messageId,
@@ -39,6 +43,7 @@ class MessagePush {
     this.messageType,
     this.isGroup = false,
     this.envelope,
+    this.viewOnce = false,
   });
 
   static MessagePush? from(PushEvent event) {
@@ -68,6 +73,7 @@ class MessagePush {
       envelope: content == null || content.isEmpty || type == null
           ? null
           : {'type': type, 'content': content},
+      viewOnce: data['viewOnce'] == 'true',
     );
   }
 
@@ -85,6 +91,17 @@ class MessagePush {
     String? chatTitle,
     String? text,
   }) async {
+    if (viewOnce) {
+      return MessageNotice(
+        chatId: chatId,
+        senderId: senderId,
+        senderName: senderName,
+        text: ViewOnce.ofType(messageType).preview,
+        chatTitle: chatTitle,
+        isGroup: isGroup,
+        time: time,
+      );
+    }
     Map<String, dynamic>? payload;
     if (text == null) {
       try {

@@ -409,6 +409,70 @@ enum MessageKind {
   /// A call's media key, for the app itself: see [Message.callKey]. The
   /// chat doesn't show it.
   callKey,
+
+  /// View once, without its content: see [Message.viewOnce]. The content
+  /// is only fetched to be shown, and never kept.
+  viewOnce,
+}
+
+/// A message each recipient can open a single time (MOBILE_INTEGRATION §8
+/// "View once"): a text, photo, video or voice message. The server sends
+/// it without its content, which this phone never keeps.
+class ViewOnce {
+  /// What it is; `null` for a text.
+  final AttachmentKind? kind;
+
+  /// On the user's own message: someone has opened it. On another's: the
+  /// user has.
+  final bool opened;
+
+  /// The sender's `senderSignalDeviceId`, to decrypt it once opened: the
+  /// answer to opening it doesn't say.
+  final int? senderDevice;
+
+  const ViewOnce({this.kind, this.opened = false, this.senderDevice});
+
+  /// From the API's message `type`.
+  factory ViewOnce.ofType(
+    Object? type, {
+    bool opened = false,
+    int? senderDevice,
+  }) => ViewOnce(
+    kind: switch (type) {
+      'image' => AttachmentKind.image,
+      'video' => AttachmentKind.video,
+      'voice' => AttachmentKind.voice,
+      'audio' => AttachmentKind.audio,
+      _ => null,
+    },
+    opened: opened,
+    senderDevice: senderDevice,
+  );
+
+  /// The kinds that can be sent view once.
+  static bool allows(AttachmentKind? kind) => kind != AttachmentKind.file;
+
+  /// "Photo", "Video", "Voice message", "Audio" or "Message".
+  String get label => kind?.label ?? 'Message';
+
+  /// For notifications and reply quotes, e.g. "📷 View once photo".
+  String get preview {
+    final what = 'View once ${label.toLowerCase()}';
+    return kind == null ? what : '${kind!.emoji} $what';
+  }
+
+  ViewOnce withOpened(bool opened) =>
+      ViewOnce(kind: kind, opened: opened, senderDevice: senderDevice);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ViewOnce &&
+      other.kind == kind &&
+      other.opened == opened &&
+      other.senderDevice == senderDevice;
+
+  @override
+  int get hashCode => Object.hash(kind, opened, senderDevice);
 }
 
 /// Someone's emoji on a message. Reactions are not end-to-end encrypted.
@@ -916,6 +980,11 @@ class Message {
   /// The key of a call in this chat, which came as a message.
   final CallKey? callKey;
 
+  /// Sent view once: shown as a card, never with its content. While the
+  /// user's own is being sent it still has its content (to try again);
+  /// once sent, it's [MessageKind.viewOnce] like any other.
+  final ViewOnce? viewOnce;
+
   const Message({
     required this.id,
     required this.text,
@@ -937,6 +1006,7 @@ class Message {
     this.link,
     this.systemEvent,
     this.callKey,
+    this.viewOnce,
   });
 
   /// Whether [userId] is named with "@".
@@ -947,15 +1017,41 @@ class Message {
   static const deletedText = '⊘ This message was deleted';
 
   /// The API's message `type`.
-  String get type => attachment?.kind.name ?? 'text';
+  String get type => attachment?.kind.name ?? viewOnce?.kind?.name ?? 'text';
 
   /// Decrypted, sent and not deleted: can be replied to, forwarded, etc.
-  bool get isReadable => kind == MessageKind.text;
+  /// Not view once: that can't be copied, forwarded, saved or edited.
+  bool get isReadable => kind == MessageKind.text && viewOnce == null;
 
   /// Ticks are for the user's own messages, but not deleted ones
   /// (MOBILE_INTEGRATION §8 "Delivery and read ticks").
   bool get hasTicks =>
-      isMe && (kind == MessageKind.text || kind == MessageKind.locked);
+      isMe &&
+      (kind == MessageKind.text ||
+          kind == MessageKind.locked ||
+          kind == MessageKind.viewOnce);
+
+  /// View once and not deleted: shown as its card.
+  bool get isViewOnce =>
+      viewOnce != null &&
+      (kind == MessageKind.text || kind == MessageKind.viewOnce);
+
+  /// The user's own view once message once it's sent: without its
+  /// content, which this phone doesn't keep.
+  Message sealed() => Message(
+    id: id,
+    text: viewOnce?.preview ?? text,
+    time: time,
+    isMe: isMe,
+    status: status,
+    kind: MessageKind.viewOnce,
+    cursor: cursor,
+    senderId: senderId,
+    senderName: senderName,
+    isForwarded: isForwarded,
+    reactions: reactions,
+    viewOnce: viewOnce ?? const ViewOnce(),
+  );
 
   /// The server has it, but it hasn't reached anyone's device yet.
   bool get isUndelivered => hasTicks && status == MessageStatus.sent;
@@ -1004,6 +1100,7 @@ class Message {
 
   /// [preview] as typed, with its formatting's markers, for the chat list.
   String get markedPreview {
+    if (isViewOnce) return viewOnce!.preview;
     final attachment = this.attachment;
     if (attachment == null || kind != MessageKind.text) return text;
     return '${attachment.kind.emoji} '
@@ -1022,6 +1119,7 @@ class Message {
     List<Reaction>? reactions,
     List<Mention>? mentions,
     bool dropLink = false,
+    ViewOnce? viewOnce,
   }) => Message(
     id: id,
     text: text ?? this.text,
@@ -1043,6 +1141,7 @@ class Message {
     link: dropLink ? null : link,
     systemEvent: systemEvent,
     callKey: callKey,
+    viewOnce: viewOnce ?? this.viewOnce,
   );
 }
 

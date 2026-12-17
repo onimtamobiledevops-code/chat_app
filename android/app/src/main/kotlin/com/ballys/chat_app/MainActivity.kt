@@ -14,6 +14,9 @@ class MainActivity : FlutterActivity() {
     /** Set while away on Android 12 and older, so the recent apps screen stays blank. */
     private var securedWhileAway = false
 
+    /** Between onPause and onResume. */
+    private var away = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The recent apps screen shows a blank card with the icon, not the
@@ -26,6 +29,7 @@ class MainActivity : FlutterActivity() {
     // Before Android 13 the only way is a secure window, which also blocks
     // screenshots, so it is secure only while the app is away.
     override fun onPause() {
+        away = true
         val flags = window.attributes.flags
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
             (flags and WindowManager.LayoutParams.FLAG_SECURE) == 0
@@ -38,6 +42,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        away = false
         // Only what onPause set: anything else that wants a secure window keeps it.
         if (securedWhileAway) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -75,6 +80,35 @@ class MainActivity : FlutterActivity() {
             }
         }
         ScreenShareService.onStopAsked = { screenShare.invokeMethod("stopAsked", null) }
+
+        // A view once message is open: no screenshots or recordings of it
+        // (MOBILE_INTEGRATION §8 "View once").
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chatwbee/screen_security")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "secure" -> {
+                        secureWindow(call.arguments == true)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun secureWindow(on: Boolean) {
+        val secure = WindowManager.LayoutParams.FLAG_SECURE
+        when {
+            on -> {
+                window.addFlags(secure)
+                // Now the viewer's: onResume mustn't clear it.
+                securedWhileAway = false
+            }
+            // Closed while away on Android 12 or older: it stays until
+            // onResume, so the recent apps screen stays blank.
+            away && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ->
+                securedWhileAway = true
+            else -> window.clearFlags(secure)
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

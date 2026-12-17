@@ -32,7 +32,8 @@ const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /// What can be done with [message] (MOBILE_INTEGRATION §8): only the sender
 /// edits or deletes for everyone; sent messages only. What the ChatWBee
-/// team wrote can only be copied.
+/// team wrote can only be copied. View once can be replied to, but not
+/// copied, forwarded or edited.
 List<MessageAction> actionsFor(Message message) {
   if (message.kind == MessageKind.system || message.systemEvent != null) {
     return [
@@ -47,7 +48,7 @@ List<MessageAction> actionsFor(Message message) {
   final readable = message.isReadable;
   final deleted = message.kind == MessageKind.deleted;
   return [
-    if (readable) MessageAction.reply,
+    if (readable || message.isViewOnce) MessageAction.reply,
     if (readable && message.text.isNotEmpty) MessageAction.copy,
     if (readable) MessageAction.forward,
     if (readable && message.isMe) MessageAction.edit,

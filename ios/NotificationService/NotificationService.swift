@@ -28,8 +28,11 @@ class NotificationService: UNNotificationServiceExtension {
       let message = Self.message(in: push)
       content.title = sender
       content.body =
-        message.flatMap { MessagePreview.of(payload: $0, type: push["messageType"]) }
-        ?? (action == "mention" ? "Mentioned you" : Self.label(push["messageType"]))
+        push["viewOnce"] == "true"
+        // No content comes with it (MOBILE_INTEGRATION §8 "View once").
+        ? MessagePreview.viewOnce(push["messageType"])
+        : message.flatMap { MessagePreview.of(payload: $0, type: push["messageType"]) }
+          ?? (action == "mention" ? "Mentioned you" : Self.label(push["messageType"]))
       if let message, MessagePreview.isCallKey(payload: message) {
         // For the app, not the user: the call itself rings. An extension
         // can't drop an alert, so it only goes on the list, silently.

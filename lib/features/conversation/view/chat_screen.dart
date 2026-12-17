@@ -52,6 +52,7 @@ import 'attachment_preview_screen.dart';
 import 'forward_screen.dart';
 import 'media_preview_screen.dart';
 import 'photo_gallery_screen.dart';
+import 'view_once_viewer.dart';
 
 /// One chat. [peer] is shown in the header for a chat that isn't in the
 /// chat list yet (a new chat opened from Contacts).
@@ -149,6 +150,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     String text,
     List<Mention> mentions,
     MessageLink? link,
+    bool viewOnce,
   ) async {
     unawaited(_typing.stop());
     final editing = _editing;
@@ -163,6 +165,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         replyTo: _takeReply(),
         mentions: mentions,
         link: link,
+        viewOnce: viewOnce,
       ),
     );
   }
@@ -191,6 +194,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       MaterialPageRoute<void>(
         builder: (_) =>
             PhotoGalleryScreen(photos: photos, initial: at, senderOf: senderOf),
+      ),
+    );
+  }
+
+  /// Someone's view once message, full screen, this one time
+  /// (MOBILE_INTEGRATION §8 "View once").
+  Future<void> _openViewOnce(Message message, String sender) async {
+    // Shown even if the chat closes meanwhile: it can't be opened again.
+    final navigator = Navigator.of(context);
+    final ViewOnceContent content;
+    try {
+      content = await _conversation.openViewOnce(message);
+    } catch (e) {
+      return _showError(
+        e is ViewOnceException || e is ApiException
+            ? e
+            : "Couldn't open it. Check your connection and try again.",
+      );
+    }
+    if (!navigator.mounted) return;
+    await navigator.push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => ViewOnceViewer(
+          message: message,
+          content: content,
+          senderName: sender,
+        ),
       ),
     );
   }
@@ -636,13 +667,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             items: picked,
             maxItems: _maxMedia,
             addMore: _pickMedia,
+            canViewOnce: true,
           ),
         ),
       );
       if (chosen == null || chosen.isEmpty || !mounted) return;
       final files = ref.read(attachmentRepositoryProvider);
       final outgoing = <OutgoingAttachment>[];
-      for (final (:media, :caption) in chosen) {
+      for (final (:media, :caption, viewOnce: _) in chosen) {
         final messageId = newUuid();
         final path = await files.keep(
           messageId,
@@ -656,7 +688,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ));
       }
       if (!mounted) return;
-      await _conversation.sendAttachments(outgoing, replyTo: _takeReply());
+      await _conversation.sendAttachments(
+        outgoing,
+        replyTo: _takeReply(),
+        // Only ever one: see MediaPreviewScreen.canViewOnce.
+        viewOnce: chosen.length == 1 && chosen.single.viewOnce,
+      );
     } catch (e) {
       _showError(e);
     }
@@ -815,6 +852,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ], bars: 48),
         ),
         replyTo: _takeReply(),
+        viewOnce: note.viewOnce,
       );
     } catch (e) {
       _showError(e);
@@ -1439,6 +1477,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
                   onForward: _canForwardFast(row) ? () => _forward(row) : null,
                   onOpenLink: (url) => openLink(context, ref, url),
+                  onOpenViewOnce: () => _openViewOnce(m, senderOf(m)),
                 ),
                 show: isGroup && m.kind != MessageKind.system,
               ),

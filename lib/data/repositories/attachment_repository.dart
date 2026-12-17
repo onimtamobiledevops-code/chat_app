@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
@@ -15,17 +15,28 @@ import '../models/models.dart';
 /// upload, and checked and decrypted after download. Files are kept in
 /// the app's private storage, one folder per message.
 class AttachmentRepository {
-  AttachmentRepository(this._api, {Future<Directory> Function()? root})
-    : _root = root ?? _defaultRoot;
+  AttachmentRepository(
+    this._api, {
+    Future<Directory> Function()? root,
+    Future<Directory> Function()? briefRoot,
+  }) : _root = root ?? _defaultRoot,
+       _briefRoot = briefRoot ?? _defaultBriefRoot;
 
   final ApiClient _api;
   final Future<Directory> Function() _root;
+
+  /// For a view once video or voice message while it plays: the phone's
+  /// temporary files, never backed up, emptied as soon as it's closed.
+  final Future<Directory> Function() _briefRoot;
 
   /// Per file, as the server allows.
   static const maxBytes = 25 * 1024 * 1024;
 
   static Future<Directory> _defaultRoot() async =>
       Directory('${(await getApplicationSupportDirectory()).path}/attachments');
+
+  static Future<Directory> _defaultBriefRoot() async =>
+      Directory('${(await getTemporaryDirectory()).path}/view-once');
 
   Future<Directory> _folder(String messageId) async =>
       Directory('${(await _root()).path}/${_safe(messageId)}');
@@ -173,6 +184,18 @@ class AttachmentRepository {
     final kept = await existing(messageId);
     if (kept != null) return kept;
 
+    return File(
+      await keep(
+        messageId,
+        attachment.fileName ?? _defaultName(attachment),
+        await download(attachment),
+      ),
+    );
+  }
+
+  /// The file of [attachment], downloaded, checked against its digest and
+  /// decrypted, in memory only: for a view once message.
+  Future<Uint8List> download(MessageAttachment attachment) async {
     final url = attachment.url;
     final key = attachment.key;
     final digest = attachment.digest;
@@ -182,18 +205,49 @@ class AttachmentRepository {
       );
     }
     final blob = await _api.download(url);
-    final plain = await AttachmentCrypto.decrypt(
+    return AttachmentCrypto.decrypt(
       blob,
       key: base64Decode(key),
       digest: base64Decode(digest),
     );
-    return File(
-      await keep(
-        messageId,
-        attachment.fileName ?? _defaultName(attachment),
-        plain,
-      ),
+  }
+
+  /// [bytes] of a view once video or voice message as a file, for the
+  /// player, until [dropBrief].
+  Future<File> holdBriefly(
+    String messageId,
+    MessageAttachment attachment,
+    Uint8List bytes,
+  ) async {
+    final folder = Directory(
+      '${(await _briefRoot()).path}/${_safe(messageId)}',
     );
+    await folder.create(recursive: true);
+    final file = File(
+      '${folder.path}/${_safe(attachment.fileName ?? _defaultName(attachment))}',
+    );
+    await file.writeAsBytes(bytes, flush: true);
+    return file;
+  }
+
+  /// At start: a view once video or voice message left behind when the
+  /// app was closed while it played.
+  static Future<void> dropBriefLeftovers() async {
+    try {
+      final root = await _defaultBriefRoot();
+      if (await root.exists()) await root.delete(recursive: true);
+    } on Object catch (e) {
+      debugPrint('View once files stayed: $e');
+    }
+  }
+
+  /// Deletes what [holdBriefly] wrote: [messageId]'s, or all of it.
+  Future<void> dropBrief([String? messageId]) async {
+    final root = await _briefRoot();
+    final folder = messageId == null
+        ? root
+        : Directory('${root.path}/${_safe(messageId)}');
+    if (await folder.exists()) await folder.delete(recursive: true);
   }
 
   /// The file kept for [messageId], if any.
@@ -216,6 +270,7 @@ class AttachmentRepository {
   Future<void> wipe() async {
     final root = await _root();
     if (await root.exists()) await root.delete(recursive: true);
+    await dropBrief();
   }
 
   static String _defaultName(MessageAttachment attachment) =>

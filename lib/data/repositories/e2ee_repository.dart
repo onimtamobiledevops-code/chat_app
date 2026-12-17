@@ -840,6 +840,7 @@ class E2eeRepository {
     String? replyToMessageId,
     List<String> attachmentIds = const [],
     List<String> mentions = const [],
+    bool viewOnce = false,
   }) => _queue.run(() async {
     final body = await _sealAndPost(
       account,
@@ -855,11 +856,16 @@ class E2eeRepository {
           if (attachmentIds.isNotEmpty) 'attachmentIds': attachmentIds,
           // In the clear, so the server can push "mentioned you".
           if (mentions.isNotEmpty) 'mentions': mentions,
+          if (viewOnce) 'viewOnce': true,
           ...sealed,
         },
       ),
     );
-    (await _openCache())[messageId] = {...payload, _chatKey: chatId};
+    // The sender never sees a view once message again
+    // (MOBILE_INTEGRATION §8 "View once").
+    if (!viewOnce) {
+      (await _openCache())[messageId] = {...payload, _chatKey: chatId};
+    }
     return SentMessage(
       body['messageId'] as String? ?? messageId,
       (body['id'] as num?)?.toInt(),
@@ -1232,6 +1238,9 @@ class E2eeRepository {
   ///
   /// Every message is read on one queue, so no two ever use a Signal
   /// session (or the store it's saved in) at the same time.
+  ///
+  /// Without [remember] (a view once message, MOBILE_INTEGRATION §8) the
+  /// payload is only returned, and kept nowhere.
   Future<Map<String, dynamic>?> decrypt(
     Account account, {
     required String chatId,
@@ -1243,6 +1252,7 @@ class E2eeRepository {
     String? editedAt,
     bool anyVersion = false,
     Future<Map<String, dynamic>?> Function()? fetchHistory,
+    bool remember = true,
   }) async {
     Future<_Opened> open(
       Map<String, dynamic>? envelope,
@@ -1258,6 +1268,7 @@ class E2eeRepository {
         history: history,
         editedAt: editedAt,
         anyVersion: anyVersion,
+        remember: remember,
       ),
     );
 
@@ -1290,9 +1301,10 @@ class E2eeRepository {
     required Map<String, dynamic>? history,
     required String? editedAt,
     required bool anyVersion,
+    required bool remember,
   }) async {
     final cache = await _openCache();
-    final cached = cache[messageId];
+    final cached = remember ? cache[messageId] : null;
     if (cached != null && (anyVersion || cached[_editedAtKey] == editedAt)) {
       return (
         payload: _withoutVersion(cached),
@@ -1340,11 +1352,13 @@ class E2eeRepository {
         final json = jsonDecode(utf8.decode(plain));
         if (json is Map<String, dynamic>) {
           payload = json;
-          cache[messageId] = {
-            ...json,
-            _editedAtKey: ?editedAt,
-            _chatKey: chatId,
-          };
+          if (remember) {
+            cache[messageId] = {
+              ...json,
+              _editedAtKey: ?editedAt,
+              _chatKey: chatId,
+            };
+          }
         }
       } on FormatException {
         // Not a payload this app wrote.

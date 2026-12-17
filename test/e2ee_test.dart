@@ -197,10 +197,12 @@ class FakeServer {
           'messageId': json['messageId'],
           'senderId': userId,
           'senderSignalDeviceId': phoneOf(userId),
+          'type': json['type'] ?? 'text',
           'envelopes': envelopes,
           'history': copy,
           'mentions': ?json['mentions'],
           'replyToMessageId': ?json['replyToMessageId'],
+          if (json['viewOnce'] == true) 'viewOnce': true,
         });
         return (
           200,
@@ -211,6 +213,36 @@ class FakeServer {
             'timestamp': DateTime.now().toIso8601String(),
           },
         );
+    }
+    // A view once message, a single time per recipient.
+    final open = RegExp(
+      r'^/chats/[^/]+/messages/([^/]+)/open$',
+    ).firstMatch(path);
+    if (method == 'POST' && open != null) {
+      final index = messages.indexWhere((m) => m['messageId'] == open.group(1));
+      if (index == -1 || messages[index]['viewOnce'] != true) {
+        return (404, {'success': false, 'error': 'Not found'});
+      }
+      final message = messages[index];
+      if (message['senderId'] == userId) {
+        return (403, {'success': false, 'error': 'Your own message'});
+      }
+      final openedBy = viewOnceOpened.putIfAbsent(
+        message['messageId'] as String,
+        () => {},
+      );
+      if (!openedBy.add(userId)) {
+        return (410, {'success': false, 'error': 'Already opened'});
+      }
+      final content = received(index, userId, open: true);
+      return (
+        200,
+        {
+          'envelope': content['envelope'],
+          'history': content['history'],
+          'attachments': const [],
+        },
+      );
     }
     // One message, as the server sends it: the history copy only when
     // there's no envelope, or when asked for.
@@ -311,9 +343,25 @@ class FakeServer {
     'signedPreKeyId': (device['signedPreKey'] as Map?)?['keyId'],
   };
 
-  /// The message as the server returns it to [userId]'s device.
-  Map<String, dynamic> received(int index, String userId) {
+  /// Who opened each view once message, by id.
+  final viewOnceOpened = <String, Set<String>>{};
+
+  /// The message as the server returns it to [userId]'s device. View once
+  /// comes without its content, unless being [open]ed.
+  Map<String, dynamic> received(int index, String userId, {bool open = false}) {
     final message = messages[index];
+    if (message['viewOnce'] == true && !open) {
+      final openedBy = viewOnceOpened[message['messageId']] ?? const {};
+      return {
+        for (final MapEntry(:key, :value) in message.entries)
+          if (!const {'envelopes', 'history'}.contains(key)) key: value,
+        'envelope': null,
+        'history': null,
+        'viewOnceOpened': message['senderId'] == userId
+            ? openedBy.isNotEmpty
+            : openedBy.contains(userId),
+      };
+    }
     final envelope = (message['envelopes'] as List).cast<Map>().where(
       (e) => e['userId'] == userId,
     );
@@ -637,6 +685,81 @@ void main() {
     expect(received?.text, 'Yes!');
     expect(received?.replyTo?.messageId, 'question');
     expect(received?.replyTo?.isBare, isTrue);
+  });
+
+  test('a view once message reaches the other phone without its content, '
+      'opens a single time, and no phone keeps it', () async {
+    final server = FakeServer();
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    final alices = chatsOf(alice, alicePhone);
+    final bobs = chatsOf(bob, bobPhone);
+    const messageId = 'e4f5a6b7-c8d9-4e0f-9a1b-2c3d4e5f6a7b';
+    final sent = await alices.send(
+      FakeServer.chatId,
+      Message(
+        id: messageId,
+        text: 'The code is *4821*',
+        time: DateTime.now(),
+        isMe: true,
+        senderId: alice,
+        viewOnce: const ViewOnce(),
+      ),
+    );
+    // Sent like any message, but the sender's phone forgets what it said.
+    expect(server.messages.single['viewOnce'], isTrue);
+    expect(server.messages.single['type'], 'text');
+    expect(sent.kind, MessageKind.viewOnce);
+    expect(sent.text, isNot(contains('4821')));
+    expect(sent.preview, 'View once message');
+    expect(await alicePhone.payloadOf(messageId), isNull);
+
+    final card = (await bobs.fetchMessage(FakeServer.chatId, messageId))!;
+    expect(card.kind, MessageKind.viewOnce);
+    expect(card.isViewOnce, isTrue);
+    expect(card.isReadable, isFalse);
+    expect(card.viewOnce?.opened, isFalse);
+    expect(card.viewOnce?.senderDevice, 1);
+    expect(await bobPhone.payloadOf(messageId), isNull);
+
+    // The sender can't open their own.
+    await expectLater(
+      alices.openViewOnce(FakeServer.chatId, sent),
+      throwsA(isA<ViewOnceException>()),
+    );
+
+    final content = await bobs.openViewOnce(FakeServer.chatId, card);
+    expect(content.text, 'The code is *4821*');
+    expect(content.attachment, isNull);
+    // Read, but kept nowhere.
+    expect(await bobPhone.payloadOf(messageId), isNull);
+
+    await expectLater(
+      bobs.openViewOnce(FakeServer.chatId, card),
+      throwsA(isA<ViewOnceException>().having((e) => e.used, 'used', isTrue)),
+    );
+    for (final chats in [alices, bobs]) {
+      final now = await chats.fetchMessage(FakeServer.chatId, messageId);
+      expect(now?.viewOnce?.opened, isTrue);
+      expect(now?.text, isNot(contains('4821')));
+    }
   });
 
   test("a call's key reaches the others' phones, and the sender's, as a "

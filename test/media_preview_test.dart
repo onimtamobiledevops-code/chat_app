@@ -24,6 +24,7 @@ Future<_Opened> _open(
   List<PickedAttachment> items, {
   Future<List<PickedAttachment>> Function(int room)? addMore,
   int maxItems = 30,
+  bool canViewOnce = false,
 }) async {
   final opened = _Opened();
   await tester.pumpWidget(
@@ -37,6 +38,7 @@ Future<_Opened> _open(
                   items: items,
                   addMore: addMore,
                   maxItems: maxItems,
+                  canViewOnce: canViewOnce,
                 ),
               ),
             );
@@ -55,6 +57,52 @@ Future<_Opened> _open(
 Finder _thumb(int i) => find.byKey(ValueKey('strip-$i'));
 
 void main() {
+  testWidgets('one photo can be sent view once; several, or a status, '
+      "can't", (tester) async {
+    final toggle = find.byKey(const ValueKey('view-once-toggle'));
+    var opened = await _open(tester, [_photo('a.jpg')], canViewOnce: true);
+    expect(toggle, findsOneWidget);
+    expect(find.byTooltip('View once'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.byTooltip('View once: on'), findsOneWidget);
+    expect(find.textContaining('it can be opened once'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.textContaining('it can be opened once'), findsNothing);
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(opened.sent!.single.viewOnce, isTrue);
+
+    // Off by default.
+    opened = await _open(tester, [_photo('a.jpg')], canViewOnce: true);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(opened.sent!.single.viewOnce, isFalse);
+
+    // Switched on, then more added: an album never goes view once.
+    opened = await _open(
+      tester,
+      [_photo('a.jpg')],
+      canViewOnce: true,
+      addMore: (_) async => [_photo('b.jpg')],
+    );
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add more'));
+    await tester.pumpAndSettle();
+    expect(toggle, findsNothing);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect([for (final s in opened.sent!) s.viewOnce], [false, false]);
+
+    // Not offered where it isn't asked for, e.g. statuses.
+    opened = await _open(tester, [_photo('a.jpg')]);
+    expect(toggle, findsNothing);
+  });
+
   testWidgets('photos picked together each get a caption, and go in order', (
     tester,
   ) async {

@@ -379,13 +379,17 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   /// [mentions]: the group members picked with "@"; only those still in
   /// [text] are sent. [link]: the preview of a link in it, made on this
   /// phone; sent without its picture if the message would be too big.
+  /// With [viewOnce], each recipient can open it a single time, without a
+  /// link preview, and this phone doesn't keep it once it's sent
+  /// (MOBILE_INTEGRATION §8).
   Future<void> send(
     String text, {
     Message? replyTo,
     List<Mention> mentions = const [],
     MessageLink? link,
+    bool viewOnce = false,
   }) async {
-    if (link != null && !link.isFirstIn(text)) link = null;
+    if (viewOnce || (link != null && !link.isFirstIn(text))) link = null;
     if (link != null &&
         utf8.encode(text).length + (link.image?.length ?? 0) * 4 / 3 >
             E2eeRepository.maxPayloadBytes - 8000) {
@@ -401,6 +405,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       replyTo: _quote(replyTo),
       mentions: Mention.stillIn(text, mentions),
       link: link,
+      viewOnce: viewOnce ? const ViewOnce() : null,
     );
     _put(pending);
     await _send(pending);
@@ -408,14 +413,19 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   /// Sends a file already kept on this device for [messageId]: encrypts
   /// and uploads it, then sends the message with its key.
+  /// With [viewOnce], each recipient can open it a single time, and this
+  /// phone doesn't keep it once it's sent (MOBILE_INTEGRATION §8).
   Future<void> sendAttachment({
     required String messageId,
     required MessageAttachment attachment,
     String caption = '',
     Message? replyTo,
-  }) => sendAttachments([
-    (messageId: messageId, attachment: attachment, caption: caption),
-  ], replyTo: replyTo);
+    bool viewOnce = false,
+  }) => sendAttachments(
+    [(messageId: messageId, attachment: attachment, caption: caption)],
+    replyTo: replyTo,
+    viewOnce: viewOnce,
+  );
 
   /// Sends several files kept on this device, one message each, as
   /// WhatsApp sends photos picked together: they all show at once, in one
@@ -425,8 +435,10 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   Future<void> sendAttachments(
     List<OutgoingAttachment> items, {
     Message? replyTo,
+    bool viewOnce = false,
   }) async {
-    final albumId = items.length > 1 ? newUuid() : null;
+    // View once goes alone, never in an album.
+    final albumId = items.length > 1 && !viewOnce ? newUuid() : null;
     final pending = [
       for (final (i, item) in items.indexed)
         Message(
@@ -439,6 +451,9 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
           attachment: item.attachment,
           replyTo: i == 0 ? _quote(replyTo) : null,
           albumId: albumId,
+          viewOnce: viewOnce && ViewOnce.allows(item.attachment.kind)
+              ? ViewOnce(kind: item.attachment.kind)
+              : null,
         ),
     ];
     pending.forEach(_put);
@@ -520,8 +535,42 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     await _send(sending);
   }
 
-  /// Removes a message that wasn't sent.
-  void discard(Message message) => _removeWhere((m) => m.id == message.id);
+  /// Removes a message that wasn't sent. A view once one's file goes too.
+  void discard(Message message) {
+    _removeWhere((m) => m.id == message.id);
+    if (message.viewOnce == null || message.attachment == null) return;
+    ref
+        .read(attachmentRepositoryProvider)
+        .forget(message.id)
+        .catchError((Object e) => debugPrint('Unsent file stayed: $e'));
+  }
+
+  /// Opens someone's view once [message], a single time: its content, to
+  /// show and then forget. It's marked opened, also when it can't be shown
+  /// because that one time is gone.
+  Future<ViewOnceContent> openViewOnce(Message message) async {
+    void opened() {
+      if (!ref.mounted) return;
+      final now = _byId(message.id) ?? message;
+      final viewOnce = now.viewOnce;
+      if (viewOnce == null || viewOnce.opened) return;
+      _put(now.copyWith(viewOnce: viewOnce.withOpened(true)));
+    }
+
+    try {
+      final content = await _repository.openViewOnce(chatId, message);
+      opened();
+      return content;
+    } on ViewOnceException catch (e) {
+      if (e.used) opened();
+      rethrow;
+    } finally {
+      // The chat list says "Opened" too.
+      if (ref.mounted) {
+        unawaited(ref.read(chatsProvider.notifier).refreshFor(chatId));
+      }
+    }
+  }
 
   Future<void> _send(Message message) async {
     var current = message;

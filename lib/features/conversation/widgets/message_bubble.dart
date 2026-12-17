@@ -17,6 +17,7 @@ import 'link_preview_bubble.dart';
 import 'message_actions.dart';
 import 'message_search.dart';
 import 'swipe_to_reply.dart';
+import 'view_once.dart';
 
 /// A search result in a message, as WhatsApp marks it.
 const _found = TextStyle(
@@ -78,6 +79,9 @@ class MessageBubble extends StatelessWidget {
   /// A link in the text, or its preview, was tapped: opens it.
   final ValueChanged<Uri>? onOpenLink;
 
+  /// Someone else's view once message was tapped: opens it, once.
+  final Future<void> Function()? onOpenViewOnce;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -99,6 +103,7 @@ class MessageBubble extends StatelessWidget {
     this.onOpenPhoto,
     this.onForward,
     this.onOpenLink,
+    this.onOpenViewOnce,
   });
 
   @override
@@ -343,10 +348,13 @@ class MessageBubble extends StatelessWidget {
         ? Colors.white
         : Theme.of(context).colorScheme.onSurface;
     final metaColor = isMe ? Colors.white70 : context.subtext;
-    final hasFile = message.attachment != null && !muted;
-    final status = muted ? null : message.statusReply;
-    final hasReply = (message.replyTo != null || status != null) && !muted;
-    if (muted || hasFile) link = null;
+    // Shown as its card, never with what it says or holds.
+    final viewOnce = message.isViewOnce;
+    final hasFile = message.attachment != null && !muted && !viewOnce;
+    final status = muted || viewOnce ? null : message.statusReply;
+    final hasReply =
+        (message.replyTo != null || status != null) && !muted && !viewOnce;
+    if (muted || hasFile || viewOnce) link = null;
     final compact = hasFile || hasReply || link != null;
     final hasMentions = message.mentions.any((m) => m.name.isNotEmpty);
     final query = muted ? '' : searchQuery ?? '';
@@ -474,7 +482,16 @@ class MessageBubble extends StatelessWidget {
                 ),
                 if (!isVoice) const SizedBox(height: 4),
               ],
-              if (!isVoice)
+              if (viewOnce)
+                ViewOnceCard(
+                  key: ValueKey('view-once-${message.id}'),
+                  message: message,
+                  textColor: textColor,
+                  metaColor: metaColor,
+                  meta: meta,
+                  onOpen: onOpenViewOnce,
+                )
+              else if (!isVoice)
                 _padded(
                   compact,
                   _messageBody(

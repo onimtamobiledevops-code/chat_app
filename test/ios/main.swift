@@ -30,6 +30,11 @@ func main() throws {
     MessagePreview.isCallKey(payload: Data(($0["payload"] as! String).utf8))
   }
 
+  // A view once message's text, by its type.
+  let viewOnce = ((input["viewOnceTypes"] as? [Any]) ?? []).map {
+    MessagePreview.viewOnce($0 as? String)
+  }
+
   let vault = input["vault"] as! [String: String]
   let keys = PushKeys.open(
     try Data(contentsOf: URL(fileURLWithPath: vault["file"]!)),
@@ -40,6 +45,7 @@ func main() throws {
     "texts": (input["texts"] as! [String]).map(MessagePreview.plainText),
     "previews": previews,
     "callKeys": callKeys,
+    "viewOnce": viewOnce,
     "vault": keys ?? NSNull(),
   ]
   FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output))

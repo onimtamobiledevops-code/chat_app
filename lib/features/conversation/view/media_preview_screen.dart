@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
+import '../widgets/view_once.dart';
 import 'video_player_screen.dart';
 
 /// A file picked to send, before it's kept on this device and sent.
@@ -50,8 +51,9 @@ class PickedAttachment {
   Future<Uint8List> read() async => bytes ?? await File(path!).readAsBytes();
 }
 
-/// One picked photo or video to send, and its caption.
-typedef MediaToSend = ({PickedAttachment media, String caption});
+/// One picked photo or video to send, its caption, and whether it's to
+/// be seen once (MOBILE_INTEGRATION §8 "View once").
+typedef MediaToSend = ({PickedAttachment media, String caption, bool viewOnce});
 
 /// Photos and videos picked to send, as WhatsApp shows them: swipe
 /// through them, give each its own caption, take any out, add more, and
@@ -72,6 +74,9 @@ class MediaPreviewScreen extends StatefulWidget {
   /// A line above the caption, e.g. who else can see them.
   final String? notice;
 
+  /// Offers "view once" while there's just one, as WhatsApp does.
+  final bool canViewOnce;
+
   const MediaPreviewScreen({
     super.key,
     required this.items,
@@ -79,6 +84,7 @@ class MediaPreviewScreen extends StatefulWidget {
     this.maxItems = 30,
     this.captionLimit,
     this.notice,
+    this.canViewOnce = false,
   });
 
   @override
@@ -92,6 +98,11 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
   final _pages = PageController();
   var _index = 0;
   var _adding = false;
+  var _viewOnce = false;
+
+  bool get _showsViewOnce => widget.canViewOnce && _items.length == 1;
+
+  void _setViewOnce(bool on) => setState(() => _viewOnce = on);
 
   @override
   void dispose() {
@@ -155,7 +166,11 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
 
   void _send() => Navigator.of(context).pop<List<MediaToSend>>([
     for (var i = 0; i < _items.length; i++)
-      (media: _items[i], caption: _captions[i]),
+      (
+        media: _items[i],
+        caption: _captions[i],
+        viewOnce: _showsViewOnce && _viewOnce,
+      ),
   ]);
 
   @override
@@ -198,6 +213,12 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
               items: _items,
               selected: _index,
               onTap: (i) => _pages.jumpToPage(i),
+            ),
+          if (_showsViewOnce && _viewOnce)
+            const Padding(
+              key: ValueKey('view-once-notice'),
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: ViewOnceNotice(color: Colors.white70),
             ),
           if (widget.notice case final notice?)
             Padding(
@@ -245,6 +266,13 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                         hintText: 'Add a caption…',
                         hintStyle: const TextStyle(color: Colors.white54),
                         fillColor: Colors.white.withValues(alpha: 0.12),
+                        suffixIcon: _showsViewOnce
+                            ? ViewOnceToggle(
+                                on: _viewOnce,
+                                onChanged: _setViewOnce,
+                                onDark: true,
+                              )
+                            : null,
                       ),
                     ),
                   ),

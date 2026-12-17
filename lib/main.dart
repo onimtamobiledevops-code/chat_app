@@ -11,6 +11,7 @@ import 'core/media/photo_picker.dart';
 import 'core/notifications/push_notification_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_mode_provider.dart';
+import 'data/repositories/attachment_repository.dart';
 import 'features/auth/view/auth_gate.dart';
 import 'features/calls/services/call_alerts.dart';
 import 'features/calls/view/call_overlay.dart';
@@ -45,6 +46,8 @@ Future<void> main() async {
   await Firebase.initializeApp();
   PushRelay.listen();
   FirebaseMessaging.onBackgroundMessage(onBackgroundPush);
+  // Nothing of a view once message stays (MOBILE_INTEGRATION §8).
+  AttachmentRepository.dropBriefLeftovers().ignore();
   runApp(const ProviderScope(child: ChatApp()));
 }
 

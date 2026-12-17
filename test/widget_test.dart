@@ -14,6 +14,7 @@ import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/auth_repository.dart';
 import 'package:chat_app/data/repositories/blocks_repository.dart';
 import 'package:chat_app/data/repositories/calls_repository.dart';
+import 'package:chat_app/core/utils/screen_security.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
@@ -36,6 +37,7 @@ import 'package:chat_app/core/media/voice_recorder.dart';
 import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
+import 'package:chat_app/features/conversation/widgets/view_once.dart';
 import 'package:chat_app/features/conversation/widgets/swipe_to_reply.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
@@ -887,7 +889,7 @@ Future<List<VoiceNote>> _pumpInput(
           body: Column(
             children: [
               const Spacer(),
-              MessageInput(onSend: (_, _, _) {}, onVoice: sent.add),
+              MessageInput(onSend: (_, _, _, _) {}, onVoice: sent.add),
             ],
           ),
         ),
@@ -895,6 +897,18 @@ Future<List<VoiceNote>> _pumpInput(
     ),
   );
   return sent;
+}
+
+/// Records the secure window, and says when the screen is recorded.
+class _FakeScreenSecurity extends ScreenSecurity {
+  final secured = <bool>[];
+  final recording = StreamController<bool>.broadcast();
+
+  @override
+  Future<void> secure(bool on) async => secured.add(on);
+
+  @override
+  Stream<bool> captured() => recording.stream;
 }
 
 class _FakeAttachments extends AttachmentRepository {
@@ -1622,7 +1636,42 @@ void main() {
 
       expect(recorder.log, ['start', 'pause', 'resume', 'stop']);
       expect(sent.single.seconds, 3);
+      expect(sent.single.viewOnce, isFalse);
       expect(find.byKey(const ValueKey('recording-locked')), findsNothing);
+    });
+
+    testWidgets('locked, it can be sent view once; the next one is not', (
+      tester,
+    ) async {
+      final recorder = _FakeRecorder();
+      final sent = await _pumpInput(tester, recorder);
+      Future<void> lockAndRecord() async {
+        final finger = await tester.startGesture(tester.getCenter(mic));
+        await tester.pump();
+        await tester.pump();
+        await finger.moveBy(const Offset(0, -50));
+        await tester.pump();
+        await finger.moveBy(const Offset(0, -60));
+        await tester.pump();
+        await finger.up();
+        await tester.pump(const Duration(milliseconds: 1500));
+      }
+
+      final toggle = find.byKey(const ValueKey('view-once-toggle'));
+      await lockAndRecord();
+      expect(find.byTooltip('View once'), findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(find.byTooltip('View once: on'), findsOneWidget);
+      await tester.tap(find.byTooltip('Send voice message'));
+      await tester.pump();
+      expect(sent.single.viewOnce, isTrue);
+
+      await lockAndRecord();
+      expect(find.byTooltip('View once'), findsOneWidget);
+      await tester.tap(find.byTooltip('Send voice message'));
+      await tester.pump();
+      expect([for (final note in sent) note.viewOnce], [true, false]);
     });
 
     testWidgets('a tap on the mic says to hold it', (tester) async {
@@ -1667,7 +1716,7 @@ void main() {
               children: [
                 const Spacer(),
                 MessageInput(
-                  onSend: (text, _, link) => sent.add((text, link)),
+                  onSend: (text, _, link, _) => sent.add((text, link)),
                   onVoice: (_) {},
                 ),
               ],
@@ -1708,6 +1757,101 @@ void main() {
     expect(sent.last.$2, isNull);
   });
 
+  testWidgets('a text can be sent view once: without a link preview, and '
+      'only that one; not while editing', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final previews = PagePreviews(
+      client: MockClient(
+        (_) async => http.Response(
+          '<html><head><title>Ballys menu</title></head></html>',
+          200,
+          headers: {'content-type': 'text/html'},
+        ),
+      ),
+    );
+    final sent = <(String, MessageLink?, bool)>[];
+    final editing = ValueNotifier<String?>(null);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          pagePreviewsProvider.overrideWithValue(previews),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                const Spacer(),
+                ValueListenableBuilder(
+                  valueListenable: editing,
+                  builder: (_, text, _) => MessageInput(
+                    onSend: (text, _, link, once) =>
+                        sent.add((text, link, once)),
+                    onVoice: (_) {},
+                    editingText: text,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final toggle = find.byKey(const ValueKey('view-once-toggle'));
+    final notice = find.byKey(const ValueKey('view-once-notice'));
+    final preview = find.byKey(const ValueKey('composer-link-preview'));
+    Future<void> type(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump(); // the mic turns into send
+      await tester.pump(const Duration(milliseconds: 800));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+    }
+
+    // Nothing typed: the mic, and no switch.
+    expect(toggle, findsNothing);
+    await type('Our secret https://ballys.lk/menu');
+    expect(preview, findsOneWidget);
+    expect(notice, findsNothing);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.byTooltip('View once: on'), findsOneWidget);
+    expect(notice, findsOneWidget);
+    expect(preview, findsNothing);
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent.single, ('Our secret https://ballys.lk/menu', null, true));
+
+    // The next one is not.
+    await type('And this');
+    expect(find.byTooltip('View once'), findsOneWidget);
+    expect(notice, findsNothing);
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump();
+    expect(sent.last, ('And this', null, false));
+
+    // Turned on, then the text goes: it stays on for what's typed next.
+    await type('Wait');
+    await tester.tap(toggle);
+    await tester.pump();
+    await type('');
+    expect(toggle, findsNothing);
+    expect(notice, findsNothing);
+    await type('Now');
+    expect(find.byTooltip('View once: on'), findsOneWidget);
+
+    // Editing: a message is changed, never made view once.
+    editing.value = 'Hello';
+    await tester.pump();
+    expect(toggle, findsNothing);
+    expect(notice, findsNothing);
+    await type('Hello there');
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pump();
+    expect(sent.last, ('Hello there', null, false));
+  });
+
   testWidgets('a message too long to send says so and stays in the box', (
     tester,
   ) async {
@@ -1724,7 +1868,7 @@ void main() {
               children: [
                 const Spacer(),
                 MessageInput(
-                  onSend: (text, _, _) => sent.add(text),
+                  onSend: (text, _, _, _) => sent.add(text),
                   onVoice: (_) {},
                 ),
               ],
@@ -6292,6 +6436,299 @@ void main() {
       tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
       ThemeMode.system,
     );
+  });
+
+  group('view once (MOBILE_INTEGRATION §8)', () {
+    const sunil = User(id: '+94770000009', name: 'Sunil');
+    // A 1×1 PNG.
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9Q'
+      'DwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+    Message card(
+      String id,
+      int cursor, {
+      AttachmentKind? kind,
+      bool isMe = false,
+      bool opened = false,
+    }) {
+      final what = ViewOnce(kind: kind, opened: opened, senderDevice: 1);
+      return Message(
+        id: id,
+        text: what.preview,
+        time: DateTime.now().subtract(Duration(minutes: 100 - cursor)),
+        isMe: isMe,
+        senderId: isMe ? 'me' : sunil.id,
+        senderName: sunil.name,
+        cursor: cursor,
+        status: MessageStatus.delivered,
+        kind: MessageKind.viewOnce,
+        viewOnce: what,
+      );
+    }
+
+    Finder tile() =>
+        find.ancestor(of: find.text('Sunil'), matching: find.byType(ChatTile));
+    Finder inTile(Finder what) => find.descendant(of: tile(), matching: what);
+    final photo = find.byKey(const ValueKey('view-once-photo'));
+
+    testWidgets("someone's view once photo is a card, opens full screen "
+        "once, and then it's 'Opened'", (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'k', user: sunil), [
+          card('v', 10, kind: AttachmentKind.image),
+        ]);
+      chats.viewOnceContents['v'] = ViewOnceContent(
+        text: 'Just for *you*',
+        attachment: const MessageAttachment(kind: AttachmentKind.image),
+        bytes: png,
+      );
+      final screen = _FakeScreenSecurity();
+      await _pumpApp(
+        tester,
+        chats: chats,
+        overrides: [screenSecurityProvider.overrideWithValue(screen)],
+      );
+      await _login(tester);
+
+      // The list: the mark and what it is.
+      expect(
+        inTile(find.byKey(const ValueKey('view-once-mark'))),
+        findsOneWidget,
+      );
+      expect(inTile(find.textContaining('Photo')), findsOneWidget);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+
+      final bubble = find.byKey(const ValueKey('view-once-v'));
+      Finder inBubble(String text) =>
+          find.descendant(of: bubble, matching: find.text(text));
+      expect(inBubble('Photo'), findsOneWidget);
+      expect(inBubble('Tap to view once'), findsOneWidget);
+      expect(photo, findsNothing);
+      expect(find.textContaining('Just for'), findsNothing);
+
+      await tester.tap(bubble);
+      await tester.pump();
+      expect(inBubble('Opening…'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(photo, findsOneWidget);
+      expect(find.text('Just for you'), findsOneWidget); // its caption
+      expect(find.text('View once photo'), findsOneWidget);
+      expect(screen.secured, [true]);
+      // Nothing to keep it with.
+      expect(find.byTooltip('Save'), findsNothing);
+      expect(find.byTooltip('Forward'), findsNothing);
+
+      // Hidden while the screen is recorded (iPhone).
+      screen.recording.add(true);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('view-once-hidden')), findsOneWidget);
+      expect(photo, findsNothing);
+      screen.recording.add(false);
+      await tester.pumpAndSettle();
+      expect(photo, findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(screen.secured, [true, false]);
+      expect(chats.viewOnceOpened, ['v']);
+      expect(inBubble('Opened'), findsOneWidget);
+      expect(inBubble('View once photo'), findsOneWidget);
+
+      // Only once: an opened one doesn't even ask.
+      await tester.tap(bubble);
+      await tester.pump();
+      expect(inBubble('Opening…'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(photo, findsNothing);
+      expect(find.text('You already opened this.'), findsNothing);
+      expect(chats.viewOnceOpened, ['v']);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(find.textContaining('Opened')), findsOneWidget);
+    });
+
+    testWidgets('one already opened on another device says so, and can no '
+        'longer be opened', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'k', user: sunil), [card('v', 10)]);
+      final screen = _FakeScreenSecurity();
+      await _pumpApp(
+        tester,
+        chats: chats,
+        overrides: [screenSecurityProvider.overrideWithValue(screen)],
+      );
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      final bubble = find.byKey(const ValueKey('view-once-v'));
+      expect(
+        find.descendant(of: bubble, matching: find.text('Message')),
+        findsOneWidget,
+      );
+
+      // Opened on the user's other phone meanwhile.
+      chats.viewOnceContents['v'] = const ViewOnceContent(text: 'Hi');
+      chats.markViewOnceOpened('k', 'v');
+      await tester.tap(bubble);
+      await tester.pumpAndSettle();
+      expect(find.text('You already opened this.'), findsOneWidget);
+      expect(
+        find.descendant(of: bubble, matching: find.text('Opened')),
+        findsOneWidget,
+      );
+      expect(screen.secured, isEmpty);
+    });
+
+    testWidgets("the user's own: sent, then gone from the phone; it can be "
+        "replied to, but not copied, forwarded or edited", (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'k', user: sunil), [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now().subtract(const Duration(minutes: 5)),
+            isMe: false,
+            senderId: sunil.id,
+            cursor: 1,
+          ),
+        ]);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+
+      final conversation = ProviderScope.containerOf(
+        tester.element(find.byType(MessageBubble).first),
+      ).read(conversationProvider('k').notifier);
+      unawaited(
+        conversation.sendAttachment(
+          messageId: 'p1',
+          attachment: const MessageAttachment(
+            kind: AttachmentKind.image,
+            fileName: 'beach.jpg',
+            localPath: '/kept/p1/beach.jpg',
+          ),
+          caption: 'Our secret beach',
+          viewOnce: true,
+        ),
+      );
+      await tester.pump();
+      final bubble = find.byKey(const ValueKey('view-once-p1'));
+      Finder inBubble(String text) =>
+          find.descendant(of: bubble, matching: find.text(text));
+      // Even while it's sent: a card, never the photo or the caption.
+      expect(inBubble('Photo'), findsOneWidget);
+      expect(find.textContaining('secret beach'), findsNothing);
+      expect(find.byType(AttachmentView), findsNothing);
+      await tester.pump(const Duration(milliseconds: 400)); // sent
+      await tester.pumpAndSettle();
+
+      final sent = chats.serverMessages('k').last;
+      expect(sent.kind, MessageKind.viewOnce);
+      expect(sent.attachment, isNull);
+      expect(sent.text, '📷 View once photo');
+      expect(inBubble('View once'), findsOneWidget);
+      expect(find.textContaining('secret beach'), findsNothing);
+      // The sender can't open it.
+      await tester.tap(bubble);
+      await tester.pumpAndSettle();
+      expect(photo, findsNothing);
+
+      await tester.longPress(bubble);
+      await tester.pumpAndSettle();
+      for (final action in ['Reply', 'Info', 'Delete for me']) {
+        expect(find.text(action), findsOneWidget, reason: action);
+      }
+      for (final action in ['Copy', 'Forward', 'Edit']) {
+        expect(find.text(action), findsNothing, reason: action);
+      }
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      expect(find.text('📷 View once photo'), findsOneWidget); // the quote
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(find.textContaining('Photo')), findsOneWidget);
+      expect(inTile(find.textContaining('secret')), findsNothing);
+    });
+
+    testWidgets('a text the user sends view once is a card from the start, '
+        'and its words are gone once sent', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'k', user: sunil), [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now().subtract(const Duration(minutes: 5)),
+            isMe: false,
+            senderId: sunil.id,
+            cursor: 1,
+          ),
+        ]);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'The code is 4321');
+      await tester.pump(); // the mic turns into send
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const ValueKey('view-once-toggle')));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump();
+      // Even while it's sent: a card.
+      final card = find.byType(ViewOnceCard);
+      expect(card, findsOneWidget);
+      expect(
+        find.descendant(of: card, matching: find.text('Message')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('4321'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 400)); // sent
+      await tester.pumpAndSettle();
+
+      final sent = chats.serverMessages('k').last;
+      expect(sent.kind, MessageKind.viewOnce);
+      expect(sent.type, 'text');
+      expect(sent.text, 'View once message');
+      expect(find.textContaining('4321'), findsNothing);
+      expect(
+        find.descendant(of: card, matching: find.text('View once')),
+        findsOneWidget,
+      );
+      final given = chats.given.last;
+      expect(given.text, 'The code is 4321');
+      expect(given.viewOnce, const ViewOnce());
+      // The switch is off again.
+      await tester.enterText(find.byType(TextField), 'Got it?');
+      await tester.pump();
+      expect(find.byTooltip('View once'), findsOneWidget);
+
+      // A link in it goes without its preview.
+      final conversation = ProviderScope.containerOf(
+        tester.element(find.byType(MessageBubble).first),
+      ).read(conversationProvider('k').notifier);
+      unawaited(
+        conversation.send(
+          'Menu https://ballys.lk/menu',
+          link: MessageLink(url: 'https://ballys.lk/menu', title: 'Menu'),
+          viewOnce: true,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(chats.given.last.text, 'Menu https://ballys.lk/menu');
+      expect(chats.given.last.link, isNull);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(find.textContaining('Message')), findsOneWidget);
+      expect(inTile(find.textContaining('4321')), findsNothing);
+    });
   });
 
   test('custom wallpaper stores image data for chat backgrounds', () {

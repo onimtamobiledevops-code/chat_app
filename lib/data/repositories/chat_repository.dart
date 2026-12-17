@@ -33,6 +33,36 @@ class MessagePage {
   });
 }
 
+/// A view once message's content, opened to be shown once and kept
+/// nowhere (MOBILE_INTEGRATION §8 "View once"): its text, and its file,
+/// in memory.
+class ViewOnceContent {
+  final String text;
+  final MessageAttachment? attachment;
+  final Uint8List? bytes;
+
+  const ViewOnceContent({this.text = '', this.attachment, this.bytes});
+}
+
+/// Why a view once message can't be shown.
+class ViewOnceException implements Exception {
+  final String message;
+
+  /// It can't be opened again: it was opened already, here or on another
+  /// of the user's devices, or this open was used up without showing it.
+  final bool used;
+
+  const ViewOnceException(this.message, {this.used = false});
+
+  static const opened = ViewOnceException(
+    'You already opened this.',
+    used: true,
+  );
+
+  @override
+  String toString() => message;
+}
+
 /// The contract the UI depends on (MOBILE_INTEGRATION §7–§9).
 abstract class ChatRepository {
   /// Pinned first, then by latest activity, with decrypted previews.
@@ -67,7 +97,14 @@ abstract class ChatRepository {
 
   /// Encrypts and sends [message]: its text, the reply it quotes and its
   /// uploaded attachment. Retrying with the same id never sends it twice.
+  /// A view once message comes back [Message.sealed]: its text and file
+  /// are gone from this phone.
   Future<Message> send(String chatId, Message message);
+
+  /// Opens someone's view once [message], a single time for all the
+  /// user's devices: its text, and its file downloaded. Throws a
+  /// [ViewOnceException] if it can't be shown.
+  Future<ViewOnceContent> openViewOnce(String chatId, Message message);
 
   /// Sends a call's media [key] to everyone in the chat, as a message the
   /// app doesn't show (MOBILE_INTEGRATION §11 "Encrypting call media").
@@ -317,6 +354,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       MessageKind kind, {
       MessageAttachment? attachment,
       Map<String, dynamic>? payload,
+      ViewOnce? viewOnce,
     }) => Message(
       id: id,
       text: text,
@@ -360,6 +398,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       callKey: kind == MessageKind.callKey
           ? CallKey.fromPayload(payload)
           : null,
+      viewOnce: viewOnce,
     );
 
     // First, as an admin can delete a system message: an announcement.
@@ -375,6 +414,16 @@ class ChatWBeeChatRepository implements ChatRepository {
         json['text'] as String? ?? fallback ?? '',
         MessageKind.system,
       );
+    }
+    // Comes without its content, which is only fetched to be shown
+    // (MOBILE_INTEGRATION §8 "View once").
+    if (json['viewOnce'] == true || json['viewOnce'] == 'true') {
+      final viewOnce = ViewOnce.ofType(
+        type,
+        opened: json['viewOnceOpened'] == true,
+        senderDevice: (json['senderSignalDeviceId'] as num?)?.toInt(),
+      );
+      return build(viewOnce.preview, MessageKind.viewOnce, viewOnce: viewOnce);
     }
     final payload = senderId == null
         ? null
@@ -593,6 +642,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     if (attachment != null && attachment.id == null) {
       throw const ApiException('The file has not been uploaded yet.');
     }
+    final viewOnce = message.viewOnce != null;
     final sent = await _e2ee.send(
       account,
       chatId: chatId,
@@ -602,12 +652,97 @@ class ChatWBeeChatRepository implements ChatRepository {
       replyToMessageId: message.replyTo?.messageId,
       attachmentIds: [?attachment?.id],
       mentions: [for (final mention in message.mentions) mention.userId],
+      viewOnce: viewOnce,
     );
-    return message.copyWith(
+    final done = message.copyWith(
       status: MessageStatus.sent,
       cursor: sent.cursor,
       time: sent.time,
     );
+    if (!viewOnce) return done;
+    // The sender never sees it again (MOBILE_INTEGRATION §8 "View once").
+    try {
+      await _attachments.forget(message.id);
+    } on Object catch (e) {
+      debugPrint('The file of view once ${message.id} stayed: $e');
+    }
+    return done.sealed();
+  }
+
+  @override
+  Future<ViewOnceContent> openViewOnce(String chatId, Message message) async {
+    final account = _account;
+    final senderId = message.senderId;
+    if (message.isMe || senderId == null) {
+      throw const ViewOnceException(
+        "You can't open your own view once message.",
+      );
+    }
+    final Map<String, dynamic> body;
+    try {
+      body = await _api.post('${_messagePath(chatId, message.id)}/open');
+    } on ApiException catch (e) {
+      throw switch (e.statusCode) {
+        410 => ViewOnceException.opened,
+        409 => const ViewOnceException(
+          "This can't be opened on this device. "
+          'Try another of your devices.',
+        ),
+        403 => const ViewOnceException(
+          "You can't open your own view once message.",
+        ),
+        404 => const ViewOnceException(
+          'This message is no longer available.',
+          used: true,
+        ),
+        _ => e,
+      };
+    }
+    // From here on it's been opened: it can't be fetched again.
+    final payload = await _e2ee.decrypt(
+      account,
+      chatId: chatId,
+      messageId: message.id,
+      senderId: senderId,
+      senderSignalDeviceId:
+          (body['senderSignalDeviceId'] as num?)?.toInt() ??
+          message.viewOnce?.senderDevice,
+      envelope: (body['envelope'] as Map?)?.cast(),
+      history: (body['history'] as Map?)?.cast(),
+      remember: false,
+    );
+    if (payload == null) {
+      throw const ViewOnceException(
+        "This couldn't be opened on this device.",
+        used: true,
+      );
+    }
+    final text = payload['text'] is String ? payload['text'] as String : '';
+    final served = [
+      for (final file in body['attachments'] as List? ?? const [])
+        if (file is Map) file.cast<String, dynamic>(),
+    ];
+    final file =
+        payload['attachment'] ?? (payload['attachments'] as List?)?.firstOrNull;
+    if (file is! Map) return ViewOnceContent(text: text);
+    final described = file.cast<String, dynamic>();
+    final attachment = MessageAttachment.fromPayload({
+      'kind': ?message.viewOnce?.kind?.name,
+      ...described,
+    }, server: _served(served, described['id']));
+    try {
+      return ViewOnceContent(
+        text: text,
+        attachment: attachment,
+        bytes: await _attachments.download(attachment),
+      );
+    } on Object catch (e) {
+      debugPrint('The file of view once ${message.id} not downloaded: $e');
+      throw const ViewOnceException(
+        "The file couldn't be downloaded.",
+        used: true,
+      );
+    }
   }
 
   @override

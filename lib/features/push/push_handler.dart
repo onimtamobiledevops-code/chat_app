@@ -157,7 +157,10 @@ void _handle(Ref ref, PushEvent event) {
         'message_restored' ||
         'message_deleted' ||
         'message_hidden' ||
-        'message_reaction':
+        'message_reaction' ||
+        // A view once message was opened: by someone, or by the user on
+        // another device (MOBILE_INTEGRATION §8).
+        'message_viewed':
       _refreshMessage(ref, chatId, event.messageId);
     case 'messages_read':
       ref.read(chatsProvider.notifier).refreshFor(chatId);
@@ -264,7 +267,7 @@ Future<void> _notify(Ref ref, PushEvent event) async {
     if (chat?.isMuted ?? false) return;
     var isCallKey = false;
     String? text;
-    if (push.envelope == null && account.canUseApp) {
+    if (push.envelope == null && !push.viewOnce && account.canUseApp) {
       // Too big for the push: read it from the server.
       final message = await ref
           .read(chatRepositoryProvider)
