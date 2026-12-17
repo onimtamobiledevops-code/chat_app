@@ -5820,7 +5820,7 @@ void main() {
       expect(find.textContaining('last seen today'), findsOneWidget);
     });
 
-    testWidgets("an admin's notices come and go above the chats, also while "
+    testWidgets("an admin's notices come and go in the app bar, also while "
         'a chat is open', (tester) async {
       var notices = <Map<String, Object?>>[];
       final source = FakeRealtimeSource();
@@ -5842,9 +5842,9 @@ void main() {
         ),
       );
       await _login(tester);
-      final banner = find.text('Scheduled maintenance');
+      final icon = find.byTooltip('Scheduled maintenance');
       expect(find.text('Messages'), findsOneWidget);
-      expect(banner, findsNothing);
+      expect(icon, findsNothing);
 
       notices = [
         {
@@ -5855,12 +5855,32 @@ void main() {
         },
       ];
       source.setDocument('appLive/notices', {'version': 1});
-      await tester.pumpAndSettle();
-      expect(banner, findsOneWidget);
+      // It blinks, so it doesn't settle.
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(icon, findsOneWidget);
+      expect(tester.hasRunningAnimations, isTrue);
+      // Beside the title, left of the menu; only the icon until it's tapped.
+      final title = tester.getRect(find.text('Messages'));
+      final at = tester.getRect(icon);
+      expect(at.center.dy, moreOrLessEquals(title.center.dy, epsilon: 4));
+      expect(at.left, greaterThanOrEqualTo(title.right));
       expect(
-        tester.getTopLeft(banner).dy,
-        lessThan(tester.getTopLeft(find.byType(ChatTile).first).dy),
+        at.right,
+        lessThan(tester.getRect(find.byIcon(Icons.more_vert_rounded)).left),
       );
+      expect(find.text('Scheduled maintenance'), findsNothing);
+
+      await tester.tap(icon);
+      await tester.pumpAndSettle();
+      expect(find.text('Scheduled maintenance'), findsOneWidget);
+      expect(find.text('Back soon.'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Back soon.'), findsNothing);
+      // Opened: it stays, still.
+      expect(icon, findsOneWidget);
 
       // Switched off meanwhile: gone on the way back to the list.
       await tester.tap(find.text('Kasun Silva').last);
@@ -5871,7 +5891,7 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('Messages'), findsOneWidget);
-      expect(banner, findsNothing);
+      expect(icon, findsNothing);
       // Lets the chat list reload.
       await tester.pump(const Duration(seconds: 1));
     });

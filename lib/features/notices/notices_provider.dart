@@ -46,6 +46,26 @@ final noticesProvider = NotifierProvider<NoticesNotifier, List<AppNotice>>(
   NoticesNotifier.new,
 );
 
+/// The notices as they were when last opened: their icon stops blinking
+/// until one changes or another comes. One switched off is forgotten, so
+/// it blinks again when switched back on.
+class OpenedNotices extends Notifier<Set<AppNotice>> {
+  @override
+  Set<AppNotice> build() {
+    ref.listen(
+      noticesProvider,
+      (_, notices) => state = state.intersection(notices.toSet()),
+    );
+    return const {};
+  }
+
+  void add(Iterable<AppNotice> notices) => state = {...state, ...notices};
+}
+
+final openedNoticesProvider = NotifierProvider<OpenedNotices, Set<AppNotice>>(
+  OpenedNotices.new,
+);
+
 /// Goes up each time an admin changes the notices, from 0 when this is
 /// first watched.
 final noticeChangesProvider = StreamProvider.autoDispose<int>((ref) {

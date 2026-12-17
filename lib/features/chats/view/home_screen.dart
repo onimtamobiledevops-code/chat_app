@@ -16,7 +16,7 @@ import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
 import '../../groups/view/new_group_screen.dart';
-import '../../notices/notice_banners.dart';
+import '../../notices/notice_button.dart';
 import '../../push/open_chat.dart';
 import '../../settings/view/settings_screen.dart';
 import '../../status/providers/statuses_provider.dart';
@@ -302,7 +302,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 slivers: [
                   SliverToBoxAdapter(child: _header(context)),
                   SliverToBoxAdapter(child: _searchBar()),
-                  const SliverToBoxAdapter(child: NoticeBanners()),
                   if (query.isEmpty) ...[
                     const SliverToBoxAdapter(child: _SectionLabel('STATUS')),
                     const SliverToBoxAdapter(child: _StatusRow()),
@@ -470,14 +469,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           const AppLogo(markSize: 38),
           const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+            child: Row(
               children: [
-                Text(
-                  'Messages',
-                  style: Theme.of(context).textTheme.headlineMedium,
+                Flexible(
+                  child: Text(
+                    'Messages',
+                    style: Theme.of(context).textTheme.headlineMedium,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                const SizedBox(width: 4),
+                // An admin's notices, e.g. an update.
+                const NoticeButton(),
               ],
             ),
           ),
