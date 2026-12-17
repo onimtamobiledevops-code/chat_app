@@ -1,14 +1,50 @@
 package com.ballys.chat_app
 
 import android.os.Build
+import android.os.Bundle
 import android.telecom.CallAudioState
 import android.util.Log
+import android.view.WindowManager
 import com.hiennv.flutter_callkit_incoming.CallkitConnection
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    /** Set while away on Android 12 and older, so the recent apps screen stays blank. */
+    private var securedWhileAway = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // The recent apps screen shows a blank card with the icon, not the
+        // chats (as in WhatsApp). Screenshots still work.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+    }
+
+    // Before Android 13 the only way is a secure window, which also blocks
+    // screenshots, so it is secure only while the app is away.
+    override fun onPause() {
+        val flags = window.attributes.flags
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+            (flags and WindowManager.LayoutParams.FLAG_SECURE) == 0
+        ) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            securedWhileAway = true
+        }
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Only what onPause set: anything else that wants a secure window keeps it.
+        if (securedWhileAway) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            securedWhileAway = false
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chatwbee/call_audio")

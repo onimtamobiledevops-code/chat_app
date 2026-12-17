@@ -6,6 +6,10 @@ import flutter_callkit_incoming
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, PKPushRegistryDelegate {
+  /// Over the app while it's away, so the app switcher shows the logo
+  /// instead of the chats (as WhatsApp does).
+  private var cover: UIView?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -24,7 +28,50 @@ import flutter_callkit_incoming
     voipRegistry.delegate = self
     voipRegistry.desiredPushTypes = [.voIP]
 
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(coverApp),
+      name: UIApplication.willResignActiveNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(uncoverApp),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
+
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// iOS keeps a picture of the app for the app switcher when it goes
+  /// away, so the logo goes over it first: also while Control Center or a
+  /// system alert is over the app.
+  @objc private func coverApp() {
+    guard cover == nil, let window = window else { return }
+    let cover = UIView(frame: window.bounds)
+    cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    // The chat list's own background (AppThemePalette.green).
+    cover.backgroundColor = UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 0x0D / 255.0, green: 0x17 / 255.0, blue: 0x11 / 255.0, alpha: 1)
+        : UIColor(red: 0xF3 / 255.0, green: 0xFA / 255.0, blue: 0xF4 / 255.0, alpha: 1)
+    }
+    if let image = UIImage(named: "PrivacyLogo") {
+      let logo = UIImageView(image: image)
+      logo.frame = CGRect(x: 0, y: 0, width: 96, height: 96)
+      logo.center = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
+      logo.autoresizingMask = [
+        .flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin,
+      ]
+      logo.layer.cornerRadius = 22
+      logo.layer.cornerCurve = .continuous
+      logo.clipsToBounds = true
+      cover.addSubview(logo)
+    }
+    // Above anything shown over the app too, e.g. a photo picker.
+    window.addSubview(cover)
+    self.cover = cover
+  }
+
+  @objc private func uncoverApp() {
+    cover?.removeFromSuperview()
+    cover = nil
   }
 
   /// Screen sharing on calls: the Broadcast Upload Extension (ios/ScreenShare)
