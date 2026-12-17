@@ -5226,6 +5226,103 @@ void main() {
       expect(top('VIEWED UPDATES'), lessThan(top('Kasun Silva')));
     });
 
+    testWidgets("a reply's quote plays the status it answers while it's "
+        'there', (tester) async {
+      final server = FakeStatusServer(
+        mine: [FakeStatusServer.text('my1', 'My news')],
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text(
+              'k1',
+              'Morning run',
+              userId: '2',
+              ago: const Duration(hours: 2),
+            ),
+            FakeStatusServer.text('k2', 'Back home', userId: '2'),
+          ]),
+        ],
+      );
+      var cursor = 0;
+      Message reply(String text, StatusReply status, {bool isMe = true}) =>
+          Message(
+            id: 'r${++cursor}',
+            text: text,
+            time: DateTime.now().subtract(Duration(minutes: 10 - cursor)),
+            isMe: isMe,
+            senderId: isMe ? null : '2',
+            cursor: cursor,
+            statusReply: status,
+          );
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(
+          const Chat(
+            id: 'c2',
+            user: User(id: '2', name: 'Kasun'),
+          ),
+          [
+            reply(
+              'Welcome back!',
+              StatusReply(statusId: 'k2', ownerId: '2', text: 'Home again'),
+            ),
+            reply(
+              'So fast',
+              StatusReply(statusId: 'gone', ownerId: '2', text: 'Old run'),
+            ),
+            reply(
+              'Nice one',
+              StatusReply(
+                statusId: 'my1',
+                ownerId: '+94771234567',
+                text: 'Mine',
+              ),
+              isMe: false,
+            ),
+          ],
+        );
+      await _pumpApp(
+        tester,
+        api: ApiClient(httpClient: server.client),
+        chats: chats,
+      );
+      await _login(tester);
+      await tester.tap(find.text('Kasun').last);
+      await tester.pumpAndSettle();
+
+      // That one, not their first one not seen yet.
+      await tester.tap(find.text('Home again'));
+      await wait(tester, opened);
+      expect(find.byType(StatusViewerScreen), findsOneWidget);
+      expect(find.text('Back home'), findsOneWidget);
+      expect(find.text('Morning run'), findsNothing);
+      expect(server.requests, contains('POST /statuses/k2/view'));
+      expect(server.requests, isNot(contains('POST /statuses/k1/view')));
+      // Their last one: then back to the chat.
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(find.text('Welcome back!'), findsOneWidget);
+
+      // Gone: the server is asked again, in case it's newer than the list.
+      final asked = server.requests.where((r) => r == 'GET /statuses').length;
+      await tester.tap(find.text('Old run'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(find.text('This status is no longer available.'), findsOneWidget);
+      expect(
+        server.requests.where((r) => r == 'GET /statuses'),
+        hasLength(asked + 1),
+      );
+
+      // The user's own, with who saw it.
+      await tester.tap(find.text('Mine'));
+      await wait(tester, opened);
+      expect(find.byType(StatusViewerScreen), findsOneWidget);
+      expect(find.text('My news'), findsOneWidget);
+      expect(find.byTooltip('Delete'), findsOneWidget);
+      await wait(tester, shown);
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('the home screen shows statuses where "Active now" was', (
       tester,
     ) async {

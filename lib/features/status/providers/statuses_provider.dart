@@ -85,6 +85,24 @@ class StatusesNotifier extends AsyncNotifier<StatusFeed>
     }
   }
 
+  /// Whether [statusId] is still live. Asks the server again if it isn't
+  /// listed, as it may be newer than the list. Throws if the server can't
+  /// be asked.
+  Future<bool> isLive(String statusId) async {
+    bool listed() => state.value?.find(statusId) != null;
+    final asked = session;
+    try {
+      await future; // fetched the first time
+    } on Object {
+      // Asked again below.
+    }
+    if (listed()) return true;
+    final feed = await fetch();
+    if (!isStill(asked)) return false;
+    show(feed);
+    return listed();
+  }
+
   /// Someone else's status was shown. Once is enough.
   Future<void> markViewed(String statusId) async {
     final feed = state.value;

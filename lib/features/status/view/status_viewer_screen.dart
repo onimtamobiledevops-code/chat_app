@@ -33,12 +33,16 @@ class StatusViewerScreen extends ConsumerStatefulWidget {
   /// The person to start with, at their first status not seen yet.
   final int start;
 
+  /// Their status to start with instead, e.g. one a reply in a chat quotes.
+  final String? startAt;
+
   final bool mine;
 
   const StatusViewerScreen({
     super.key,
     required this.people,
     this.start = 0,
+    this.startAt,
     this.mine = false,
   });
 
@@ -58,7 +62,7 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
         });
 
   late var _person = widget.start;
-  late var _index = widget.mine ? 0 : _who.firstUnviewed;
+  late var _index = _first();
 
   /// The photo shown, and which status it is.
   Uint8List? _photo;
@@ -89,6 +93,12 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
       _replyFocus.hasFocus ||
       _reply.text.trim().isNotEmpty ||
       _sending.contains(_update.id);
+
+  int _first() {
+    final asked = _who.updates.indexWhere((u) => u.id == widget.startAt);
+    if (asked >= 0) return asked;
+    return widget.mine ? 0 : _who.firstUnviewed;
+  }
 
   PersonStatus get _who => widget.people[_person];
   StatusUpdate get _update => _who.updates[_index];

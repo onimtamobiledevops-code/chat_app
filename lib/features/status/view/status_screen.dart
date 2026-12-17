@@ -193,6 +193,50 @@ void watchStatuses(
   ),
 );
 
+/// Plays the status that a reply in a chat quotes, then the rest of that
+/// person's, as WhatsApp does. Says so if it's gone: a reply keeps its
+/// quote after the status has expired (MOBILE_INTEGRATION "Replying to a
+/// status").
+Future<void> watchRepliedStatus(
+  BuildContext context,
+  WidgetRef ref,
+  StatusReply reply,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  void tell(String text) => messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text), persist: false));
+  final me = ref.read(authProvider).value?.user;
+  final statusId = reply.statusId;
+  var live = false;
+  if (me != null && statusId.isNotEmpty) {
+    try {
+      live = await ref.read(statusesProvider.notifier).isLive(statusId);
+    } on Object catch (e) {
+      debugPrint('Looking for status $statusId failed: $e');
+      tell("Couldn't open the status. Check your internet connection.");
+      return;
+    }
+  }
+  if (!context.mounted) return;
+  final feed = ref.read(statusesProvider).value;
+  final mine = reply.ownerId == me?.id;
+  final person = !live || feed == null || me == null
+      ? null
+      : mine
+      ? PersonStatus(user: me, updates: feed.mine)
+      : feed.people.where((p) => p.user.id == reply.ownerId).firstOrNull;
+  if (person == null || !person.updates.any((u) => u.id == statusId)) {
+    return tell('This status is no longer available.');
+  }
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) =>
+          StatusViewerScreen(people: [person], startAt: statusId, mine: mine),
+    ),
+  );
+}
+
 /// Plays the user's own statuses, or asks what to post if there are none.
 void openMyStatus(BuildContext context, WidgetRef ref) {
   final me = ref.read(authProvider).value?.user;

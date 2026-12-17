@@ -36,6 +36,7 @@ import '../../links/link_previews.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 import '../../realtime/typing_sender.dart';
+import '../../status/view/status_screen.dart' show watchRepliedStatus;
 import '../providers/conversation_provider.dart';
 import '../widgets/album_bubble.dart';
 import '../widgets/attach_sheet.dart';
@@ -338,6 +339,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
     if (remove != null && mounted) {
       await _run(() => _conversation.react(message, remove));
+    }
+  }
+
+  bool _openingStatus = false;
+
+  Future<void> _openStatus(StatusReply reply) async {
+    if (_openingStatus) return;
+    _openingStatus = true;
+    try {
+      await watchRepliedStatus(context, ref, reply);
+    } finally {
+      _openingStatus = false;
     }
   }
 
@@ -1415,6 +1428,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   onLongPress: (anchor) => _onLongPress(m, myId, anchor),
                   onReply: canReply ? () => _reply(m) : null,
                   onOpenQuote: _jumpTo,
+                  onOpenStatus: _openStatus,
                   onShowReactions: () => _showReactions(m, myId, nameOf),
                   nameOf: nameOf,
                   myId: myId,

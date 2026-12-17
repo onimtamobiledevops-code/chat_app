@@ -46,6 +46,9 @@ class MessageBubble extends StatelessWidget {
   /// Tapped the message a reply quotes: go to it.
   final ValueChanged<String>? onOpenQuote;
 
+  /// Plays the status that the message answers.
+  final ValueChanged<StatusReply>? onOpenStatus;
+
   /// Tapped the reactions under it: who reacted.
   final VoidCallback? onShowReactions;
 
@@ -86,6 +89,7 @@ class MessageBubble extends StatelessWidget {
     this.onLongPress,
     this.onReply,
     this.onOpenQuote,
+    this.onOpenStatus,
     this.onShowReactions,
     this.nameOf,
     this.myId,
@@ -434,6 +438,9 @@ class MessageBubble extends StatelessWidget {
                   text: status.preview.isEmpty ? 'Status' : status.preview,
                   picture: status.thumbnail,
                   isMe: isMe,
+                  onTap: onOpenStatus == null
+                      ? null
+                      : () => onOpenStatus!(status),
                 )
               else if (hasReply)
                 _Quote(
