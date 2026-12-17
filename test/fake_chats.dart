@@ -349,9 +349,14 @@ class DummyChatRepository implements ChatRepository {
     if (blocked.contains(_chats[chatId]?.user.id)) {
       throw const ApiException('You blocked this person.', statusCode: 403);
     }
+    // Its place in the chat, as the server gives it.
+    final cursor = [
+      for (final m in _messages[chatId] ?? const <Message>[]) m.cursor ?? 0,
+    ].fold(0, (a, b) => a > b ? a : b);
     final done = message.copyWith(
       status: MessageStatus.sent,
       time: DateTime.now(),
+      cursor: cursor + 1,
     );
     final sent = message.viewOnce == null ? done : done.sealed();
     _messages.putIfAbsent(chatId, () => []).add(sent);

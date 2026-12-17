@@ -100,7 +100,9 @@ class Realtime {
 
   /// [userId]'s profile and presence. Online only while the server heard
   /// from them in the last [lease]: looked at again every minute, as that
-  /// runs out without the document changing.
+  /// runs out without the document changing. Without their picture: the
+  /// document is the same for everyone, also for those they blocked, so
+  /// pictures come from the API only (MOBILE_INTEGRATION §6 "Blocking").
   Stream<User> user(String userId) {
     Map<String, dynamic>? doc;
     StreamSubscription<Object?>? listening;
@@ -117,9 +119,6 @@ class Realtime {
           'userId': userId,
           'name': data['name'] is String ? data['name'] : null,
           'about': data['about'] is String ? data['about'] : null,
-          'profileImageUrl': data['profileImageUrl'] is String
-              ? data['profileImageUrl']
-              : null,
           'isOnline':
               data['isOnline'] == true &&
               seen != null &&

@@ -25,6 +25,12 @@ enum OnlineOn {
 /// The app's own logo, also the picture of the ChatWBee chat.
 const chatWBeeLogo = 'asset/chat6.jpeg';
 
+/// A picture's address from the API. `null` or `""` means none: e.g. for
+/// someone who blocked the user, whose picture the server leaves out
+/// (MOBILE_INTEGRATION §6 "Blocking").
+String? pictureUrl(Object? value) =>
+    value is String && value.trim().isNotEmpty ? value.trim() : null;
+
 class User {
   /// For ChatWBee users this is the phone number in E.164 format,
   /// e.g. `+94771234567`.
@@ -70,7 +76,7 @@ class User {
           ? DateTime.tryParse(json['lastSeen'] as String)?.toLocal()
           : null,
       about: json['about'] as String?,
-      photoUrl: json['profileImageUrl'] as String?,
+      photoUrl: pictureUrl(json['profileImageUrl']),
     );
   }
 
@@ -1369,7 +1375,7 @@ class GroupInfo {
     return GroupInfo(
       id: id,
       name: name.isEmpty ? 'Group' : name,
-      avatarUrl: json['groupAvatarUrl'] as String?,
+      avatarUrl: pictureUrl(json['groupAvatarUrl']),
       adminOnlyMessaging: json['adminOnlyMessaging'] == true,
       createdBy: json['createdBy'] as String?,
       members: [

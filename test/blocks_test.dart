@@ -9,6 +9,8 @@ import 'package:chat_app/data/repositories/blocks_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
+import 'package:chat_app/shared/widgets/avatar.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -89,5 +91,83 @@ void main() {
     expect(chats.first.copyWith(unreadCount: 0).isBlocked, isTrue);
     expect(chats.first.withMute(muted: true).isBlocked, isTrue);
     expect(chats.first.copyWith(isBlocked: false).isBlocked, isFalse);
+  });
+
+  group('someone who blocked the user comes without a picture', () {
+    test('"" or nothing is no picture', () async {
+      for (final none in [null, '', '  ']) {
+        expect(
+          User.fromJson({
+            'userId': '+94770000001',
+            'profileImageUrl': none,
+          }).photoUrl,
+          isNull,
+          reason: '$none',
+        );
+      }
+      expect(
+        User.fromJson({
+          'userId': '+94770000001',
+          'profileImageUrl': 'https://example.com/a.jpg',
+        }).photoUrl,
+        'https://example.com/a.jpg',
+      );
+      expect(
+        GroupInfo.fromJson({'groupId': 'g1', 'groupAvatarUrl': ''}).avatarUrl,
+        isNull,
+      );
+
+      answer = {
+        'chats': [
+          {
+            'chatId': 'c1',
+            'isGroup': false,
+            'participants': [
+              {'userId': '+94771234567', 'profileImageUrl': 'https://x/me'},
+              {
+                'userId': '+94770000001',
+                'name': 'Nimal',
+                'profileImageUrl': '',
+              },
+            ],
+          },
+          {'chatId': 'g1', 'isGroup': true, 'groupAvatarUrl': ''},
+        ],
+      };
+      final chats = await ChatWBeeChatRepository(
+        api: api,
+        e2ee: E2eeRepository(
+          api: api,
+          sessionStorage: SessionStorage(),
+          cacheVault: MemoryVault(),
+        ),
+        attachments: AttachmentRepository(
+          api,
+          root: () async => Directory('x'),
+        ),
+        account: () => Account(
+          user: const User(id: '+94771234567', name: 'Me'),
+          status: AccountStatus.approved,
+          device: const DeviceStatus(
+            signalDeviceId: 1,
+            role: DeviceRole.primary,
+            pinStatus: PinStatus.unlocked,
+          ),
+        ),
+      ).fetchChats();
+      expect(chats.first.user.name, 'Nimal');
+      expect([for (final c in chats) c.user.photoUrl], [null, null]);
+    });
+
+    testWidgets('the placeholder shows, not a broken picture', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Avatar(
+            user: User(id: '+94770000001', name: 'Nimal Perera', photoUrl: ''),
+          ),
+        ),
+      );
+      expect(find.text('NP'), findsOneWidget);
+    });
   });
 }

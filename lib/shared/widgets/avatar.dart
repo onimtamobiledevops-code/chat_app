@@ -26,12 +26,13 @@ class Avatar extends StatelessWidget {
     final color = AppColors
         .avatarPalette[user.id.hashCode % AppColors.avatarPalette.length];
     final dot = size * 0.28;
+    final url = pictureUrl(user.photoUrl);
     final ImageProvider? photo = user.photoBytes != null
         ? MemoryImage(user.photoBytes!)
         : user.photoAsset != null
         ? AssetImage(user.photoAsset!)
-        : user.photoUrl != null
-        ? NetworkImage(user.photoUrl!)
+        : url != null
+        ? NetworkImage(url)
         : null;
 
     Widget circle = Container(
@@ -137,9 +138,9 @@ Future<void> showAvatarPopup(BuildContext context, User user) {
     content = Image.memory(user.photoBytes!, fit: BoxFit.contain);
   } else if (user.photoAsset != null) {
     content = Image.asset(user.photoAsset!, fit: BoxFit.contain);
-  } else if (user.photoUrl != null && user.photoUrl!.isNotEmpty) {
+  } else if (pictureUrl(user.photoUrl) case final url?) {
     content = Image.network(
-      user.photoUrl!,
+      url,
       fit: BoxFit.contain,
       loadingBuilder: (context, child, progress) => progress == null
           ? child

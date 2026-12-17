@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/network/api_client.dart';
+import 'package:chat_app/core/utils/tick_pacing.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/attachment_repository.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -162,6 +164,39 @@ void main() {
       expect(said(sent).isUndelivered, isTrue);
       expect(said(MessageStatus.delivered).isUndelivered, isFalse);
       expect(said(MessageStatus.sending).isUndelivered, isFalse);
+    });
+
+    test('are asked about each time for two minutes, then once a minute: '
+        'one to someone who blocked the user never arrives', () {
+      final start = DateTime(2026, 12, 17, 10);
+      final sent = said(MessageStatus.sent).copyWith(time: start);
+      final pacing = TickPacing();
+      bool askAt(Duration after) => withClock(
+        Clock.fixed(start.add(after)),
+        () => pacing.shouldAsk([sent]),
+      );
+      Duration s(int seconds) => Duration(seconds: seconds);
+
+      expect(pacing.shouldAsk(const []), isFalse);
+      for (final at in [5, 10, 115]) {
+        expect(askAt(s(at)), isTrue, reason: '$at s');
+      }
+      expect(askAt(s(125)), isFalse); // 10 s after the last
+      expect(askAt(s(170)), isFalse);
+      expect(askAt(s(175)), isTrue); // a minute after
+      expect(askAt(s(180)), isFalse);
+      expect(askAt(s(234)), isFalse);
+      expect(askAt(s(235)), isTrue);
+
+      // A new one is asked about straight away again.
+      final next = said(MessageStatus.sent).copyWith(time: start.add(s(236)));
+      expect(
+        withClock(
+          Clock.fixed(start.add(s(240))),
+          () => pacing.shouldAsk([sent, next]),
+        ),
+        isTrue,
+      );
     });
   });
 }

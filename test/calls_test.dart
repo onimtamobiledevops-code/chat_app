@@ -1213,7 +1213,33 @@ void main() {
     expect(again.chatId, 'g1');
     expect(again.isGroup, isTrue);
     expect(again.callerName, 'Kasun Silva');
+    expect(again.peer.photoUrl, 'https://example.com/g.png');
     expect(IncomingCall.fromPush({'callerName': 'x'}), isNull);
+
+    // A group without a photo: never the caller's, which the push has even
+    // for members the caller blocked (MOBILE_INTEGRATION §6 "Blocking").
+    final noPhoto = IncomingCall.fromPush({
+      'callId': 'c2',
+      'chatId': 'g1',
+      'isGroupCall': 'true',
+      'callerId': '+94771234568',
+      'callerName': 'Kasun Silva',
+      'chatTitle': 'Team Ballys',
+      'callerImageUrl': '',
+      'callerProfileImageUrl': 'https://example.com/kasun.png',
+    })!;
+    expect(noPhoto.peer.photoUrl, isNull);
+    expect(IncomingCall.fromPush(noPhoto.toExtra())!.peer.photoUrl, isNull);
+    // One to one, the caller's own: blocked people can't call.
+    final kasun = IncomingCall.fromPush({
+      'callId': 'c3',
+      'chatId': 'k1',
+      'isGroupCall': 'false',
+      'callerId': '+94771234568',
+      'callerName': 'Kasun Silva',
+      'callerProfileImageUrl': 'https://example.com/kasun.png',
+    })!;
+    expect(kasun.peer.photoUrl, 'https://example.com/kasun.png');
   });
 
   test('the ringback tone is a valid WAV file', () {

@@ -600,7 +600,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
       await _storage.clearPendingAvatar();
       final updated = account.copyWith(
         user: account.user.copyWith(
-          photoUrl: body['profileImageUrl'] as String?,
+          photoUrl: pictureUrl(body['profileImageUrl']),
         ),
       );
       await _save(updated);

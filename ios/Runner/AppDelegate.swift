@@ -184,7 +184,12 @@ import flutter_callkit_incoming
     ]
     if let chatId = text("chatId") { extra["chatId"] = chatId }
     if let chatTitle = chatTitle { extra["chatTitle"] = chatTitle }
-    if let image = text("callerImageUrl") ?? text("callerProfileImageUrl") {
+    // A group call's push has the caller's own picture even for members the
+    // caller blocked (MOBILE_INTEGRATION §6 "Blocking"): only the group's.
+    if let image = isGroup
+      ? text("callerImageUrl")
+      : text("callerImageUrl") ?? text("callerProfileImageUrl")
+    {
       extra["callerImageUrl"] = image
     }
     data.extra = extra as NSDictionary

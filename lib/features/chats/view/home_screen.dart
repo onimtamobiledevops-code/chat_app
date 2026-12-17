@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/foreground.dart';
+import '../../../core/utils/tick_pacing.dart';
 import '../../../data/models/models.dart';
 import '../../../data/models/status_models.dart';
 import '../../../shared/widgets/app_logo.dart';
@@ -44,6 +45,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _searchController = TextEditingController();
   late final AppLifecycleListener _lifecycle;
   late final Timer _ticks;
+  final _tickPacing = TickPacing();
 
   @override
   void initState() {
@@ -78,7 +80,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!mounted || _tab != 0 || !isAppInForeground) return;
     if (!(ModalRoute.isCurrentOf(context) ?? true)) return;
     final chats = ref.read(filteredChatsProvider).value ?? const [];
-    if (chats.any((chat) => chat.lastMessage?.isUndelivered ?? false)) {
+    final waiting = chats
+        .map((chat) => chat.lastMessage)
+        .whereType<Message>()
+        .where((message) => message.isUndelivered);
+    if (_tickPacing.shouldAsk(waiting)) {
       ref.read(chatsProvider.notifier).refresh();
     }
   }

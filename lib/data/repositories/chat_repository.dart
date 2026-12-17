@@ -298,7 +298,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     return User(
       id: chatId,
       name: name.isEmpty ? 'Group' : name,
-      photoUrl: json['groupAvatarUrl'] as String?,
+      photoUrl: pictureUrl(json['groupAvatarUrl']),
     );
   }
 

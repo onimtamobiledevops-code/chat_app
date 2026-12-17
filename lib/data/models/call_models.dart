@@ -210,7 +210,7 @@ class CallLogEntry {
     answeredAt: _time(json['answeredAt']),
     endedAt: _time(json['endedAt']),
     groupName: json['groupName'] as String?,
-    groupAvatarUrl: json['groupAvatarUrl'] as String?,
+    groupAvatarUrl: pictureUrl(json['groupAvatarUrl']),
     others: [
       for (final other in json['otherParticipants'] as List? ?? const [])
         if (other is Map) User.fromJson(other.cast()),
@@ -260,6 +260,9 @@ class IncomingCall {
   final String? chatTitle;
 
   /// The group photo for group calls, else the caller's.
+  /// Never the caller's in a group call: the push isn't made for each
+  /// member, so it has it even for those the caller blocked
+  /// (MOBILE_INTEGRATION §6 "Blocking").
   final String? imageUrl;
 
   const IncomingCall({
@@ -285,15 +288,18 @@ class IncomingCall {
     final callId = text('callId');
     if (callId == null) return null;
     final callerId = text('callerId') ?? text('senderId') ?? '';
+    final isGroup = _flag(data['isGroupCall']) || _flag(data['isGroup']);
     return IncomingCall(
       callId: callId,
       chatId: text('chatId'),
       type: CallType.parse(text('callType')),
-      isGroup: _flag(data['isGroupCall']) || _flag(data['isGroup']),
+      isGroup: isGroup,
       callerId: callerId,
       callerName: text('callerName') ?? text('senderName') ?? callerId,
       chatTitle: text('chatTitle'),
-      imageUrl: text('callerImageUrl') ?? text('callerProfileImageUrl'),
+      imageUrl: isGroup
+          ? text('callerImageUrl')
+          : text('callerImageUrl') ?? text('callerProfileImageUrl'),
     );
   }
 

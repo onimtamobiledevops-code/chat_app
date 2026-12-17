@@ -4501,6 +4501,91 @@ void main() {
     expect(find.byType(MessageInput), findsNothing);
   });
 
+  testWidgets('someone who blocked the user: no picture, not even the one '
+      'seen before; a message to them stays at one grey tick, with no error, '
+      'and is asked about once a minute after its first two', (tester) async {
+    const id = '+94770000031', name = 'Ruwan Jayasuriya';
+    final chats = DummyChatRepository(DummyChatSource())
+      ..serve(
+        const Chat(
+          id: 'r',
+          user: User(id: id, name: name, photoUrl: 'https://example.com/r.jpg'),
+        ),
+        [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now().subtract(const Duration(hours: 1)),
+            isMe: false,
+            senderId: id,
+            cursor: 1,
+          ),
+        ],
+      );
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    Finder tile() =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    Finder placeholder() =>
+        find.descendant(of: tile(), matching: find.text('RJ'));
+    expect(placeholder(), findsNothing); // the picture
+
+    // Blocked by Ruwan: the server leaves it out (MOBILE_INTEGRATION §6).
+    chats.serve(
+      const Chat(
+        id: 'r',
+        user: User(id: id, name: name),
+      ),
+      chats.serverMessages('r'),
+    );
+    unawaited(_container(tester).read(chatsProvider.notifier).refresh());
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(placeholder(), findsOneWidget);
+
+    await tester.tap(tile());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Are you there?');
+    await tester.pump(); // the mic turns into send
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump(const Duration(milliseconds: 400)); // sent
+    await tester.pumpAndSettle();
+    MessageStatus ticks() => tester
+        .widget<StatusTicks>(
+          find.descendant(
+            of: find.ancestor(
+              of: find.text('Are you there?'),
+              matching: find.byType(MessageBubble),
+            ),
+            matching: find.byType(StatusTicks),
+          ),
+        )
+        .status;
+    expect(ticks(), MessageStatus.sent);
+
+    int asked() => chats.statusesAsked.where((a) => a.$1 == 'r').length;
+    // Every 5 seconds at first...
+    var before = asked();
+    await tester.pump(const Duration(seconds: 30));
+    expect(asked() - before, greaterThanOrEqualTo(5));
+    // ...then once a minute: it never arrives.
+    await tester.pump(const Duration(seconds: 110));
+    before = asked();
+    await tester.pump(const Duration(minutes: 3));
+    expect(asked() - before, inInclusiveRange(2, 3));
+    expect(ticks(), MessageStatus.sent);
+    expect(find.text('Not sent. Tap to try again.'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+
+    // The chat list too.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    before = chats.listsAsked;
+    await tester.pump(const Duration(minutes: 3));
+    expect(chats.listsAsked - before, inInclusiveRange(2, 5));
+  });
+
   testWidgets('the chat list shows the formatting of what was written', (
     tester,
   ) async {
@@ -4940,7 +5025,8 @@ void main() {
     }) => Message(
       id: id,
       text: 'Message $id',
-      time: DateTime.now().subtract(Duration(minutes: 100 - cursor)),
+      // Just sent: asked about every few seconds (TickPacing).
+      time: DateTime.now().subtract(Duration(seconds: 100 - cursor)),
       isMe: isMe,
       senderId: isMe ? 'me' : sunil.id,
       cursor: cursor,

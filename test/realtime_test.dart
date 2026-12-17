@@ -76,10 +76,14 @@ void main() {
         'name': 'Kasun',
         'isOnline': true,
         'lastSeen': clock.now().subtract(const Duration(minutes: 2)),
+        'profileImageUrl': 'https://example.com/kasun.jpg',
       });
       await tester.pump();
       expect(users.last.name, 'Kasun');
       expect(users.last.isOnline, isTrue);
+      // The same for everyone, also those Kasun blocked: pictures come from
+      // the API only (MOBILE_INTEGRATION §6 "Blocking").
+      expect(users.last.photoUrl, isNull);
 
       // The lease runs out without the document changing.
       await tester.pump(const Duration(minutes: 1));

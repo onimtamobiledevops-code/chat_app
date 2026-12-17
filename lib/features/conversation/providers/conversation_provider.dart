@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/foreground.dart';
 import '../../../core/utils/ids.dart';
+import '../../../core/utils/tick_pacing.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
@@ -136,6 +137,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   ChatRepository get _repository => ref.read(chatRepositoryProvider);
   bool _catchingUp = false;
   bool _askingTicks = false;
+  final _tickPacing = TickPacing();
 
   /// Came while the app was in the background: read once it's back.
   final _unseen = <Message>[];
@@ -201,15 +203,17 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   /// Asks how far the user's newest messages got, from the first that
   /// hasn't been delivered: no push says when it is. That one was read does
-  /// come as a push, for [reloadLatest].
+  /// come as a push, for [reloadLatest]. Less often once they're a few
+  /// minutes old ([TickPacing]).
   Future<void> _refreshTicks() async {
     if (!ref.mounted || _askingTicks) return;
     final newest = _messages.skip(math.max(0, _messages.length - _ticksFor));
-    final waiting = newest
-        .where((m) => m.isUndelivered)
-        .map((m) => m.cursor)
-        .whereType<int>();
-    if (waiting.isEmpty) return;
+    final undelivered = [
+      for (final message in newest)
+        if (message.isUndelivered && message.cursor != null) message,
+    ];
+    if (!_tickPacing.shouldAsk(undelivered)) return;
+    final waiting = undelivered.map((m) => m.cursor!);
     final Map<String, MessageStatus> statuses;
     _askingTicks = true;
     try {
