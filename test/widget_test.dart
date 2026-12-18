@@ -32,14 +32,17 @@ import 'package:chat_app/features/chats/providers/chats_provider.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
+import 'package:chat_app/features/conversation/providers/message_marks_provider.dart';
 import 'package:chat_app/features/conversation/view/chat_media_screen.dart';
 import 'package:chat_app/features/conversation/view/chat_screen.dart';
 import 'package:chat_app/features/conversation/view/contact_info_screen.dart';
 import 'package:chat_app/features/conversation/view/forward_screen.dart';
 import 'package:chat_app/features/conversation/view/media_preview_screen.dart';
 import 'package:chat_app/features/conversation/view/photo_gallery_screen.dart';
+import 'package:chat_app/features/conversation/view/starred_messages_screen.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/core/media/voice_recorder.dart';
+import 'package:chat_app/features/conversation/widgets/album_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
 import 'package:chat_app/features/conversation/widgets/attachment_view.dart';
 import 'package:chat_app/features/conversation/widgets/message_input.dart';
@@ -48,6 +51,7 @@ import 'package:chat_app/features/conversation/widgets/swipe_to_reply.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/conversation/widgets/link_preview_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
+import 'package:chat_app/features/conversation/widgets/pinned_bar.dart';
 import 'package:chat_app/features/groups/view/group_info_screen.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
@@ -695,6 +699,89 @@ class _SlowFavourites extends DummyChatRepository {
     await Future<void>.delayed(Duration(seconds: seconds));
     if (fails) throw const ApiException('No connection.');
     await super.setFavourite(chatId, favourite);
+  }
+}
+
+/// [chats], answering each star change after the milliseconds given for
+/// it, in turn; those in [fails] with an error.
+class _SlowMarks extends DummyChatRepository {
+  _SlowMarks(
+    DummyChatRepository chats,
+    this.ms, {
+    this.late = false,
+    this.fails = const {},
+  }) : _chats = chats,
+       super(DummyChatSource());
+
+  final DummyChatRepository _chats;
+  final List<int> ms;
+  final Set<int> fails;
+
+  /// Takes the change only as it answers.
+  final bool late;
+  var _asked = 0;
+
+  /// Whether one of [fails] has answered.
+  var failed = false;
+
+  /// How long reading the marks takes, from when they're read.
+  Duration? readDelay;
+
+  @override
+  int get marksRead => _chats.marksRead;
+
+  @override
+  Future<List<Chat>> fetchChats() => _chats.fetchChats();
+
+  @override
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) =>
+      _chats.fetchMessages(chatId, before: before);
+
+  @override
+  Future<MessageMarks> fetchMarks(String chatId) async {
+    final marks = await _chats.fetchMarks(chatId);
+    final delay = readDelay;
+    if (delay != null) await Future<void>.delayed(delay);
+    return marks;
+  }
+
+  /// Taken in the order asked, as the server does, but answered late.
+  @override
+  Future<void> setStarred(String chatId, String messageId, bool on) async {
+    final ask = _asked++;
+    final wait = Duration(milliseconds: ms[ask]);
+    if (fails.contains(ask)) {
+      await Future<void>.delayed(wait);
+      failed = true;
+      throw const ApiException('No connection.');
+    }
+    if (!late) await _chats.setStarred(chatId, messageId, on);
+    await Future<void>.delayed(wait);
+    if (late) await _chats.setStarred(chatId, messageId, on);
+  }
+}
+
+/// [chats], whose starred messages can't be read the first time.
+class _FlakyStarred extends DummyChatRepository {
+  _FlakyStarred(this._chats) : super(DummyChatSource());
+
+  final DummyChatRepository _chats;
+  var _failed = false;
+
+  @override
+  Future<List<Chat>> fetchChats() => _chats.fetchChats();
+
+  @override
+  Future<Message?> fetchMessage(String chatId, String messageId) =>
+      _chats.fetchMessage(chatId, messageId);
+
+  @override
+  Future<List<StarredMessage>> fetchStarred() async {
+    if (!_failed) {
+      _failed = true;
+      throw const ApiException('No connection.');
+    }
+    return _chats.fetchStarred();
   }
 }
 
@@ -3860,6 +3947,11 @@ void main() {
     expect(find.text('Group info'), findsOneWidget);
     expect(find.text('Group · 3 members'), findsOneWidget);
     expect(find.text('Admin'), findsOneWidget); // the user
+    await tester.scrollUntilVisible(
+      find.text('Delete group'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Delete group'), findsOneWidget); // they created it
 
     await tester.tap(find.text('Kasun Silva'));
@@ -6548,6 +6640,464 @@ void main() {
       ]) {
         expect(find.text(action).hitTestable(), findsOneWidget);
       }
+    });
+  });
+
+  group('starred and pinned messages, kept on the server', () {
+    const amali = User(id: '+94770000041', name: 'Amali Fernando');
+    // A chat of 40 messages with Amali, the even ones the user's.
+    DummyChatRepository serving() =>
+        DummyChatRepository(DummyChatSource())
+          ..serve(const Chat(id: 'a', user: amali), [
+            for (var i = 1; i <= 40; i++)
+              Message(
+                id: 'm$i',
+                text: 'Message $i',
+                time: DateTime.now().subtract(Duration(minutes: 41 - i)),
+                isMe: i.isEven,
+                senderId: i.isEven ? 'me' : amali.id,
+                cursor: i,
+                status: MessageStatus.read,
+              ),
+          ]);
+
+    Finder said(String text) => find.descendant(
+      of: find.byType(MessageBubble),
+      matching: find.text(text),
+    );
+    Finder bubble(String text) =>
+        find.ancestor(of: said(text), matching: find.byType(MessageBubble));
+    Finder mark(String text, String which) => find.descendant(
+      of: bubble(text),
+      matching: find.byKey(ValueKey('$which-mark')),
+    );
+    final bar = find.byType(PinnedBar);
+    Finder inBar(String text) =>
+        find.descendant(of: bar, matching: find.text(text));
+    bool lit(WidgetTester tester, String text) =>
+        tester.widget<MessageBubble>(bubble(text)).highlighted;
+
+    Future<void> open(WidgetTester tester, DummyChatRepository chats) async {
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> choose(WidgetTester tester, String text, String action) async {
+      await tester.longPress(said(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('are starred and pinned from the message menu, marked beside '
+        'the time', (tester) async {
+      final chats = serving();
+      await open(tester, chats);
+      expect(mark('Message 40', 'starred'), findsNothing);
+
+      await choose(tester, 'Message 40', 'Star');
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      expect(chats.starred['a'], ['m40']);
+      await choose(tester, 'Message 39', 'Star');
+      expect(mark('Message 39', 'starred'), findsOneWidget);
+
+      await choose(tester, 'Message 40', 'Unstar');
+      expect(mark('Message 40', 'starred'), findsNothing);
+      expect(chats.starred['a'], ['m39']);
+
+      expect(bar, findsNothing);
+      await choose(tester, 'Message 39', 'Pin');
+      expect(mark('Message 39', 'pinned'), findsOneWidget);
+      expect(chats.pinned['a'], ['m39']);
+      expect(inBar('Pinned message'), findsOneWidget);
+      expect(inBar('Message 39'), findsOneWidget);
+      await choose(tester, 'Message 39', 'Unpin');
+      expect(mark('Message 39', 'pinned'), findsNothing);
+      expect(bar, findsNothing);
+      expect(chats.marksAsked, [
+        ('star', 'a', 'm40'),
+        ('star', 'a', 'm39'),
+        ('unstar', 'a', 'm40'),
+        ('pin', 'a', 'm39'),
+        ('unpin', 'a', 'm39'),
+      ]);
+    });
+
+    testWidgets('the pinned bar shows the newest pinned first, goes to each '
+        'in turn, older ones too, and unpins', (tester) async {
+      final chats = serving()
+        ..pageSize = 20
+        ..pinned['a'] = ['m3', 'm38'];
+      await open(tester, chats);
+      // Message 3 isn't loaded: looked up for the bar.
+      expect(find.text('Message 3'), findsNothing);
+      expect(inBar('Pinned message 1 of 2'), findsOneWidget);
+      expect(inBar('Message 38'), findsOneWidget);
+
+      await tester.tap(bar);
+      await tester.pumpAndSettle();
+      expect(lit(tester, 'Message 38'), isTrue);
+      expect(inBar('Pinned message 2 of 2'), findsOneWidget);
+      expect(inBar('Message 3'), findsOneWidget);
+
+      await tester.tap(bar);
+      await tester.pumpAndSettle();
+      expect(lit(tester, 'Message 3'), isTrue);
+      expect(mark('Message 3', 'pinned'), findsOneWidget);
+      expect(inBar('Pinned message 1 of 2'), findsOneWidget);
+
+      // One pinned now shows first.
+      await tester.tap(bar);
+      await tester.pumpAndSettle();
+      expect(inBar('Pinned message 2 of 2'), findsOneWidget);
+      expect(lit(tester, 'Message 38'), isTrue);
+      await choose(tester, 'Message 37', 'Pin');
+      expect(inBar('Pinned message 1 of 3'), findsOneWidget);
+      expect(inBar('Message 37'), findsOneWidget);
+      await choose(tester, 'Message 37', 'Unpin');
+      expect(inBar('Pinned message 1 of 2'), findsOneWidget);
+      expect(inBar('Message 38'), findsOneWidget);
+
+      await tester.longPress(bar);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unpin'));
+      await tester.pumpAndSettle();
+      expect(chats.pinned['a'], ['m3']);
+      expect(inBar('Pinned message'), findsOneWidget);
+      expect(inBar('Message 3'), findsOneWidget);
+    });
+
+    testWidgets("a group's pinned bar says who wrote it", (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(
+          const Chat(
+            id: 'g',
+            user: User(id: 'g', name: 'Ballys crew'),
+            isGroup: true,
+            members: [ChatMember(amali)],
+          ),
+          [
+            Message(
+              id: 'g1',
+              text: 'Hello team',
+              time: DateTime.now(),
+              isMe: false,
+              senderId: amali.id,
+            ),
+          ],
+        )
+        ..pinned['g'] = ['g1'];
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text('Ballys crew'));
+      await tester.pumpAndSettle();
+      expect(inBar('Amali Fernando: Hello team'), findsOneWidget);
+    });
+
+    testWidgets('changes made on another device show within seconds, while '
+        'the chat is open', (tester) async {
+      final chats = serving();
+      await open(tester, chats);
+      chats.starred['a'] = ['m40'];
+      chats.pinned['a'] = ['m39'];
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      expect(inBar('Message 39'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      final read = chats.marksRead;
+      await tester.pump(const Duration(seconds: 20));
+      expect(chats.marksRead, read);
+    });
+
+    testWidgets("one the server doesn't take goes back, and says why", (
+      tester,
+    ) async {
+      final chats = serving()
+        ..markErrors['m40'] = const ApiException(
+          'This message was deleted.',
+          statusCode: 404,
+        );
+      await open(tester, chats);
+      await choose(tester, 'Message 40', 'Star');
+      expect(mark('Message 40', 'starred'), findsNothing);
+      expect(find.text('This message was deleted.'), findsOneWidget);
+    });
+
+    testWidgets('only the last change counts, whichever answer comes last', (
+      tester,
+    ) async {
+      // The star is answered after the unstar.
+      final chats = _SlowMarks(serving(), [3000, 1000]);
+      await open(tester, chats);
+      await choose(tester, 'Message 40', 'Star');
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      await choose(tester, 'Message 40', 'Unstar');
+      expect(mark('Message 40', 'starred'), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(mark('Message 40', 'starred'), findsNothing);
+    });
+
+    testWidgets('a change on its way stays through a read meanwhile', (
+      tester,
+    ) async {
+      // The server takes 7 s, past the next read.
+      final chats = _SlowMarks(serving(), [7000], late: true);
+      await open(tester, chats);
+      await choose(tester, 'Message 40', 'Star');
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(chats.marksRead, greaterThan(1));
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+    });
+
+    testWidgets("a change that fails after a later one doesn't undo it", (
+      tester,
+    ) async {
+      // Star (fails, answered last), unstar, star again.
+      final chats = _SlowMarks(serving(), [4000, 100, 100], fails: {0});
+      await open(tester, chats);
+      await choose(tester, 'Message 40', 'Star');
+      await choose(tester, 'Message 40', 'Unstar');
+      await choose(tester, 'Message 40', 'Star');
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      while (!chats.failed) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump();
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets("marks read before a change, and answered after it, don't "
+        'undo it', (tester) async {
+      final chats = _SlowMarks(serving(), [100]);
+      await open(tester, chats);
+      chats.readDelay = const Duration(seconds: 8);
+      // A read starts meanwhile, before the star.
+      await tester.pump(const Duration(seconds: 5));
+      await choose(tester, 'Message 40', 'Star');
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pump();
+      expect(mark('Message 40', 'starred'), findsOneWidget);
+      // The read after it, still on its way.
+      chats.readDelay = null;
+      await tester.pump(const Duration(seconds: 9));
+    });
+
+    testWidgets("an album shows its photos' star and pin", (tester) async {
+      Message photo(String id, int at) => Message(
+        id: id,
+        text: '',
+        time: DateTime.now().subtract(Duration(minutes: 10 - at)),
+        isMe: true,
+        albumId: 'album',
+        cursor: at,
+        status: MessageStatus.read,
+        attachment: MessageAttachment(
+          kind: AttachmentKind.image,
+          id: 'a-$id',
+          url: '/uploads/$id',
+          key: 'key',
+          digest: 'digest',
+          fileName: '$id.jpg',
+          size: 1000,
+        ),
+      );
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          photo('p1', 1),
+          photo('p2', 2),
+        ])
+        ..starred['a'] = ['p2'];
+      await _pumpApp(tester, chats: chats, attachments: _FakeAttachments());
+      await _login(tester);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+      final album = find.byType(AlbumBubble);
+      Finder inAlbum(String which) => find.descendant(
+        of: album,
+        matching: find.byKey(ValueKey('$which-mark')),
+      );
+      expect(inAlbum('starred'), findsOneWidget);
+      expect(inAlbum('pinned'), findsNothing);
+      await tester.longPress(find.byKey(const ValueKey('album-p1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pin'));
+      await tester.pumpAndSettle();
+      expect(inAlbum('pinned'), findsOneWidget);
+      expect(chats.pinned['a'], ['p1']);
+    });
+
+    testWidgets("a group's info has its starred messages too", (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..starred['c6'] = ['m8'];
+      await _pumpApp(tester, chats: chats, groups: _FakeGroups(chats));
+      await _login(tester);
+      await tester.tap(find.text('Team Ballys').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Team Ballys').last); // the header
+      await tester.pumpAndSettle();
+      final tile = find.byType(StarredMessagesTile);
+      await tester.scrollUntilVisible(
+        tile,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.descendant(of: tile, matching: find.text('1')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a message deleted for everyone elsewhere leaves the bar, and '
+        'shows no star', (tester) async {
+      final chats = serving()
+        ..starred['a'] = ['m39']
+        ..pinned['a'] = ['m39'];
+      await open(tester, chats);
+      expect(inBar('Message 39'), findsOneWidget);
+      await chats.deleteForEveryone('a', 'm39');
+      await _container(
+        tester,
+      ).read(conversationProvider('a').notifier).refreshMessage('m39');
+      await tester.pump();
+      expect(bar, findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(ChatScreen),
+          matching: find.byKey(const ValueKey('starred-mark')),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a deleted message loses its star and pin', (tester) async {
+      final chats = serving()
+        ..starred['a'] = ['m40']
+        ..pinned['a'] = ['m40'];
+      await open(tester, chats);
+      expect(inBar('Message 40'), findsOneWidget);
+      await choose(tester, 'Message 40', 'Delete for me');
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(said('Message 40'), findsNothing);
+      expect(bar, findsNothing);
+      expect(chats.starred['a'], isEmpty);
+      final marks = _container(tester).read(messageMarksProvider('a')).value!;
+      expect(marks.starred, isEmpty);
+      expect(marks.pinned, isEmpty);
+    });
+
+    testWidgets('"Starred messages" lists them all, the newest star first; '
+        'each opens its chat there, or is unstarred', (tester) async {
+      final chats = serving()
+        ..pageSize = 20
+        ..starred['a'] = ['m3']
+        ..starred['c6'] = ['m8'];
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Starred messages'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StarredMessagesScreen), findsOneWidget);
+      final rows = [
+        for (final row in tester.widgetList<MessageBubble>(
+          find.byType(MessageBubble),
+        ))
+          row.message.text,
+      ];
+      expect(rows, ['Great work everyone!', 'Message 3']);
+      expect(find.text('You ▸ Team Ballys'), findsOneWidget);
+      expect(find.text('Amali Fernando ▸ You'), findsOneWidget);
+      expect(mark('Message 3', 'starred'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('starred-m3')));
+      // Lit up for a moment, once there: older messages load first.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(lit(tester, 'Message 3'), isTrue);
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.byKey(const ValueKey('starred-m8')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unstar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Great work everyone!'), findsNothing);
+      expect(chats.starred['c6'], isEmpty);
+      await tester.longPress(find.byKey(const ValueKey('starred-m3')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unstar'));
+      await tester.pumpAndSettle();
+      expect(find.text('No starred messages'), findsOneWidget);
+    });
+
+    testWidgets("a chat's own, from its info, back to the chat at the "
+        'message', (tester) async {
+      final chats = serving()
+        ..pageSize = 20
+        ..starred['a'] = ['m3']
+        ..starred['c6'] = ['m8'];
+      await open(tester, chats);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text(amali.name),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tile = find.byType(StarredMessagesTile);
+      await tester.scrollUntilVisible(
+        tile,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.descendant(of: tile, matching: find.text('1')),
+        findsOneWidget,
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.text('Great work everyone!'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('starred-m3')));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(StarredMessagesScreen), findsNothing);
+      expect(find.byType(ContactInfoScreen), findsNothing);
+      // The same chat, not another on top.
+      expect(find.byType(ChatScreen, skipOffstage: false), findsOneWidget);
+      expect(lit(tester, 'Message 3'), isTrue);
+    });
+
+    testWidgets("starred messages that can't be loaded offer to try again", (
+      tester,
+    ) async {
+      final chats = _FlakyStarred(serving()..starred['a'] = ['m3']);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Starred messages'));
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't load your starred messages."), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Message 3'), findsOneWidget);
     });
   });
 

@@ -104,14 +104,22 @@ void main() {
     expect(messages[1].shownText, 'Closed on *Friday*');
     expect(messages[1].preview, '📢 Closed on Friday');
 
-    // The team's messages can be copied and found, and no more than that.
+    // The team's messages can be copied, starred, pinned and found, and no
+    // more than that.
     for (final message in messages) {
       expect(
         actionsFor(message),
-        message.isFromTeam ? [MessageAction.copy] : isEmpty,
+        message.isFromTeam
+            ? [MessageAction.copy, MessageAction.star, MessageAction.pin]
+            : isEmpty,
       );
       expect(canReactTo(message), isFalse);
     }
+    expect(actionsFor(messages[1], starred: true, pinned: true), [
+      MessageAction.copy,
+      MessageAction.unstar,
+      MessageAction.unpin,
+    ]);
     expect(searchMessages(messages, 'friday'), ['m2']);
     expect(searchMessages(messages, 'nimal'), isEmpty);
   });

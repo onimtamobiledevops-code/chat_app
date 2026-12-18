@@ -11,6 +11,10 @@ enum MessageAction {
   reply,
   copy,
   forward,
+  star,
+  unstar,
+  pin,
+  unpin,
   edit,
   info,
   deleteForEveryone,
@@ -32,12 +36,22 @@ const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /// What can be done with [message] (MOBILE_INTEGRATION §8): only the sender
 /// edits or deletes for everyone; sent messages only. What the ChatWBee
-/// team wrote can only be copied. View once can be replied to, but not
-/// copied, forwarded or edited.
-List<MessageAction> actionsFor(Message message) {
+/// team wrote can only be copied, starred and pinned. View once can be
+/// replied to, but not copied, forwarded, edited, starred or pinned (§7).
+/// [starred] and [pinned]: by the user, so it can be undone.
+List<MessageAction> actionsFor(
+  Message message, {
+  bool starred = false,
+  bool pinned = false,
+}) {
+  final marks = [
+    starred ? MessageAction.unstar : MessageAction.star,
+    pinned ? MessageAction.unpin : MessageAction.pin,
+  ];
   if (message.kind == MessageKind.system || message.systemEvent != null) {
+    final fromTeam = message.isFromTeam && message.text.isNotEmpty;
     return [
-      if (message.isFromTeam && message.text.isNotEmpty) MessageAction.copy,
+      if (fromTeam) ...[MessageAction.copy, ...marks],
     ];
   }
   if (message.status == MessageStatus.failed) {
@@ -51,6 +65,7 @@ List<MessageAction> actionsFor(Message message) {
     if (readable || message.isViewOnce) MessageAction.reply,
     if (readable && message.text.isNotEmpty) MessageAction.copy,
     if (readable) MessageAction.forward,
+    if (readable) ...marks,
     if (readable && message.isMe) MessageAction.edit,
     if (message.isMe && !deleted) MessageAction.info,
     if (message.isMe && !deleted) MessageAction.deleteForEveryone,
@@ -74,8 +89,10 @@ Future<MessageActionChoice?> showMessageActions(
   String? myReaction,
   Rect? anchor,
   Map<MessageAction, String> disabled = const {},
+  bool starred = false,
+  bool pinned = false,
 }) {
-  final actions = actionsFor(message);
+  final actions = actionsFor(message, starred: starred, pinned: pinned);
   final canReact = canReactTo(message);
   if (actions.isEmpty && !canReact) return Future.value();
   HapticFeedback.mediumImpact();
@@ -414,6 +431,10 @@ IconData _icon(MessageAction action) => switch (action) {
   MessageAction.reply => Icons.reply_rounded,
   MessageAction.copy => Icons.copy_rounded,
   MessageAction.forward => Icons.shortcut_rounded,
+  MessageAction.star => Icons.star_outline_rounded,
+  MessageAction.unstar => Icons.star_rounded,
+  MessageAction.pin => Icons.push_pin_outlined,
+  MessageAction.unpin => Icons.push_pin_rounded,
   MessageAction.edit => Icons.edit_outlined,
   MessageAction.info => Icons.info_outline_rounded,
   MessageAction.deleteForEveryone => Icons.delete_sweep_outlined,
@@ -426,6 +447,10 @@ String _label(MessageAction action) => switch (action) {
   MessageAction.reply => 'Reply',
   MessageAction.copy => 'Copy',
   MessageAction.forward => 'Forward',
+  MessageAction.star => 'Star',
+  MessageAction.unstar => 'Unstar',
+  MessageAction.pin => 'Pin',
+  MessageAction.unpin => 'Unpin',
   MessageAction.edit => 'Edit',
   MessageAction.info => 'Info',
   MessageAction.deleteForEveryone => 'Delete for everyone',

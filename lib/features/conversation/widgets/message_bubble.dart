@@ -13,6 +13,7 @@ import '../../links/link_previews.dart';
 import '../../links/link_widgets.dart';
 import 'attachment_view.dart';
 import 'formatted_text.dart';
+import 'mark_icons.dart';
 import 'forward_button.dart';
 import 'link_preview_bubble.dart';
 import 'message_actions.dart';
@@ -83,6 +84,10 @@ class MessageBubble extends StatelessWidget {
   /// Someone else's view once message was tapped: opens it, once.
   final Future<void> Function()? onOpenViewOnce;
 
+  /// The user starred, or pinned, it: marked beside its time.
+  final bool starred;
+  final bool pinned;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -105,6 +110,8 @@ class MessageBubble extends StatelessWidget {
     this.onForward,
     this.onOpenLink,
     this.onOpenViewOnce,
+    this.starred = false,
+    this.pinned = false,
   });
 
   @override
@@ -315,10 +322,13 @@ class MessageBubble extends StatelessWidget {
   static Color _linkColor(BuildContext context) =>
       context.isDark ? const Color(0xFF64B5F6) : const Color(0xFF1565C0);
 
-  /// "edited · 9:41 AM", with ticks on the user's own, unless deleted.
+  /// "edited · 9:41 AM", with ticks on the user's own, unless deleted;
+  /// a pin and a star first if the user marked it.
   Widget _meta(Color color) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
+      if ((starred || pinned) && message.kind != MessageKind.deleted)
+        MarkIcons(starred: starred, pinned: pinned, color: color),
       if (message.isEdited && !_muted)
         Text('edited · ', style: TextStyle(color: color, fontSize: 11)),
       Text(

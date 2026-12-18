@@ -16,6 +16,7 @@ import '../../blocks/widgets/block_actions.dart';
 import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_screen.dart';
+import '../../conversation/view/starred_messages_screen.dart';
 import '../../groups/view/new_group_screen.dart';
 import '../../notices/notice_button.dart';
 import '../../push/open_chat.dart';
@@ -509,6 +510,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       onSelected: (v) {
         if (v == 'group') startNewGroup(context);
         if (v == 'hidden') _openHidden();
+        if (v == 'starred') {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const StarredMessagesScreen(),
+            ),
+          );
+        }
         if (v == 'logout') confirmLogOut(context, ref);
       },
       itemBuilder: (_) => [
@@ -541,6 +549,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               Icon(Icons.visibility_off_outlined),
               SizedBox(width: 12),
               Text('Hidden chats'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'starred',
+          child: Row(
+            children: [
+              Icon(Icons.star_outline_rounded),
+              SizedBox(width: 12),
+              Flexible(
+                child: Text(
+                  'Starred messages',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),

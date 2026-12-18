@@ -17,6 +17,7 @@ import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
+import 'message_marks_provider.dart';
 
 /// One chat from the chat list, or from Hidden chats, for the chat screen.
 final chatByIdProvider = Provider.family<Chat?, String>((ref, chatId) {
@@ -59,6 +60,14 @@ class ConversationState {
 
   Message? _loaded(String messageId) =>
       messages.where((m) => m.id == messageId).firstOrNull;
+
+  /// A message loaded here or looked up; `null` if it's neither, or the
+  /// server has none for the user.
+  Message? find(String messageId) => _loaded(messageId) ?? quoted[messageId];
+
+  /// Whether [find] has an answer for [messageId].
+  bool knows(String messageId) =>
+      _loaded(messageId) != null || quoted.containsKey(messageId);
 
   /// [message] with what it quotes, if it doesn't say so itself.
   Message withQuote(Message message) {
@@ -175,6 +184,9 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   int get unreadAtOpen => _unreadAtOpen;
   int _unreadAtOpen = 0;
   bool _findingQuoted = false;
+
+  /// Messages to look up though no reply here quotes them: pinned ones.
+  final _wanted = <String>{};
 
   @override
   Future<ConversationState> build() async {
@@ -334,14 +346,25 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     if (fromTeam) await reloadLatest();
   }
 
+  /// Looks up [messageIds] that aren't loaded, e.g. pinned ones, for
+  /// [ConversationState.find].
+  void lookUp(Iterable<String> messageIds) {
+    _wanted.addAll(messageIds);
+    unawaited(_findQuoted());
+  }
+
   /// Looks up the messages that replies here quote without saying what
-  /// they say, as those written on ChatWBee Web do, one at a time.
+  /// they say, as those written on ChatWBee Web do, one at a time; then
+  /// those asked for with [lookUp].
   Future<void> _findQuoted() async {
     if (_findingQuoted) return;
     _findingQuoted = true;
     try {
       while (ref.mounted) {
-        final id = state.value?.missingQuote;
+        final now = state.value;
+        final id =
+            now?.missingQuote ??
+            _wanted.where((id) => !(now?.knows(id) ?? true)).firstOrNull;
         if (id == null) return;
         Message? original;
         try {
@@ -692,6 +715,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     );
     try {
       await _repository.deleteForEveryone(chatId, message.id);
+      _forgetMarks(message.id);
     } catch (e) {
       _put(message);
       // Maybe too late, as an admin changed the limit since: read it again.
@@ -713,6 +737,10 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       );
       rethrow;
     }
+    // Whatever marks the server gives it back.
+    if (ref.mounted && ref.exists(messageMarksProvider(chatId))) {
+      unawaited(ref.read(messageMarksProvider(chatId).notifier).refresh());
+    }
   }
 
   /// Hides the message on all of the user's devices. The chat list then
@@ -725,6 +753,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       _put(message);
       rethrow;
     }
+    _forgetMarks(message.id);
     if (ref.mounted) {
       unawaited(ref.read(chatsProvider.notifier).refreshFor(chatId));
     }
@@ -775,6 +804,14 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
     ref.read(chatsProvider.notifier).refresh();
     return failed.toList();
+  }
+
+  /// A deleted message leaves the user's starred and pinned ones, on the
+  /// server too (MOBILE_INTEGRATION §7).
+  void _forgetMarks(String messageId) {
+    if (ref.mounted && ref.exists(messageMarksProvider(chatId))) {
+      ref.read(messageMarksProvider(chatId).notifier).forget(messageId);
+    }
   }
 
   Message? _byId(String id) {

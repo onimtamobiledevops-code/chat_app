@@ -154,6 +154,19 @@ abstract class ChatRepository {
   /// devices. Doing it twice is fine.
   Future<void> setFavourite(String chatId, bool favourite);
 
+  /// The user's starred and pinned messages in [chatId].
+  Future<MessageMarks> fetchMarks(String chatId);
+
+  /// The user's starred messages in every chat, the oldest star first.
+  Future<List<StarredMessage>> fetchStarred();
+
+  /// Stars [messageId] for the user, or unstars it. Doing it twice is fine.
+  Future<void> setStarred(String chatId, String messageId, bool starred);
+
+  /// Pins [messageId] for the user, or unpins it: several can be. Only the
+  /// user sees it pinned.
+  Future<void> setMessagePinned(String chatId, String messageId, bool pinned);
+
   /// Mutes the chat on all the user's devices; returns when the mute ends
   /// (`null`: until unmuted).
   Future<DateTime?> mute(String chatId, MuteFor duration);
@@ -892,6 +905,43 @@ class ChatWBeeChatRepository implements ChatRepository {
   Future<void> setFavourite(String chatId, bool favourite) => _api.post(
     '/chats/${pathSegment(chatId)}/${favourite ? 'favourite' : 'unfavourite'}',
   );
+
+  @override
+  Future<MessageMarks> fetchMarks(String chatId) async {
+    final body = await _api.get('/chats/${pathSegment(chatId)}/marks');
+    final marks = body['marks'];
+    return MessageMarks.fromJson(marks is Map ? marks.cast() : body);
+  }
+
+  @override
+  Future<List<StarredMessage>> fetchStarred() async {
+    final body = await _api.get('/marks');
+    final marks = body['marks'] is Map ? body['marks'] as Map : body;
+    return [
+      for (final mark in marks['starred'] as List? ?? const [])
+        if (mark is Map &&
+            mark['chatId'] is String &&
+            mark['messageId'] is String)
+          (
+            chatId: mark['chatId'] as String,
+            messageId: mark['messageId'] as String,
+          ),
+    ];
+  }
+
+  @override
+  Future<void> setStarred(String chatId, String messageId, bool starred) =>
+      _api.post(
+        '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}/'
+        '${starred ? 'star' : 'unstar'}',
+      );
+
+  @override
+  Future<void> setMessagePinned(String chatId, String messageId, bool pinned) =>
+      _api.post(
+        '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}/'
+        '${pinned ? 'pin' : 'unpin'}',
+      );
 
   @override
   Future<DateTime?> mute(String chatId, MuteFor duration) async {

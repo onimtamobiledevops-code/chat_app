@@ -17,6 +17,7 @@ import '../../chats/widgets/mute_dialog.dart';
 import '../providers/conversation_provider.dart';
 import 'chat_media_screen.dart';
 import 'chat_screen.dart';
+import 'starred_messages_screen.dart';
 
 /// What the chat does once its contact info is closed.
 enum ContactInfoResult {
@@ -184,10 +185,15 @@ class ContactInfoScreen extends ConsumerWidget {
               ),
             ),
           _Section(
-            child: ChatMediaSection(
-              chatId: chatId,
-              peer: user,
-              onShowInChat: onShowInChat,
+            child: Column(
+              children: [
+                ChatMediaSection(
+                  chatId: chatId,
+                  peer: user,
+                  onShowInChat: onShowInChat,
+                ),
+                StarredMessagesTile(chatId: chatId, onShowInChat: onShowInChat),
+              ],
             ),
           ),
           _Section(

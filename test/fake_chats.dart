@@ -473,6 +473,7 @@ class DummyChatRepository implements ChatRepository {
       messageId,
       (m) => m.copyWith(text: Message.deletedText, kind: MessageKind.deleted),
     );
+    _unmark(chatId, messageId);
   }
 
   @override
@@ -481,6 +482,7 @@ class DummyChatRepository implements ChatRepository {
   @override
   Future<void> deleteForMe(String chatId, String messageId) async {
     _messages[chatId]?.removeWhere((m) => m.id == messageId);
+    _unmark(chatId, messageId);
     // The chat list's last message is the newest the user can see
     // (MOBILE_INTEGRATION §7), even if older.
     final newest = _newestSeen(chatId);
@@ -635,6 +637,67 @@ class DummyChatRepository implements ChatRepository {
     chats[chatId] = chat.copyWith(isFavourite: favourite);
   }
 
+  /// The user's starred and pinned messages, by chat, the oldest first.
+  final starred = <String, List<String>>{};
+  final pinned = <String, List<String>>{};
+
+  /// Each star, unstar, pin and unpin asked for, in order: e.g.
+  /// `('star', 'c1', 'm3')`.
+  final marksAsked = <(String, String, String)>[];
+
+  /// How many times the marks of a chat were read.
+  int marksRead = 0;
+
+  /// What the server answers a mark change with, by message: an error.
+  final markErrors = <String, Object>{};
+
+  @override
+  Future<MessageMarks> fetchMarks(String chatId) async {
+    marksRead++;
+    return MessageMarks(
+      starred: [...?starred[chatId]],
+      pinned: [...?pinned[chatId]],
+    );
+  }
+
+  @override
+  Future<List<StarredMessage>> fetchStarred() async => [
+    for (final MapEntry(key: chatId, value: ids) in starred.entries)
+      for (final id in ids) (chatId: chatId, messageId: id),
+  ];
+
+  @override
+  Future<void> setStarred(String chatId, String messageId, bool on) =>
+      _mark(starred, on ? 'star' : 'unstar', chatId, messageId, on);
+
+  @override
+  Future<void> setMessagePinned(String chatId, String messageId, bool on) =>
+      _mark(pinned, on ? 'pin' : 'unpin', chatId, messageId, on);
+
+  Future<void> _mark(
+    Map<String, List<String>> marks,
+    String what,
+    String chatId,
+    String messageId,
+    bool on,
+  ) async {
+    marksAsked.add((what, chatId, messageId));
+    final error = markErrors[messageId];
+    if (error != null) throw error;
+    if (_find(chatId, messageId) == null) {
+      throw const ApiException('Message not found.', statusCode: 404);
+    }
+    final ids = marks.putIfAbsent(chatId, () => []);
+    ids.remove(messageId);
+    if (on) ids.add(messageId);
+  }
+
+  /// A deleted message leaves the marks, as on the server.
+  void _unmark(String chatId, String messageId) {
+    starred[chatId]?.remove(messageId);
+    pinned[chatId]?.remove(messageId);
+  }
+
   /// Each mute asked for, by chat, and each unmute (`null`).
   final mutes = <(String, MuteFor?)>[];
 
@@ -694,6 +757,8 @@ class DummyChatRepository implements ChatRepository {
     Iterable<String> messageIds = const [],
   }) async {
     deleted.add((chatId, messageIds.toList()));
+    starred.remove(chatId);
+    pinned.remove(chatId);
     _chats.remove(chatId);
     _hidden.remove(chatId);
     _messages.remove(chatId);

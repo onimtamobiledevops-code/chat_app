@@ -9,6 +9,7 @@ import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_media_screen.dart';
+import '../../conversation/view/starred_messages_screen.dart';
 import '../../presence/presence.dart';
 import '../providers/groups_provider.dart';
 import 'member_picker_screen.dart';
@@ -350,6 +351,10 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
             chatId: group.id,
             peer: group.asUser,
             members: [for (final member in group.members) member.user],
+            onShowInChat: widget.onShowInChat,
+          ),
+          StarredMessagesTile(
+            chatId: group.id,
             onShowInChat: widget.onShowInChat,
           ),
           const Divider(),

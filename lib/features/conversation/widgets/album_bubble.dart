@@ -9,6 +9,7 @@ import '../../../shared/widgets/status_ticks.dart';
 import 'attachment_view.dart';
 import 'formatted_text.dart';
 import 'forward_button.dart';
+import 'mark_icons.dart';
 import 'message_actions.dart';
 
 /// How many photos and videos sent together make an album, as on
@@ -79,6 +80,10 @@ class AlbumBubble extends StatelessWidget {
   /// The signed-in user, to show which reaction is theirs.
   final String? myId;
 
+  /// The user starred, or pinned, any of its photos.
+  final bool starred;
+  final bool pinned;
+
   /// A photo was tapped: opens the chat's photos at it.
   final ValueChanged<Message> onOpenPhoto;
 
@@ -104,6 +109,8 @@ class AlbumBubble extends StatelessWidget {
     this.onLongPress,
     this.onShowReactions,
     this.onForward,
+    this.starred = false,
+    this.pinned = false,
   });
 
   static const _width = 260.0;
@@ -211,6 +218,8 @@ class AlbumBubble extends StatelessWidget {
     final meta = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (starred || pinned)
+          MarkIcons(starred: starred, pinned: pinned, color: metaColor),
         Text(
           formatClock(messages.last.time),
           style: TextStyle(color: metaColor, fontSize: 11),

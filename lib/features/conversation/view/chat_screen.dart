@@ -38,6 +38,7 @@ import '../../realtime/realtime.dart';
 import '../../realtime/typing_sender.dart';
 import '../../status/view/status_screen.dart' show watchRepliedStatus;
 import '../providers/conversation_provider.dart';
+import '../providers/message_marks_provider.dart';
 import '../widgets/album_bubble.dart';
 import '../widgets/attach_sheet.dart';
 import '../widgets/chat_doodle_pattern.dart';
@@ -45,6 +46,7 @@ import '../widgets/message_actions.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/message_input.dart';
 import '../widgets/message_search.dart';
+import '../widgets/pinned_bar.dart';
 import '../widgets/security_line.dart';
 import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
@@ -61,7 +63,10 @@ class ChatScreen extends ConsumerStatefulWidget {
   final String chatId;
   final User? peer;
 
-  const ChatScreen({super.key, required this.chatId, this.peer});
+  /// Opens the chat at this message, lit up, e.g. a starred one.
+  final String? openAt;
+
+  const ChatScreen({super.key, required this.chatId, this.peer, this.openAt});
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -112,6 +117,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Most older pages loaded to find [_firstUnread].
   static const _unreadPages = 10;
 
+  /// Most older pages loaded to find a message to go to, e.g. a pinned one.
+  static const _findPages = 40;
+
+  /// Which pinned message the bar above the chat shows: the newest pinned
+  /// is the first.
+  int _pinnedAt = 0;
+
   /// "Search" in the chat, as on WhatsApp: what's typed, the result shown
   /// (one of [searchMessages], newest first), and whether older messages
   /// are being loaded to find more.
@@ -129,6 +141,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   ConversationNotifier get _conversation =>
       ref.read(conversationProvider(widget.chatId).notifier);
 
+  MessageMarksNotifier get _marks =>
+      ref.read(messageMarksProvider(widget.chatId).notifier);
+
   @override
   void initState() {
     super.initState();
@@ -139,7 +154,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     ref.listenManual(conversationProvider(widget.chatId), (_, next) {
       if (lookedForUnread || !next.hasValue) return;
       lookedForUnread = true;
-      unawaited(_showUnread());
+      final openAt = widget.openAt;
+      unawaited(openAt == null ? _showUnread() : _goTo(openAt));
+    }, fireImmediately: true);
+    // The pinned messages that aren't loaded, for the bar above the chat.
+    ref.listenManual(messageMarksProvider(widget.chatId), (_, next) {
+      final pinned = next.value?.pinned ?? const [];
+      if (pinned.isNotEmpty) _conversation.lookUp(pinned);
     }, fireImmediately: true);
   }
 
@@ -336,11 +357,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         .map((r) => r.emoji)
         .firstOrNull;
     final chat = ref.read(conversationProvider(widget.chatId)).value;
+    final marks =
+        ref.read(messageMarksProvider(widget.chatId)).value ??
+        const MessageMarks();
     final choice = await showMessageActions(
       context,
       message,
       myReaction: mine,
       anchor: anchor,
+      starred: marks.isStarred(message.id),
+      pinned: marks.isPinned(message.id),
       disabled: {
         if (chat != null && chat.tooLateToDelete(message))
           MessageAction.deleteForEveryone:
@@ -359,6 +385,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _tell('Copied');
       case MessageAction.forward:
         await _forward([message]);
+      case MessageAction.star || MessageAction.unstar:
+        await _run(
+          () => _marks.star(message.id, choice.action == MessageAction.star),
+        );
+      case MessageAction.pin:
+        // The bar shows it: the newest pinned comes first.
+        setState(() => _pinnedAt = 0);
+        await _run(() => _marks.pin(message.id, true));
+      case MessageAction.unpin:
+        await _run(() => _marks.pin(message.id, false));
       case MessageAction.edit:
         if (_blocked) return _tell('Unblock this person to edit messages.');
         setState(() {
@@ -445,15 +481,89 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Scrolls to the message a reply quotes and lights it up, as on
   /// WhatsApp. The list only builds what's near the screen, so it scrolls
   /// a screen at a time until the message is built.
-  Future<void> _jumpTo(String messageId) async {
+  Future<void> _jumpTo(
+    String messageId, {
+    String notFound = "The original message isn't loaded.",
+  }) async {
     final loaded = ref.read(conversationProvider(widget.chatId)).value;
     if (loaded == null ||
         !loaded.messages.any((m) => m.id == messageId) ||
         !await _scrollTo(messageId, older: true)) {
-      _tell("The original message isn't loaded.");
+      _tell(notFound);
       return;
     }
     _highlight(messageId);
+  }
+
+  /// Goes to a message wherever it is in the chat, e.g. a pinned or
+  /// starred one: older messages load until it's there.
+  Future<void> _goTo(String messageId) async {
+    for (var i = 0; i < _findPages && mounted; i++) {
+      final before = ref.read(conversationProvider(widget.chatId)).value;
+      if (before == null ||
+          !before.hasMore ||
+          before.messages.any((m) => m.id == messageId)) {
+        break;
+      }
+      await _conversation.loadOlder();
+      final after = ref.read(conversationProvider(widget.chatId)).value;
+      // It failed: no further.
+      if (after == null || after.nextCursor == before.nextCursor) break;
+    }
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await _jumpTo(
+      messageId,
+      notFound: "This message couldn't be found in the chat.",
+    );
+  }
+
+  /// The pinned messages that can be shown, the newest pinned first:
+  /// those that are loaded or have been looked up, and aren't deleted.
+  List<Message> _pinned(ConversationState? state, MessageMarks marks) {
+    if (state == null) return const [];
+    final found = [for (final id in marks.pinned.reversed) ?state.find(id)];
+    return [
+      for (final message in found)
+        if (message.kind != MessageKind.deleted) message,
+    ];
+  }
+
+  /// Tapped the pinned bar: to the message it shows, and the bar on to
+  /// the next.
+  void _openPinned(List<Message> pinned) {
+    final at = _pinnedAt % pinned.length;
+    setState(() => _pinnedAt = (at + 1) % pinned.length);
+    unawaited(_goTo(pinned[at].id));
+  }
+
+  Future<void> _pinnedMenu(List<Message> pinned) async {
+    final message = pinned[_pinnedAt % pinned.length];
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.chat_outlined),
+              title: const Text('Go to message'),
+              onTap: () => Navigator.of(context).pop('open'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.push_pin_outlined),
+              title: const Text('Unpin'),
+              onTap: () => Navigator.of(context).pop('unpin'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'open') unawaited(_goTo(message.id));
+    if (choice == 'unpin') await _run(() => _marks.pin(message.id, false));
   }
 
   /// Brings a loaded message to the middle of the screen, or where
@@ -522,7 +632,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void _showInChat(String messageId) {
     final route = ModalRoute.of(context);
     Navigator.of(context).popUntil((other) => other == route);
-    unawaited(_jumpTo(messageId));
+    unawaited(_goTo(messageId));
   }
 
   /// Their contact info, as on WhatsApp; its "Search" searches this chat.
@@ -952,6 +1062,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final chat = ref.watch(chatByIdProvider(widget.chatId));
     final user = chat?.user ?? widget.peer;
     final conversation = ref.watch(conversationProvider(widget.chatId));
+    final marks =
+        ref.watch(messageMarksProvider(widget.chatId)).value ??
+        const MessageMarks();
     final wallpaper = ref.watch(chatWallpaperProvider);
     final messageFontSize = ref.watch(messageFontSizeProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
@@ -1183,6 +1296,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         children: [
           if (isGroup && !removed)
             _RunningCall(chatId: widget.chatId, group: header),
+          if (_pinned(conversation.value, marks) case final pinned
+              when pinned.isNotEmpty)
+            PinnedBar(
+              pinned: pinned,
+              index: _pinnedAt % pinned.length,
+              senderOf: isGroup ? senderName : null,
+              onTap: () => _openPinned(pinned),
+              onLongPress: () => _pinnedMenu(pinned),
+            ),
           Expanded(
             child: DecoratedBox(
               decoration: wallpaper.decoration,
@@ -1193,6 +1315,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   conversation.when(
                     data: (state) => _messages(
                       state,
+                      marks: marks,
                       fontSize: messageFontSize,
                       isGroup: isGroup,
                       official: official,
@@ -1363,6 +1486,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Widget _messages(
     ConversationState state, {
+    required MessageMarks marks,
     required double fontSize,
     required bool isGroup,
     required bool official,
@@ -1508,6 +1632,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     isLastInGroup: last,
                     showSender: isGroup && first,
                     myId: myId,
+                    starred: row.any((x) => marks.isStarred(x.id)),
+                    pinned: row.any((x) => marks.isPinned(x.id)),
                     highlighted: row.any(
                       (x) =>
                           _highlighted == x.id ||
@@ -1569,6 +1695,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   onForward: _canForwardFast(row) ? () => _forward(row) : null,
                   onOpenLink: (url) => openLink(context, ref, url),
                   onOpenViewOnce: () => _openViewOnce(m, senderOf(m)),
+                  starred: marks.isStarred(m.id),
+                  pinned: marks.isPinned(m.id),
                 ),
                 show: isGroup && m.kind != MessageKind.system,
               ),

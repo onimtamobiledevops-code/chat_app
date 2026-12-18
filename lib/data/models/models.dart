@@ -1269,6 +1269,58 @@ enum MuteFor {
   }
 }
 
+/// The user's starred and pinned messages in one chat, by id, the oldest
+/// mark first (MOBILE_INTEGRATION §7 "Starred and pinned messages"). Kept on
+/// the server for each user: nobody else sees them, and they're the same on
+/// all the user's devices.
+class MessageMarks {
+  final List<String> starred;
+  final List<String> pinned;
+
+  const MessageMarks({this.starred = const [], this.pinned = const []});
+
+  factory MessageMarks.fromJson(Map<String, dynamic> json) {
+    List<String> ids(Object? list) => [
+      if (list is List)
+        for (final id in list)
+          if (id is String) id,
+    ];
+    return MessageMarks(
+      starred: ids(json['starred']),
+      pinned: ids(json['pinned']),
+    );
+  }
+
+  bool isStarred(String messageId) => starred.contains(messageId);
+
+  bool isPinned(String messageId) => pinned.contains(messageId);
+
+  /// Starred now, the newest mark; or not.
+  MessageMarks withStar(String messageId, bool on) =>
+      MessageMarks(starred: _with(starred, messageId, on), pinned: pinned);
+
+  /// Pinned now, the newest mark; or not.
+  MessageMarks withPin(String messageId, bool on) =>
+      MessageMarks(starred: starred, pinned: _with(pinned, messageId, on));
+
+  /// Without [messageId], e.g. deleted.
+  MessageMarks without(String messageId) =>
+      withStar(messageId, false).withPin(messageId, false);
+
+  /// Marked already, it keeps its place.
+  static List<String> _with(List<String> ids, String id, bool on) =>
+      on && ids.contains(id)
+      ? ids
+      : [
+          for (final other in ids)
+            if (other != id) other,
+          if (on) id,
+        ];
+}
+
+/// A starred message somewhere among the user's chats (`GET /marks`).
+typedef StarredMessage = ({String chatId, String messageId});
+
 /// A 1:1 chat or a group, as the chat list shows it. Messages are loaded
 /// separately, a page at a time.
 class Chat {
