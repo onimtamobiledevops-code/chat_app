@@ -143,8 +143,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<void> _chatMenu(Chat chat) async {
     final danger = Theme.of(context).colorScheme.error;
     final myId = ref.read(authProvider).value?.user.id;
-    final isFavourite =
-        ref.read(favouritesProvider).value?.contains(chat.id) ?? false;
+    final isFavourite = chat.isFavourite;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -239,12 +238,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
     if (action == 'favourite') {
       try {
-        await ref
-            .read(favouritesProvider.notifier)
-            .set(chat.id, favourite: !isFavourite);
+        await chats.setFavourite(chat.id, !isFavourite);
       } on Object catch (e) {
         debugPrint('Favourite not saved: $e');
-        say("Couldn't save your favourites. Try again.");
+        say(
+          isFavourite
+              ? "Couldn't remove it from your favourites. Try again."
+              : "Couldn't add it to your favourites. Try again.",
+        );
       }
       return;
     }
@@ -294,7 +295,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final query = ref.watch(searchQueryProvider);
     final filter = ref.watch(chatFilterProvider);
     final unread = ref.watch(totalUnreadProvider);
-    final favourites = ref.watch(favouritesProvider).value ?? const {};
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final newStatuses = ref.watch(
       statusesProvider.select(
@@ -365,7 +365,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 child: ChatTile(
                                   chat: list[i],
                                   myId: myId,
-                                  isFavourite: favourites.contains(list[i].id),
                                   onTap: () => _open(list[i]),
                                   onLongPress: () => _chatMenu(list[i]),
                                 ),

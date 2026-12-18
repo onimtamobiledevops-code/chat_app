@@ -62,8 +62,7 @@ class ContactInfoScreen extends ConsumerWidget {
         !blocked &&
         (chat?.canSend ?? true) &&
         ref.watch(callingAvailableProvider);
-    final favourite =
-        ref.watch(favouritesProvider).value?.contains(chatId) ?? false;
+    final favourite = chat?.isFavourite ?? false;
     final inCommon = [
       for (final group in ref.watch(chatsProvider).value ?? const <Chat>[])
         if (group.isGroup &&
@@ -88,16 +87,18 @@ class ContactInfoScreen extends ConsumerWidget {
     Future<void> setFavourite() async {
       final messenger = ScaffoldMessenger.of(context);
       try {
-        await ref
-            .read(favouritesProvider.notifier)
-            .set(chatId, favourite: !favourite);
+        await ref.read(chatsProvider.notifier).setFavourite(chatId, !favourite);
       } on Object catch (e) {
         debugPrint('Favourite not saved: $e');
         messenger
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            const SnackBar(
-              content: Text("Couldn't save your favourites. Try again."),
+            SnackBar(
+              content: Text(
+                favourite
+                    ? "Couldn't remove it from your favourites. Try again."
+                    : "Couldn't add it to your favourites. Try again.",
+              ),
             ),
           );
       }

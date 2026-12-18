@@ -81,7 +81,6 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (!mounted) return;
     for (final data in <ProviderBase<Object?>>[
       chatsProvider,
-      favouritesProvider,
       filteredChatsProvider,
       hiddenChatsProvider,
       callHistoryProvider,

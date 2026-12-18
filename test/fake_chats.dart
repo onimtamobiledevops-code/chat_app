@@ -615,6 +615,26 @@ class DummyChatRepository implements ChatRepository {
     if (chat != null) _chats[chatId] = chat.copyWith(isPinned: pinned);
   }
 
+  /// Each favourite change asked for, in order.
+  final favouritesAsked = <(String, bool)>[];
+
+  /// What the server answers a favourite change with, by chat: an error
+  /// to throw. Without one, a chat on neither list is refused (`403`).
+  final favouriteErrors = <String, Object>{};
+
+  @override
+  Future<void> setFavourite(String chatId, bool favourite) async {
+    favouritesAsked.add((chatId, favourite));
+    final error = favouriteErrors[chatId];
+    if (error != null) throw error;
+    final chats = _hidden.containsKey(chatId) ? _hidden : _chats;
+    final chat = chats[chatId];
+    if (chat == null) {
+      throw const ApiException('You are not in this chat.', statusCode: 403);
+    }
+    chats[chatId] = chat.copyWith(isFavourite: favourite);
+  }
+
   /// Each mute asked for, by chat, and each unmute (`null`).
   final mutes = <(String, MuteFor?)>[];
 

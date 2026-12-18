@@ -681,10 +681,30 @@ Future<void> _showChats(WidgetTester tester, ChatFilter filter) async {
 }
 
 /// A phone with no room left.
-class _FullVault extends MemoryVault {
+/// Answers each favourite change after the seconds given for it, in turn,
+/// with an error if it fails.
+class _SlowFavourites extends DummyChatRepository {
+  _SlowFavourites(this.answers) : super(DummyChatSource());
+
+  final List<(int, bool)> answers;
+  var _asked = 0;
+
   @override
-  Future<void> write(Map<String, dynamic> json) async =>
-      throw const FileSystemException('No space left on device');
+  Future<void> setFavourite(String chatId, bool favourite) async {
+    final (seconds, fails) = answers[_asked++];
+    await Future<void>.delayed(Duration(seconds: seconds));
+    if (fails) throw const ApiException('No connection.');
+    await super.setFavourite(chatId, favourite);
+  }
+}
+
+/// Hidden chats can't be fetched.
+class _NoHiddenChats extends DummyChatRepository {
+  _NoHiddenChats() : super(DummyChatSource());
+
+  @override
+  Future<List<Chat>> fetchHiddenChats() async =>
+      throw const ApiException('No connection.');
 }
 
 /// A server that answers with nothing after a wrong PIN, and only once
@@ -4895,6 +4915,7 @@ void main() {
         await tester.tap(inInfo(find.text('Add to favourites')));
         await tester.pumpAndSettle();
         expect(inInfo(find.text('Remove from favourites')), findsOneWidget);
+        expect(chats.favouritesAsked, [('a', true)]);
 
         await scrollTo(tester, inInfo(find.text('Block Amali Fernando')));
         await tester.tap(inInfo(find.text('Block Amali Fernando')));
@@ -6188,12 +6209,13 @@ void main() {
       matching: find.byKey(const ValueKey('favourite')),
     );
     final stars = find.byKey(const ValueKey('favourite'));
-    String idOf(WidgetTester tester, String name) =>
-        tester.widget<ChatTile>(tile(name)).chat.id;
     List<String> listed(WidgetTester tester) => [
       for (final tile in tester.widgetList<ChatTile>(find.byType(ChatTile)))
         tile.chat.user.name,
     ];
+    // The fake server's chats.
+    const nimali = 'c1', kasun = 'c2', dilini = 'c3', ruwan = 'c4';
+    const sachini = 'c5', team = 'c6', amila = 'c7';
 
     Future<void> choose(WidgetTester tester, String name, String action) async {
       await tester.longPress(tile(name));
@@ -6202,11 +6224,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('are added and removed from the menu, with a star and a chip', (
-      tester,
-    ) async {
+    /// Past the fake server's answers.
+    Future<void> settle(WidgetTester tester) async {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('are added and removed from the menu, on the server, with a '
+        'star and a chip', (tester) async {
+      final server = DummyChatRepository(DummyChatSource());
       final vault = MemoryVault();
-      await _pumpApp(tester, favourites: vault);
+      await _pumpApp(tester, chats: server, favourites: vault);
       await _login(tester);
       expect(stars, findsNothing);
       expect(
@@ -6225,16 +6253,14 @@ void main() {
       await tester.tap(find.text('View all chats'));
       await tester.pumpAndSettle();
 
-      final kasun = idOf(tester, 'Kasun Silva');
-      final team = idOf(tester, 'Team Ballys');
       await choose(tester, 'Kasun Silva', 'Add to favourites');
       await choose(tester, 'Team Ballys', 'Add to favourites');
       expect(star('Kasun Silva'), findsOneWidget);
       expect(star('Team Ballys'), findsOneWidget);
       expect(stars, findsNWidgets(2));
-      expect(vault.data, {
-        '+94771234567': [kasun, team],
-      });
+      expect(server.favouritesAsked, [(kasun, true), (team, true)]);
+      // Nothing of them on the phone.
+      expect(vault.data, isEmpty);
       // It's not pinning: the order is the same.
       expect(listed(tester).last, isNot('Kasun Silva'));
 
@@ -6242,23 +6268,19 @@ void main() {
       expect(listed(tester), unorderedEquals(['Kasun Silva', 'Team Ballys']));
       await choose(tester, 'Kasun Silva', 'Remove from favourites');
       expect(listed(tester), ['Team Ballys']);
+      expect(server.favouritesAsked.last, (kasun, false));
       await _showChats(tester, ChatFilter.all);
       expect(star('Kasun Silva'), findsNothing);
-      expect(vault.data, {
-        '+94771234567': [team],
-      });
     });
 
-    testWidgets('stay after locking, hiding the chat and a restart', (
-      tester,
-    ) async {
-      final vault = MemoryVault();
-      final auth = await _pumpApp(tester, favourites: vault);
+    testWidgets("come from the server: another device's too, through hiding "
+        'the chat and a restart', (tester) async {
+      final server = DummyChatRepository(DummyChatSource());
+      await server.setFavourite(kasun, true);
+      final auth = await _pumpApp(tester, chats: server);
       await _login(tester);
-      await choose(tester, 'Kasun Silva', 'Add to favourites');
-      await _leaveAndComeBack(tester);
-      await _enterCode(tester, '4821');
       expect(star('Kasun Silva'), findsOneWidget);
+      expect(stars, findsOneWidget);
 
       await choose(tester, 'Kasun Silva', 'Hide chat');
       expect(tile('Kasun Silva'), findsNothing);
@@ -6266,61 +6288,195 @@ void main() {
       await tester.pumpAndSettle();
       expect(star('Kasun Silva'), findsOneWidget);
 
+      // Added on ChatWBee Web.
+      await server.setFavourite(team, true);
+      unawaited(_container(tester).read(chatsProvider.notifier).refresh());
+      await settle(tester);
+      expect(star('Team Ballys'), findsOneWidget);
+
       await tester.pumpWidget(const SizedBox());
       await auth.lock();
-      await _pumpApp(tester, auth: auth, favourites: vault);
+      await _pumpApp(tester, auth: auth, chats: server);
       await _enterCode(tester, '4821');
       expect(star('Kasun Silva'), findsOneWidget);
+      expect(star('Team Ballys'), findsOneWidget);
     });
 
-    testWidgets("aren't another account's on the same phone", (tester) async {
-      final vault = MemoryVault();
-      await _pumpApp(tester, favourites: vault);
+    testWidgets("that the server doesn't take go back, and say so", (
+      tester,
+    ) async {
+      final server = DummyChatRepository(DummyChatSource());
+      await _pumpApp(tester, chats: server);
+      await _login(tester);
+      server.favouriteErrors[kasun] = const ApiException('No connection.');
+      await choose(tester, 'Kasun Silva', 'Add to favourites');
+      expect(stars, findsNothing);
+      expect(
+        find.text("Couldn't add it to your favourites. Try again."),
+        findsOneWidget,
+      );
+
+      server.favouriteErrors.clear();
+      await choose(tester, 'Kasun Silva', 'Add to favourites');
+      expect(star('Kasun Silva'), findsOneWidget);
+      server.favouriteErrors[kasun] = const ApiException('No connection.');
+      await choose(tester, 'Kasun Silva', 'Remove from favourites');
+      expect(star('Kasun Silva'), findsOneWidget);
+      expect(
+        find.text("Couldn't remove it from your favourites. Try again."),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('only the last change counts, whichever answer comes last', (
+      tester,
+    ) async {
+      // The "add" is answered after the "remove".
+      final server = _SlowFavourites([(4, false), (1, false)]);
+      await _pumpApp(tester, chats: server);
       await _login(tester);
       await choose(tester, 'Kasun Silva', 'Add to favourites');
-      await _showChats(tester, ChatFilter.favourites);
-
-      Future<void> logOut() async {
-        unawaited(_container(tester).read(authProvider.notifier).signOut());
-        await tester.pumpAndSettle();
-        expect(find.text('Send code'), findsOneWidget);
-      }
-
-      Future<void> logIn(String number) async {
-        await _sendCodeTo(tester, number);
-        await _enterCode(tester, FakeAuthRepository.validCode);
-        if (find.text('Enter your one-time PIN').evaluate().isNotEmpty) {
-          await _enterCode(tester, FakeAuthRepository.oneTimePin);
-        }
-        if (find.text('Create your PIN').evaluate().isNotEmpty) {
-          await _createPin(tester, '4821');
-        } else {
-          await _enterCode(tester, '4821');
-        }
-        expect(tile('Kasun Silva'), findsOneWidget);
-      }
-
-      await logOut();
-      await logIn('779999999');
-      expect(stars, findsNothing);
-      await choose(tester, 'Nimali Perera', 'Add to favourites');
-      expect(stars, findsOneWidget);
-
-      await logOut();
-      await logIn('771234567');
       expect(star('Kasun Silva'), findsOneWidget);
-      expect(stars, findsOneWidget);
+      await choose(tester, 'Kasun Silva', 'Remove from favourites');
+      expect(stars, findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      expect(stars, findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(stars, findsNothing);
     });
 
-    testWidgets('"erase this phone" forgets them', (tester) async {
+    testWidgets("a change that fails after a later one doesn't undo it", (
+      tester,
+    ) async {
+      // Add (fails, answered last), remove, add again.
+      final server = _SlowFavourites([(4, true), (1, false), (1, false)]);
+      await _pumpApp(tester, chats: server);
+      await _login(tester);
+      await choose(tester, 'Kasun Silva', 'Add to favourites');
+      await choose(tester, 'Kasun Silva', 'Remove from favourites');
+      await choose(tester, 'Kasun Silva', 'Add to favourites');
+      expect(star('Kasun Silva'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(star('Kasun Silva'), findsOneWidget);
+    });
+
+    testWidgets('kept on the phone by an earlier version move to the server '
+        'once, then leave the phone', (tester) async {
+      final server = DummyChatRepository(DummyChatSource());
+      await server.setFavourite(team, true);
+      await server.hide(dilini);
+      server.favouritesAsked.clear();
+      server.favouriteErrors[ruwan] = const ApiException(
+        'You are not in this chat.',
+        statusCode: 403,
+      );
+      server.favouriteErrors[sachini] = const ApiException('No connection.');
+      server.favouriteErrors[amila] = TimeoutException('No answer.');
       final vault = MemoryVault()
         ..data = {
-          '+94779999999': ['c1'],
+          '+94771234567': [kasun, team, dilini, 'gone', ruwan, sachini, amila],
+          '+94779999999': [nimali],
+        };
+      await _pumpApp(tester, chats: server, favourites: vault);
+      await _login(tester);
+      await settle(tester);
+      // Not Team Ballys, a favourite there already, nor the deleted chat.
+      expect(
+        server.favouritesAsked,
+        unorderedEquals([
+          (kasun, true),
+          (dilini, true),
+          (ruwan, true),
+          (sachini, true),
+          (amila, true),
+        ]),
+      );
+      expect(star('Kasun Silva'), findsOneWidget);
+      expect(star('Team Ballys'), findsOneWidget);
+      expect(star('Ruwan Jayasinghe'), findsNothing);
+      expect(star('Sachini Wickrama'), findsNothing);
+      final hidden = _container(tester).read(hiddenChatsProvider).value!;
+      expect(hidden.single.isFavourite, isTrue);
+      // Those that couldn't go wait; another account's aren't touched.
+      expect(vault.data, {
+        '+94771234567': [sachini, amila],
+        '+94779999999': [nimali],
+      });
+
+      server.favouriteErrors.clear();
+      server.favouritesAsked.clear();
+      await _leaveAndComeBack(tester);
+      await _enterCode(tester, '4821');
+      await settle(tester);
+      expect(server.favouritesAsked, [(sachini, true), (amila, true)]);
+      expect(star('Sachini Wickrama'), findsOneWidget);
+      expect(vault.data, {
+        '+94779999999': [nimali],
+      });
+
+      server.favouritesAsked.clear();
+      await _leaveAndComeBack(tester);
+      await _enterCode(tester, '4821');
+      await settle(tester);
+      expect(server.favouritesAsked, isEmpty);
+    });
+
+    testWidgets('kept on the phone wait, if Hidden chats '
+        "can't be fetched, when they aren't on the chat list", (tester) async {
+      final server = _NoHiddenChats();
+      await server.hide(dilini);
+      final vault = MemoryVault()
+        ..data = {
+          '+94771234567': [kasun, dilini],
+        };
+      await _pumpApp(tester, chats: server, favourites: vault);
+      await _login(tester);
+      await settle(tester);
+      expect(server.favouritesAsked, [(kasun, true)]);
+      expect(vault.data, {
+        '+94771234567': [dilini],
+      });
+    });
+
+    testWidgets("kept on the phone don't move after a wrong PIN, only after "
+        'the right one', (tester) async {
+      final auth = FakeAuthRepository();
+      final server = _SlowServer(auth);
+      final vault = MemoryVault();
+      await _pumpApp(tester, auth: auth, chats: server, favourites: vault);
+      await _login(tester);
+      vault.data = {
+        '+94771234567': [kasun, 'deleted'],
+      };
+      await _leaveAndComeBack(tester);
+      await _enterCode(tester, '1111');
+      expect(auth.emptyMode, isTrue);
+      await settle(tester);
+      expect(server.favouritesAsked, isEmpty);
+      expect(vault.data, {
+        '+94771234567': [kasun, 'deleted'],
+      });
+
+      await _leaveAndComeBack(tester);
+      await _enterCode(tester, '4821');
+      await settle(tester);
+      // A chat on neither list was deleted: no favourite now.
+      expect(server.favouritesAsked, [(kasun, true)]);
+      expect(star('Kasun Silva'), findsOneWidget);
+      expect(vault.data, isEmpty);
+    });
+
+    testWidgets('"erase this phone" forgets those still on it', (tester) async {
+      final vault = MemoryVault()
+        ..data = {
+          '+94779999999': [nimali],
         };
       await _pumpApp(tester, favourites: vault);
       await _login(tester);
-      await choose(tester, 'Kasun Silva', 'Add to favourites');
-      expect(vault.data, hasLength(2));
+      await settle(tester);
+      expect(vault.data, hasLength(1));
       unawaited(
         _container(
           tester,
@@ -6330,17 +6486,20 @@ void main() {
       expect(vault.data, isEmpty);
     });
 
-    testWidgets('signed out by another device, the phone forgets them', (
-      tester,
-    ) async {
+    testWidgets("signed out by another device, the phone forgets the user's "
+        'still on it', (tester) async {
       final push = FakePushService();
+      final server = DummyChatRepository(DummyChatSource());
+      server.favouriteErrors[kasun] = const ApiException('No connection.');
       final vault = MemoryVault()
         ..data = {
-          '+94779999999': ['c1'],
+          '+94771234567': [kasun],
+          '+94779999999': [nimali],
         };
-      await _pumpApp(tester, push: push, favourites: vault);
+      await _pumpApp(tester, push: push, chats: server, favourites: vault);
       await _login(tester);
-      await choose(tester, 'Kasun Silva', 'Add to favourites');
+      await settle(tester);
+      expect(vault.data, hasLength(2));
       push.arrive({'msg_type': '11', 'action': 'device_signed_out'});
       await tester.pumpAndSettle();
       expect(vault.data.keys, ['+94779999999']);
@@ -6350,13 +6509,7 @@ void main() {
       tester,
     ) async {
       final auth = FakeAuthRepository();
-      final vault = MemoryVault();
-      await _pumpApp(
-        tester,
-        auth: auth,
-        chats: _SlowServer(auth),
-        favourites: vault,
-      );
+      await _pumpApp(tester, auth: auth, chats: _SlowServer(auth));
       await _login(tester);
       await choose(tester, 'Kasun Silva', 'Add to favourites');
       await _leaveAndComeBack(tester);
@@ -6370,17 +6523,6 @@ void main() {
       await _enterCode(tester, '4821');
       expect(listed(tester), ['Kasun Silva']);
       expect(stars, findsOneWidget);
-    });
-
-    testWidgets("that can't be saved say so and go back", (tester) async {
-      await _pumpApp(tester, favourites: _FullVault());
-      await _login(tester);
-      await choose(tester, 'Kasun Silva', 'Add to favourites');
-      expect(stars, findsNothing);
-      expect(
-        find.text("Couldn't save your favourites. Try again."),
-        findsOneWidget,
-      );
     });
 
     testWidgets('the menu fits on a small phone', (tester) async {

@@ -1285,6 +1285,11 @@ class Chat {
   final DateTime? lastActivity;
   final int unreadCount;
   final bool isPinned;
+
+  /// One of the user's favourites, kept on the server so all their
+  /// devices show the same ones (MOBILE_INTEGRATION §7 "Favourites"). Not
+  /// pinning: it doesn't move the chat.
+  final bool isFavourite;
   final bool isTyping;
 
   /// Everyone in the chat, the signed-in user too.
@@ -1322,6 +1327,7 @@ class Chat {
     this.lastActivity,
     this.unreadCount = 0,
     this.isPinned = false,
+    this.isFavourite = false,
     this.isTyping = false,
     this.members = const [],
     this.role = GroupRole.member,
@@ -1361,6 +1367,7 @@ class Chat {
     LastReaction? lastReaction,
     int? unreadCount,
     bool? isPinned,
+    bool? isFavourite,
     bool? isTyping,
     bool? isBlocked,
   }) => Chat(
@@ -1376,6 +1383,7 @@ class Chat {
     lastActivity: lastActivity,
     unreadCount: unreadCount ?? this.unreadCount,
     isPinned: isPinned ?? this.isPinned,
+    isFavourite: isFavourite ?? this.isFavourite,
     isTyping: isTyping ?? this.isTyping,
     members: members,
     role: role,
@@ -1396,6 +1404,7 @@ class Chat {
     lastActivity: lastActivity,
     unreadCount: unreadCount,
     isPinned: isPinned,
+    isFavourite: isFavourite,
     isTyping: isTyping,
     members: members,
     role: role,

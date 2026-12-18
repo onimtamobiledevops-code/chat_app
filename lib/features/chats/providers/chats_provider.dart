@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/sources/favourites_store.dart';
@@ -22,8 +26,71 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
       for (final chat in chats.value ?? const <Chat>[]) {
         notices[chat.id] = ChatNotice(chat);
       }
+      final shown = chats.value;
+      if (shown != null) unawaited(_moveFavourites(shown));
     });
     return super.build();
+  }
+
+  /// The session in which the favourites an earlier version kept on this
+  /// phone were sent to the server.
+  int? _favouritesMovedIn;
+
+  /// Sends each favourite an earlier version of the app kept on this phone
+  /// to the server, once, then forgets it here (MOBILE_INTEGRATION §7
+  /// "Favourites"). Only those of chats the server lists: after a wrong
+  /// PIN it lists none, and drops what's sent, so nothing moves then. One
+  /// on neither the chat list nor Hidden chats, deleted or left, is no
+  /// longer a favourite. Those that fail wait for the next unlock.
+  Future<void> _moveFavourites(List<Chat> chats) async {
+    // Also what's shown while the list loads.
+    if (chats.isEmpty) return;
+    final asked = session;
+    final myId = ref.read(authProvider).value?.user.id;
+    if (myId == null || _favouritesMovedIn == asked) return;
+    _favouritesMovedIn = asked;
+    final store = ref.read(favouritesStoreProvider);
+    try {
+      final ids = await store.read(myId);
+      if (ids.isEmpty) return;
+      final known = {for (final chat in chats) chat.id: chat};
+      var listsAll = true;
+      if (!ids.every(known.containsKey)) {
+        try {
+          for (final chat in await ref.read(hiddenChatsProvider.future)) {
+            known.putIfAbsent(chat.id, () => chat);
+          }
+          listsAll = isStill(asked);
+        } on Object catch (e) {
+          debugPrint('Hidden chats not fetched: $e');
+          listsAll = false;
+        }
+      }
+      final left = <String>{};
+      for (final id in ids) {
+        final chat = known[id];
+        if (chat == null) {
+          if (!listsAll) left.add(id);
+        } else if (!chat.isFavourite) {
+          if (!isStill(asked)) {
+            left.add(id);
+            continue;
+          }
+          try {
+            await _repository.setFavourite(id, true);
+            if (isStill(asked)) _markFavourite(id, true);
+          } on ApiException catch (e) {
+            // No longer in the chat (403), or it's gone (404).
+            if (e.statusCode != 403 && e.statusCode != 404) left.add(id);
+          } on Object {
+            left.add(id);
+          }
+        }
+      }
+      await store.write(myId, left);
+    } on Object catch (e) {
+      debugPrint('Moving the favourites to the server failed: $e');
+    }
   }
 
   @override
@@ -94,6 +161,33 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
 
   void clearUnread(String chatId) =>
       _updateChat(chatId, (c) => c.copyWith(unreadCount: 0));
+
+  /// The last favourite change asked for, by chat: see [setFavourite].
+  final _favouriteAsks = <String, int>{};
+
+  /// Adds the chat to the user's favourites, or takes it off, on all their
+  /// devices (MOBILE_INTEGRATION §7 "Favourites"). The star changes at
+  /// once, and back if the server says no. Hidden chats too.
+  Future<void> setFavourite(String chatId, bool favourite) async {
+    final ask = (_favouriteAsks[chatId] ?? 0) + 1;
+    _favouriteAsks[chatId] = ask;
+    // Only the last change the user made counts.
+    bool isLast() => _favouriteAsks[chatId] == ask;
+    _markFavourite(chatId, favourite);
+    try {
+      await _repository.setFavourite(chatId, favourite);
+    } catch (_) {
+      if (isLast()) _markFavourite(chatId, !favourite);
+      rethrow;
+    }
+    // A list fetched meanwhile may not have had it yet.
+    if (isLast()) _markFavourite(chatId, favourite);
+  }
+
+  void _markFavourite(String chatId, bool favourite) {
+    _updateChat(chatId, (c) => c.copyWith(isFavourite: favourite));
+    _hidden?.updateChat(chatId, (c) => c.copyWith(isFavourite: favourite));
+  }
 
   Future<void> setPinned(String chatId, bool pinned) async {
     _updateChat(chatId, (c) => c.copyWith(isPinned: pinned));
@@ -254,6 +348,13 @@ class HiddenChatsNotifier extends AsyncNotifier<List<Chat>>
 
   bool lists(String? chatId) => shown?.any((c) => c.id == chatId) ?? false;
 
+  /// Changes [chatId], if it's listed.
+  void updateChat(String chatId, Chat Function(Chat) update) {
+    final chats = shown;
+    if (chats == null || !lists(chatId)) return;
+    show([for (final c in chats) c.id == chatId ? update(c) : c]);
+  }
+
   /// No longer hidden: unhidden, deleted or left. Whether it was listed.
   bool forget(String chatId) {
     final chats = shown;
@@ -295,51 +396,6 @@ final searchQueryProvider = NotifierProvider<SearchQueryNotifier, String>(
   SearchQueryNotifier.new,
 );
 
-/// The ids of the user's favourite chats, kept on this phone (MOBILE_INTEGRATION
-/// §7 "Favourites"). A favourite that isn't listed, e.g. a hidden or
-/// deleted chat, is still one if the chat comes back.
-class FavouritesNotifier extends AsyncNotifier<Set<String>>
-    with UnlockedData<Set<String>> {
-  FavouritesStore get _store => ref.read(favouritesStoreProvider);
-
-  String? get _myId => ref.read(authProvider).value?.user.id;
-
-  @override
-  Set<String> get nothing => const {};
-
-  @override
-  Future<Set<String>> fetch() async {
-    final myId = _myId;
-    return myId == null ? nothing : _store.read(myId);
-  }
-
-  Future<void> set(String chatId, {required bool favourite}) async {
-    final myId = _myId;
-    final asked = session;
-    Set<String> changed(Set<String> ids, bool add) => {
-      for (final id in ids)
-        if (id != chatId) id,
-      if (add) chatId,
-    };
-    // Maybe still being read, just after unlocking.
-    final ids = changed(await future, favourite);
-    if (myId == null || !isStill(asked)) return;
-    show(ids);
-    try {
-      await _store.write(myId, ids);
-    } catch (_) {
-      final now = shown;
-      if (now != null && isStill(asked)) show(changed(now, !favourite));
-      rethrow;
-    }
-  }
-}
-
-final favouritesProvider =
-    AsyncNotifierProvider<FavouritesNotifier, Set<String>>(
-      FavouritesNotifier.new,
-    );
-
 /// The chat list's chips, as on WhatsApp and ChatWBee Web: every chat,
 /// those with unread messages, the user's favourites, or groups. The
 /// ChatWBee chat isn't a group to the user.
@@ -349,13 +405,12 @@ enum ChatFilter {
   favourites,
   groups;
 
-  bool keeps(Chat chat, {Set<String> favouriteIds = const {}}) =>
-      switch (this) {
-        all => true,
-        unread => chat.unreadCount > 0,
-        favourites => favouriteIds.contains(chat.id),
-        groups => chat.isGroup && !chat.isSystem,
-      };
+  bool keeps(Chat chat) => switch (this) {
+    all => true,
+    unread => chat.unreadCount > 0,
+    favourites => chat.isFavourite,
+    groups => chat.isGroup && !chat.isSystem,
+  };
 }
 
 class ChatFilterNotifier extends Notifier<ChatFilter> {
@@ -379,13 +434,12 @@ final chatFilterProvider = NotifierProvider<ChatFilterNotifier, ChatFilter>(
 final filteredChatsProvider = Provider<AsyncValue<List<Chat>>>((ref) {
   final query = ref.watch(searchQueryProvider).toLowerCase();
   final filter = ref.watch(chatFilterProvider);
-  final favourites = ref.watch(favouritesProvider).value ?? const {};
   return ref.watch(chatsProvider).whenData((chats) {
     final list = chats
         .where(
           (c) =>
               !c.isBlocked &&
-              filter.keeps(c, favouriteIds: favourites) &&
+              filter.keeps(c) &&
               (c.user.name.toLowerCase().contains(query) ||
                   c.user.id.contains(query)),
         )

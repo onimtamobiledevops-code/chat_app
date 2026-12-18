@@ -19,16 +19,12 @@ class ChatTile extends ConsumerWidget {
   /// The signed-in user: an unread message naming them shows "@".
   final String? myId;
 
-  /// Shows a star.
-  final bool isFavourite;
-
   const ChatTile({
     super.key,
     required this.chat,
     required this.onTap,
     this.onLongPress,
     this.myId,
-    this.isFavourite = false,
   });
 
   /// As WhatsApp writes it: 'You reacted 👍 to "Hello"', or in a group
@@ -207,7 +203,7 @@ class ChatTile extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      if (isFavourite)
+                      if (chat.isFavourite)
                         const Padding(
                           padding: EdgeInsets.only(left: 4, right: 4),
                           child: Icon(

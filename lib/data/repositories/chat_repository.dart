@@ -150,6 +150,10 @@ abstract class ChatRepository {
 
   Future<void> setPinned(String chatId, bool pinned);
 
+  /// Adds the chat to the user's favourites, or takes it off, on all their
+  /// devices. Doing it twice is fine.
+  Future<void> setFavourite(String chatId, bool favourite);
+
   /// Mutes the chat on all the user's devices; returns when the mute ends
   /// (`null`: until unmuted).
   Future<DateTime?> mute(String chatId, MuteFor duration);
@@ -246,6 +250,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       lastActivity: _time(json['lastMessageTime']),
       unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
       isPinned: json['isPinned'] == true,
+      isFavourite: json['isFavourite'] == true,
       members: [
         for (final member in json['participants'] as List? ?? const [])
           ChatMember.fromJson((member as Map).cast()),
@@ -882,6 +887,11 @@ class ChatWBeeChatRepository implements ChatRepository {
   @override
   Future<void> setPinned(String chatId, bool pinned) =>
       _api.post('/chats/${pathSegment(chatId)}/${pinned ? 'pin' : 'unpin'}');
+
+  @override
+  Future<void> setFavourite(String chatId, bool favourite) => _api.post(
+    '/chats/${pathSegment(chatId)}/${favourite ? 'favourite' : 'unfavourite'}',
+  );
 
   @override
   Future<DateTime?> mute(String chatId, MuteFor duration) async {

@@ -104,7 +104,6 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
   Widget build(BuildContext context) {
     final hidden = ref.watch(hiddenChatsProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
-    final favourites = ref.watch(favouritesProvider).value ?? const {};
     // Those unhidden meanwhile, maybe on another device, are on the chat
     // list now.
     final listed = {
@@ -139,7 +138,6 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
                   : ChatTile(
                       chat: shown[i - 1],
                       myId: myId,
-                      isFavourite: favourites.contains(shown[i - 1].id),
                       onTap: () => _open(shown[i - 1]),
                       onLongPress: () => _menu(shown[i - 1]),
                     ),
