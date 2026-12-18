@@ -9,6 +9,7 @@ import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/attachment_repository.dart';
 import '../widgets/formatted_text.dart';
+import '../widgets/media_actions.dart';
 import '../widgets/save_to_gallery.dart';
 
 /// The photos of a chat, full screen, as on WhatsApp: swipe between them,
@@ -23,11 +24,20 @@ class PhotoGalleryScreen extends StatefulWidget {
   /// "You", or who sent it.
   final String Function(Message) senderOf;
 
+  /// The chat they're in: its menu forwards, shares or adds to status the
+  /// photo on screen, as on WhatsApp. No menu without it.
+  final String? chatId;
+
+  /// The menu's "Show in chat": back to the chat, at the photo.
+  final ValueChanged<String>? onShowInChat;
+
   const PhotoGalleryScreen({
     super.key,
     required this.photos,
     required this.initial,
     required this.senderOf,
+    this.chatId,
+    this.onShowInChat,
   });
 
   /// The chat's photos that can be shown, from [messages] (oldest first).
@@ -124,6 +134,12 @@ class _PhotoGalleryScreenState extends State<PhotoGalleryScreen> {
                         .read(attachmentRepositoryProvider)
                         .open(photo.id, photo.attachment!),
                   ),
+                  if (widget.chatId case final chatId?)
+                    _Menu(
+                      chatId: chatId,
+                      photo: photo,
+                      onShowInChat: widget.onShowInChat,
+                    ),
                 ],
               ),
             ),
@@ -143,6 +159,37 @@ class _PhotoGalleryScreenState extends State<PhotoGalleryScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// "⋮" over a photo: forward, share, add to status, show in chat.
+class _Menu extends ConsumerWidget {
+  final String chatId;
+  final Message photo;
+  final ValueChanged<String>? onShowInChat;
+
+  const _Menu({required this.chatId, required this.photo, this.onShowInChat});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final actions = mediaActionsFor(photo, canShowInChat: onShowInChat != null);
+    if (actions.isEmpty) return const SizedBox();
+    return PopupMenuButton<MediaAction>(
+      tooltip: 'More',
+      icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+      onSelected: (action) => runMediaAction(
+        context,
+        ref,
+        action,
+        chatId: chatId,
+        message: photo,
+        onShowInChat: onShowInChat,
+      ),
+      itemBuilder: (_) => [
+        for (final action in actions)
+          PopupMenuItem(value: action, child: Text(action.label)),
+      ],
     );
   }
 }

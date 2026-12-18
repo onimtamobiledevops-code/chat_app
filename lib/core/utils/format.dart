@@ -109,3 +109,11 @@ String formatStatusTime(DateTime t, {DateTime? now}) {
   final days = DateUtils.dateOnly(at).difference(DateUtils.dateOnly(t)).inDays;
   return '${days <= 0 ? 'Today' : 'Yesterday'}, ${formatClock(t)}';
 }
+
+/// A phone number as people write it: "+94 77 123 4567" for a Sri Lankan
+/// mobile, otherwise as it is.
+String formatPhone(String number) {
+  final parts = RegExp(r'^\+94(\d{2})(\d{3})(\d{4})$').firstMatch(number);
+  if (parts == null) return number;
+  return '+94 ${parts[1]} ${parts[2]} ${parts[3]}';
+}

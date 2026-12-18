@@ -8,6 +8,7 @@ import '../../../data/repositories/groups_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../contacts/view/contacts_screen.dart';
+import '../../conversation/view/chat_media_screen.dart';
 import '../../presence/presence.dart';
 import '../providers/groups_provider.dart';
 import 'member_picker_screen.dart';
@@ -17,7 +18,11 @@ import 'member_picker_screen.dart';
 class GroupInfoScreen extends ConsumerStatefulWidget {
   final String groupId;
 
-  const GroupInfoScreen({super.key, required this.groupId});
+  /// "Show in chat" for its media: back to the group's chat, at the
+  /// message. Not offered without it.
+  final ValueChanged<String>? onShowInChat;
+
+  const GroupInfoScreen({super.key, required this.groupId, this.onShowInChat});
 
   @override
   ConsumerState<GroupInfoScreen> createState() => _GroupInfoScreenState();
@@ -339,6 +344,14 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
               leading: Icon(Icons.campaign_outlined),
               title: Text('Only admins can send messages'),
             ),
+          const Divider(),
+          // A group's chat is its id (MOBILE_INTEGRATION §10).
+          ChatMediaSection(
+            chatId: group.id,
+            peer: group.asUser,
+            members: [for (final member in group.members) member.user],
+            onShowInChat: widget.onShowInChat,
+          ),
           const Divider(),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),

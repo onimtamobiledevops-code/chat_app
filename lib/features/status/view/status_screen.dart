@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
@@ -533,6 +534,61 @@ bool _hasRoom(BuildContext context, WidgetRef ref) {
       ),
     );
   return false;
+}
+
+/// A photo from a chat, [bytes], posted as a status with a caption the
+/// user may add first, as WhatsApp's "Add to status" does. Whether it was.
+Future<bool> postPhotoAsStatus(
+  BuildContext context,
+  WidgetRef ref,
+  Uint8List bytes, {
+  String name = 'photo.jpg',
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final notifier = ref.read(statusesProvider.notifier);
+  void tell(String message) => messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+
+  if (!_hasRoom(context, ref)) return false;
+  try {
+    StatusRepository.checkStatusPhoto(bytes);
+  } on ApiException catch (e) {
+    tell(e.message);
+    return false;
+  }
+  await _reachContacts(context, ref);
+  if (!context.mounted) return false;
+  final chosen = await Navigator.of(context).push<List<MediaToSend>>(
+    MaterialPageRoute(
+      builder: (_) => MediaPreviewScreen(
+        items: [
+          PickedAttachment(
+            name: name,
+            kind: AttachmentKind.image,
+            size: bytes.length,
+            bytes: bytes,
+          ),
+        ],
+        maxItems: 1,
+        captionLimit: StatusRepository.maxText,
+        notice: statusNotice,
+      ),
+    ),
+  );
+  final photo = chosen?.firstOrNull;
+  if (photo == null) return false;
+  try {
+    await notifier.postPhoto(
+      await photo.media.read(),
+      caption: photo.caption.trim(),
+    );
+  } on ApiException catch (e) {
+    tell(e.message);
+    return false;
+  }
+  tell('Added to your status');
+  return true;
 }
 
 /// Takes a photo, or picks some, and posts each as a status with its own

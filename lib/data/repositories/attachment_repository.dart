@@ -193,6 +193,10 @@ class AttachmentRepository {
     );
   }
 
+  /// What [open] gets, read whole, e.g. to post a chat's photo as a status.
+  Future<Uint8List> read(String messageId, MessageAttachment attachment) async =>
+      (await open(messageId, attachment)).readAsBytes();
+
   /// The file of [attachment], downloaded, checked against its digest and
   /// decrypted, in memory only: for a view once message.
   Future<Uint8List> download(MessageAttachment attachment) async {

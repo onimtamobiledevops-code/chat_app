@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:chat_app/core/crypto/vault.dart';
+import 'package:chat_app/core/media/sharer.dart';
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/core/theme/app_theme.dart';
 import 'package:chat_app/core/theme/theme_mode_provider.dart';
@@ -31,7 +32,12 @@ import 'package:chat_app/features/chats/providers/chats_provider.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
 import 'package:chat_app/features/contacts/providers/contacts_provider.dart';
 import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
+import 'package:chat_app/features/conversation/view/chat_media_screen.dart';
 import 'package:chat_app/features/conversation/view/chat_screen.dart';
+import 'package:chat_app/features/conversation/view/contact_info_screen.dart';
+import 'package:chat_app/features/conversation/view/forward_screen.dart';
+import 'package:chat_app/features/conversation/view/media_preview_screen.dart';
+import 'package:chat_app/features/conversation/view/photo_gallery_screen.dart';
 import 'package:chat_app/features/conversation/view/video_player_screen.dart';
 import 'package:chat_app/core/media/voice_recorder.dart';
 import 'package:chat_app/features/conversation/widgets/attach_sheet.dart';
@@ -925,6 +931,35 @@ class _FakeAttachments extends AttachmentRepository {
   Future<File> open(String messageId, MessageAttachment attachment) async {
     opened.add(messageId);
     return File('/attachments/$messageId/${attachment.fileName}');
+  }
+
+  /// Every file is a real one-pixel PNG.
+  @override
+  Future<Uint8List> read(String messageId, MessageAttachment attachment) async {
+    opened.add(messageId);
+    return base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+  }
+}
+
+/// The phone's share sheet, without the phone: what was shared.
+class _FakeSharer extends Sharer {
+  final shared = <String>[];
+
+  /// Where each would point from, on an iPad.
+  final origins = <Rect?>[];
+
+  @override
+  Future<void> shareFile(String path, {String? mime, Rect? origin}) async {
+    shared.add('$path ($mime)');
+    origins.add(origin);
+  }
+
+  @override
+  Future<void> shareText(String text, {Rect? origin}) async {
+    shared.add(text);
+    origins.add(origin);
   }
 }
 
@@ -4576,6 +4611,672 @@ void main() {
       expect(bar, findsNothing);
       expect(find.text('Message 40').hitTestable(), findsOneWidget);
     });
+  });
+
+  group(
+    "a one-to-one chat's header opens the contact's info, as on WhatsApp",
+    () {
+      const amali = User(
+        id: '+94770000041',
+        name: 'Amali Fernando',
+        about: 'Busy at work',
+      );
+      const kasun = User(id: '+94770000042', name: 'Kasun');
+      DummyChatRepository serving() => DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now().subtract(const Duration(minutes: 9)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 1,
+          ),
+          Message(
+            id: 'p1',
+            text: '',
+            time: DateTime.now().subtract(const Duration(minutes: 5)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 2,
+            attachment: const MessageAttachment(
+              kind: AttachmentKind.image,
+              id: 'a-p1',
+              url: '/uploads/p1',
+              key: 'key',
+              digest: 'digest',
+              fileName: 'p1.jpg',
+              mime: 'image/jpeg',
+              size: 1000,
+            ),
+          ),
+        ])
+        ..serve(
+          const Chat(
+            id: 'g',
+            user: User(id: 'g', name: 'Kandy trip'),
+            isGroup: true,
+            members: [ChatMember(amali), ChatMember(kasun)],
+          ),
+          [
+            Message(
+              id: 'g1',
+              text: 'Leaving at six',
+              time: DateTime.now().subtract(const Duration(minutes: 30)),
+              isMe: false,
+              senderId: kasun.id,
+              cursor: 1,
+            ),
+          ],
+        );
+
+      final info = find.byType(ContactInfoScreen);
+      Future<void> openInfo(
+        WidgetTester tester,
+        DummyChatRepository chats, {
+        List<Override> overrides = const [],
+        AttachmentRepository? attachments,
+        ApiClient? api,
+      }) async {
+        await _pumpApp(
+          tester,
+          chats: chats,
+          api: api,
+          overrides: overrides,
+          attachments: attachments ?? _FakeAttachments(),
+        );
+        await _login(tester);
+        await tester.tap(find.text(amali.name));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text(amali.name),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(info, findsOneWidget);
+      }
+
+      Finder inInfo(Finder what) => find.descendant(of: info, matching: what);
+      Future<void> showTab(WidgetTester tester, String tab) async {
+        await tester.tap(
+          find.descendant(of: find.byType(TabBar), matching: find.text(tab)),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // Amali's photo, document and link, long ago: the chat opens far
+      // below them.
+      DummyChatRepository withMedia() {
+        var n = 0;
+        Message said(
+          String id, {
+          String text = '',
+          MessageAttachment? attachment,
+        }) {
+          n++;
+          return Message(
+            id: id,
+            text: text,
+            time: DateTime.now().subtract(Duration(minutes: 100 - n)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: n,
+            attachment: attachment,
+          );
+        }
+
+        MessageAttachment file(AttachmentKind kind, String name, String mime) =>
+            MessageAttachment(
+              kind: kind,
+              id: 'a-$name',
+              url: '/uploads/$name',
+              key: 'key',
+              digest: 'digest',
+              fileName: name,
+              mime: mime,
+              size: 2048,
+            );
+        return DummyChatRepository(DummyChatSource())
+          ..serve(const Chat(id: 'a', user: amali), [
+            said(
+              'photo',
+              attachment: file(AttachmentKind.image, 'beach.jpg', 'image/jpeg'),
+            ),
+            said(
+              'doc',
+              attachment: file(
+                AttachmentKind.file,
+                'Invoice.pdf',
+                'application/pdf',
+              ),
+            ),
+            said('link', text: 'The menu: www.example.com/menu'),
+            for (var i = 0; i < 30; i++) said('t$i', text: 'Message $i'),
+          ]);
+      }
+
+      final sheet = find.byType(BottomSheet);
+      List<String> offered(WidgetTester tester) => [
+        for (final tile in tester.widgetList<ListTile>(
+          find.descendant(of: sheet, matching: find.byType(ListTile)),
+        ))
+          (tile.title! as Text).data!,
+      ];
+      Future<void> choose(WidgetTester tester, String action) async {
+        await tester.tap(
+          find.descendant(of: sheet, matching: find.text(action)),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> scrollTo(WidgetTester tester, Finder what) =>
+          tester.scrollUntilVisible(
+            // On screen, not just built.
+            what.hitTestable(),
+            150,
+            scrollable: inInfo(find.byType(Scrollable)).first,
+          );
+
+      testWidgets('who they are, buttons to call them or search, their photos, '
+          'and groups in common', (tester) async {
+        await openInfo(tester, serving());
+        for (final text in [
+          'Amali Fernando',
+          '+94 77 000 0041',
+          'Busy at work',
+          'About',
+          'Audio',
+          'Video',
+          'Search',
+          'Media, links and docs',
+        ]) {
+          expect(inInfo(find.text(text)), findsOneWidget, reason: text);
+        }
+        expect(inInfo(find.byKey(const ValueKey('media-p1'))), findsOneWidget);
+        await scrollTo(tester, inInfo(find.text('Kandy trip')));
+        expect(inInfo(find.text('1 group in common')), findsOneWidget);
+        expect(inInfo(find.text('Amali Fernando, Kasun')), findsOneWidget);
+        await scrollTo(tester, inInfo(find.text('Delete chat')));
+        expect(inInfo(find.text('Encryption')), findsOneWidget);
+        expect(inInfo(find.text('Block Amali Fernando')), findsOneWidget);
+
+        // A photo opens the gallery.
+        await tester.drag(
+          inInfo(find.byType(Scrollable)).first,
+          const Offset(0, 2000),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('media-p1')));
+        await tester.pumpAndSettle();
+        expect(find.byType(PhotoGalleryScreen), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // "Search" searches the chat.
+        await tester.tap(inInfo(find.text('Search')));
+        await tester.pumpAndSettle();
+        expect(info, findsNothing);
+        expect(find.widgetWithText(TextField, 'Search…'), findsOneWidget);
+      });
+
+      testWidgets('mute, favourite, block and delete from there', (
+        tester,
+      ) async {
+        final chats = serving();
+        await openInfo(
+          tester,
+          chats,
+          overrides: [
+            blocksRepositoryProvider.overrideWithValue(FakeBlocks(chats)),
+          ],
+        );
+        bool canCall() =>
+            tester
+                .widget<InkWell>(
+                  find
+                      .ancestor(
+                        of: inInfo(find.text('Audio')),
+                        matching: find.byType(InkWell),
+                      )
+                      .first,
+                )
+                .onTap !=
+            null;
+        expect(canCall(), isTrue);
+        await tester.tap(inInfo(find.text('Mute notifications')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('mute-1w')));
+        await tester.tap(find.text('Mute'));
+        await tester.pumpAndSettle();
+        expect(chats.mutes, [('a', MuteFor.week)]);
+        expect(inInfo(find.textContaining('Muted until')), findsOneWidget);
+        await tester.tap(inInfo(find.text('Mute notifications')));
+        await tester.pumpAndSettle();
+        expect(chats.mutes.last, ('a', null));
+
+        await tester.tap(inInfo(find.text('Add to favourites')));
+        await tester.pumpAndSettle();
+        expect(inInfo(find.text('Remove from favourites')), findsOneWidget);
+
+        await scrollTo(tester, inInfo(find.text('Block Amali Fernando')));
+        await tester.tap(inInfo(find.text('Block Amali Fernando')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, 'Block'));
+        await tester.pumpAndSettle();
+        expect(chats.blocked, contains(amali.id));
+        // Not to be called, until unblocked.
+        await tester.drag(
+          inInfo(find.byType(Scrollable)).first,
+          const Offset(0, 2000),
+        );
+        await tester.pumpAndSettle();
+        expect(canCall(), isFalse);
+        await scrollTo(tester, inInfo(find.text('Unblock Amali Fernando')));
+        expect(inInfo(find.text('Unblock Amali Fernando')), findsOneWidget);
+        await tester.tap(inInfo(find.text('Unblock Amali Fernando')));
+        await tester.pumpAndSettle();
+        expect(chats.blocked, isNot(contains(amali.id)));
+
+        await scrollTo(tester, inInfo(find.text('Delete chat')));
+        await tester.tap(inInfo(find.text('Delete chat')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, 'Delete chat'));
+        await tester.pumpAndSettle();
+        expect(chats.deleted.map((d) => d.$1), ['a']);
+        // Back on the chat list.
+        expect(info, findsNothing);
+        expect(find.byType(ChatScreen), findsNothing);
+      });
+
+      testWidgets('"Media, links and docs": photos, videos, documents, voice '
+          'and links, each in its tab, older ones loaded too', (tester) async {
+        var n = 0;
+        MessageAttachment file(AttachmentKind kind, String name) =>
+            MessageAttachment(
+              kind: kind,
+              id: 'a-$name',
+              url: '/uploads/$name',
+              key: 'key',
+              digest: 'digest',
+              fileName: name,
+              size: 2048,
+            );
+        Message said({String text = '', MessageAttachment? attachment}) =>
+            Message(
+              id: 'n${++n}',
+              text: text,
+              time: DateTime.now().subtract(Duration(minutes: 200 - n)),
+              isMe: false,
+              senderId: amali.id,
+              cursor: n,
+              attachment: attachment,
+            );
+        final chats = DummyChatRepository(DummyChatSource())
+          ..serve(const Chat(id: 'a', user: amali), [
+            // Long ago: on older pages.
+            said(attachment: file(AttachmentKind.image, 'beach.jpg')),
+            said(attachment: file(AttachmentKind.video, 'waves.mp4')),
+            said(attachment: file(AttachmentKind.file, 'Invoice.pdf')),
+            said(attachment: file(AttachmentKind.voice, 'voice.m4a')),
+            said(text: 'The menu: www.example.com/menu'),
+            for (var i = 0; i < 25; i++) said(text: 'Message $i'),
+          ])
+          ..pageSize = 10;
+        await _pumpApp(tester, chats: chats, attachments: _FakeAttachments());
+        await _login(tester);
+        await tester.tap(find.text(amali.name));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text(amali.name),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // Not all of the chat is here yet: no count.
+        expect(find.byKey(const ValueKey('media-count')), findsNothing);
+
+        await tester.tap(find.text('Media, links and docs'));
+        await tester.pumpAndSettle();
+        final screen = find.byType(ChatMediaScreen);
+        expect(screen, findsOneWidget);
+        expect(find.byKey(const ValueKey('media-loading')), findsNothing);
+        Future<void> show(String tab) async {
+          await tester.tap(
+            find.descendant(of: find.byType(TabBar), matching: find.text(tab)),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('This month'), findsWidgets);
+        expect(find.byKey(const ValueKey('photo-n1')), findsOneWidget);
+        await show('Videos');
+        expect(find.byKey(const ValueKey('video-n2')), findsOneWidget);
+        await show('Docs');
+        expect(find.text('Invoice.pdf'), findsOneWidget);
+        await show('Voice');
+        expect(find.byKey(const ValueKey('voice-n4')), findsOneWidget);
+        await show('Links');
+        expect(find.text('https://www.example.com/menu'), findsOneWidget);
+        // Each kind in its own tab only.
+        expect(find.text('Invoice.pdf'), findsNothing);
+
+        await show('Photos');
+        await tester.tap(find.byKey(const ValueKey('photo-n1')));
+        await tester.pumpAndSettle();
+        expect(find.byType(PhotoGalleryScreen), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // Back on the contact's info: the whole chat is loaded now.
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Text>(find.byKey(const ValueKey('media-count'))).data,
+          '5',
+        );
+      });
+
+      testWidgets('a tab with nothing in it says so', (tester) async {
+        await openInfo(tester, serving());
+        await tester.tap(inInfo(find.text('Media, links and docs')));
+        await tester.pumpAndSettle();
+        for (final (tab, empty) in [
+          ('Videos', 'No videos'),
+          ('Docs', 'No documents'),
+          ('Voice', 'No voice messages'),
+          ('Links', 'No links'),
+        ]) {
+          await tester.tap(
+            find.descendant(of: find.byType(TabBar), matching: find.text(tab)),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text(empty), findsOneWidget, reason: tab);
+        }
+      });
+
+      testWidgets('a group in common opens its chat', (tester) async {
+        await openInfo(tester, serving());
+        await scrollTo(tester, inInfo(find.text('Kandy trip')));
+        await tester.tap(inInfo(find.text('Kandy trip')));
+        await tester.pumpAndSettle();
+        expect(find.text('Leaving at six'), findsOneWidget);
+      });
+
+      testWidgets('long-pressing a photo, document or link in the media '
+          'offers what WhatsApp does, and Share sends it with another app', (
+        tester,
+      ) async {
+        final sharer = _FakeSharer();
+        await openInfo(
+          tester,
+          withMedia(),
+          overrides: [sharerProvider.overrideWithValue(sharer)],
+        );
+        await tester.longPress(
+          inInfo(find.byKey(const ValueKey('media-photo'))),
+        );
+        await tester.pumpAndSettle();
+        expect(offered(tester), [
+          'Forward',
+          'Share',
+          'Add to status',
+          'Show in chat',
+        ]);
+        await choose(tester, 'Share');
+        expect(sharer.shared, ['/attachments/photo/beach.jpg (image/jpeg)']);
+
+        await tester.tap(inInfo(find.text('Media, links and docs')));
+        await tester.pumpAndSettle();
+        await tester.longPress(find.byKey(const ValueKey('photo-photo')));
+        await tester.pumpAndSettle();
+        expect(offered(tester), contains('Add to status'));
+        await tester.tapAt(const Offset(20, 20)); // away
+        await tester.pumpAndSettle();
+
+        await showTab(tester, 'Docs');
+        await tester.longPress(find.byKey(const ValueKey('doc-doc')));
+        await tester.pumpAndSettle();
+        // A status is words or a photo.
+        expect(offered(tester), ['Forward', 'Share', 'Show in chat']);
+        await choose(tester, 'Share');
+        expect(
+          sharer.shared.last,
+          '/attachments/doc/Invoice.pdf (application/pdf)',
+        );
+
+        await showTab(tester, 'Links');
+        await tester.longPress(find.byKey(const ValueKey('link-link')));
+        await tester.pumpAndSettle();
+        expect(offered(tester), ['Forward', 'Share', 'Show in chat']);
+        await choose(tester, 'Share');
+        expect(sharer.shared.last, 'https://www.example.com/menu');
+        expect(sharer.shared, hasLength(3));
+        // Somewhere on the screen, for an iPad.
+        for (final origin in sharer.origins) {
+          expect(origin, isNotNull);
+          expect(origin!.isEmpty, isFalse);
+        }
+      });
+
+      testWidgets('"Add to status" posts the photo as the user\'s status, '
+          'with a caption', (tester) async {
+        final server = FakeStatusServer();
+        final files = _FakeAttachments();
+        await openInfo(
+          tester,
+          withMedia(),
+          api: ApiClient(httpClient: server.client),
+          attachments: files,
+        );
+        await tester.longPress(
+          inInfo(find.byKey(const ValueKey('media-photo'))),
+        );
+        await tester.pumpAndSettle();
+        await choose(tester, 'Add to status');
+        expect(files.opened, contains('photo'));
+        final preview = find.byType(MediaPreviewScreen);
+        expect(preview, findsOneWidget);
+        expect(find.text(statusNotice), findsOneWidget);
+        await tester.enterText(
+          find.descendant(of: preview, matching: find.byType(TextField)),
+          'At the beach',
+        );
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(server.posted, hasLength(1));
+        expect(server.posted.single, contains('At the beach'));
+        expect(server.posted.single, contains('PNG'));
+        expect(find.text('Added to your status'), findsOneWidget);
+        // Back where it was.
+        expect(preview, findsNothing);
+        expect(info, findsOneWidget);
+      });
+
+      testWidgets('"Show in chat" goes back to the chat, to that message; '
+          '"Forward" forwards it', (tester) async {
+        await openInfo(tester, withMedia());
+        final doc = find.byKey(const ValueKey('doc'));
+        await tester.longPress(
+          inInfo(find.byKey(const ValueKey('media-photo'))),
+        );
+        await tester.pumpAndSettle();
+        await choose(tester, 'Forward');
+        final forward = tester.widget<ForwardScreen>(
+          find.byType(ForwardScreen),
+        );
+        expect(forward.fromChatId, 'a');
+        expect(forward.messages.map((m) => m.id), ['photo']);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(info, findsOneWidget);
+
+        await tester.tap(inInfo(find.text('Media, links and docs')));
+        await tester.pumpAndSettle();
+        await showTab(tester, 'Docs');
+        await tester.longPress(find.byKey(const ValueKey('doc-doc')));
+        await tester.pumpAndSettle();
+        await choose(tester, 'Show in chat');
+        expect(find.byType(ChatMediaScreen), findsNothing);
+        expect(info, findsNothing);
+        expect(find.byType(ChatScreen), findsOneWidget);
+        expect(doc.hitTestable(), findsOneWidget);
+        expect(find.text('Message 29').hitTestable(), findsNothing);
+      });
+
+      testWidgets('a photo being looked at has the same, in its ⋮ menu', (
+        tester,
+      ) async {
+        final sharer = _FakeSharer();
+        await openInfo(
+          tester,
+          withMedia(),
+          overrides: [sharerProvider.overrideWithValue(sharer)],
+        );
+        await tester.tap(inInfo(find.byKey(const ValueKey('media-photo'))));
+        await tester.pumpAndSettle();
+        expect(find.byType(PhotoGalleryScreen), findsOneWidget);
+        Future<void> menu(String action) async {
+          await tester.tap(find.byTooltip('More'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(action));
+          await tester.pumpAndSettle();
+        }
+
+        await tester.tap(find.byTooltip('More'));
+        await tester.pumpAndSettle();
+        for (final action in [
+          'Forward',
+          'Share',
+          'Add to status',
+          'Show in chat',
+        ]) {
+          expect(find.text(action), findsOneWidget, reason: action);
+        }
+        await tester.tapAt(const Offset(20, 400)); // away
+        await tester.pumpAndSettle();
+
+        await menu('Share');
+        expect(sharer.shared, ['/attachments/photo/beach.jpg (image/jpeg)']);
+        // From the ⋮, on an iPad.
+        expect(
+          sharer.origins.single!.center,
+          tester.getCenter(find.byTooltip('More')),
+        );
+        await menu('Show in chat');
+        expect(find.byType(PhotoGalleryScreen), findsNothing);
+        expect(info, findsNothing);
+        expect(
+          find.byKey(const ValueKey('photo')).hitTestable(),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets("not for a group: that's its group info", (tester) async {
+        await _pumpApp(tester, chats: serving());
+        await _login(tester);
+        await tester.tap(find.text('Kandy trip'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Kandy trip'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(info, findsNothing);
+      });
+    },
+  );
+
+  testWidgets('group info has "Media, links and docs" too, with who sent '
+      'each, and "Show in chat"', (tester) async {
+    const nimali = User(id: '1', name: 'Nimali Perera');
+    const kasun = User(id: '2', name: 'Kasun Silva');
+    final chats = DummyChatRepository(DummyChatSource())
+      ..serve(
+        const Chat(
+          id: 'c6',
+          user: User(id: '6', name: 'Team Ballys'),
+          isGroup: true,
+          members: [ChatMember(nimali), ChatMember(kasun)],
+        ),
+        [
+          Message(
+            id: 'gdoc',
+            text: '',
+            time: DateTime.now().subtract(const Duration(minutes: 90)),
+            isMe: false,
+            senderId: kasun.id,
+            cursor: 1,
+            attachment: const MessageAttachment(
+              kind: AttachmentKind.file,
+              id: 'a-gdoc',
+              url: '/uploads/gdoc',
+              key: 'key',
+              digest: 'digest',
+              fileName: 'Rota.pdf',
+              mime: 'application/pdf',
+              size: 2048,
+            ),
+          ),
+          for (var i = 0; i < 30; i++)
+            Message(
+              id: 'g$i',
+              text: 'Message $i',
+              time: DateTime.now().subtract(Duration(minutes: 60 - i)),
+              isMe: false,
+              senderId: nimali.id,
+              cursor: i + 2,
+            ),
+        ],
+      );
+    await _pumpApp(
+      tester,
+      chats: chats,
+      groups: _FakeGroups(chats),
+      attachments: _FakeAttachments(),
+    );
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Team Ballys').last); // the header
+    await tester.pumpAndSettle();
+    final groupInfo = find.byType(GroupInfoScreen);
+    final media = find.descendant(
+      of: groupInfo,
+      matching: find.text('Media, links and docs'),
+    );
+    await tester.scrollUntilVisible(
+      media.hitTestable(),
+      150,
+      scrollable: find
+          .descendant(of: groupInfo, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.tap(media);
+    await tester.pumpAndSettle();
+    final screen = find.byType(ChatMediaScreen);
+    expect(
+      find.descendant(of: screen, matching: find.text('Team Ballys')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.descendant(of: find.byType(TabBar), matching: find.text('Docs')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Rota.pdf'), findsOneWidget);
+    expect(find.textContaining('Kasun Silva · '), findsOneWidget);
+
+    await tester.longPress(find.byKey(const ValueKey('doc-gdoc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show in chat'));
+    await tester.pumpAndSettle();
+    expect(screen, findsNothing);
+    expect(groupInfo, findsNothing);
+    expect(find.byKey(const ValueKey('gdoc')).hitTestable(), findsOneWidget);
   });
 
   testWidgets("Settings shows the app's own version, as built", (tester) async {

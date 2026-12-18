@@ -49,6 +49,7 @@ import '../widgets/security_line.dart';
 import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
+import 'contact_info_screen.dart';
 import 'forward_screen.dart';
 import 'media_preview_screen.dart';
 import 'photo_gallery_screen.dart';
@@ -240,8 +241,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (at < 0) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            PhotoGalleryScreen(photos: photos, initial: at, senderOf: senderOf),
+        builder: (_) => PhotoGalleryScreen(
+          photos: photos,
+          initial: at,
+          senderOf: senderOf,
+          chatId: widget.chatId,
+          onShowInChat: _showInChat,
+        ),
       ),
     );
   }
@@ -509,6 +515,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  /// "Show in chat", from its media or a photo: back to this chat, at the
+  /// message, lit up.
+  void _showInChat(String messageId) {
+    final route = ModalRoute.of(context);
+    Navigator.of(context).popUntil((other) => other == route);
+    unawaited(_jumpTo(messageId));
+  }
+
+  /// Their contact info, as on WhatsApp; its "Search" searches this chat.
+  Future<void> _openContactInfo(User user) async {
+    _inputFocus.unfocus();
+    final result = await Navigator.of(context).push<ContactInfoResult>(
+      MaterialPageRoute(
+        builder: (_) => ContactInfoScreen(
+          chatId: widget.chatId,
+          user: user,
+          onShowInChat: _showInChat,
+        ),
+      ),
+    );
+    if (result == ContactInfoResult.search && mounted) _openSearch();
   }
 
   void _openSearch() {
@@ -1022,10 +1051,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 onTap: isGroup && !removed
                     ? () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) =>
-                              GroupInfoScreen(groupId: widget.chatId),
+                          builder: (_) => GroupInfoScreen(
+                            groupId: widget.chatId,
+                            onShowInChat: _showInChat,
+                          ),
                         ),
                       )
+                    : !isGroup && !official && user != null
+                    ? () => _openContactInfo(user)
                     : null,
                 child: Row(
                   children: [
