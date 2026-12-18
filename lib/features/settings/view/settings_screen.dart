@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
@@ -14,6 +15,15 @@ import '../../devices/view/linked_devices_screen.dart';
 import '../../encryption/view/recovery_code_setup_screen.dart';
 import '../../profile/view/profile_screen.dart';
 import 'theme_screen.dart';
+
+/// The installed app's version, as built from pubspec.yaml's `version`:
+/// "1.3.2 (23)" for 1.3.2+23.
+final appVersionProvider = FutureProvider<String>((ref) async {
+  final info = await PackageInfo.fromPlatform();
+  return info.buildNumber.isEmpty
+      ? info.version
+      : '${info.version} (${info.buildNumber})';
+});
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -179,10 +189,12 @@ class SettingsScreen extends ConsumerWidget {
           const _SectionHeading('ABOUT'),
           const SizedBox(height: 10),
           _SettingsCard(
-            child: const ListTile(
-              leading: Icon(Icons.info_outline_rounded),
-              title: Text('ChatWBee'),
-              subtitle: Text('Version 1.0.0'),
+            child: ListTile(
+              leading: const Icon(Icons.info_outline_rounded),
+              title: const Text('ChatWBee'),
+              subtitle: Text(
+                'Version ${ref.watch(appVersionProvider).value ?? ''}',
+              ),
             ),
           ),
         ],

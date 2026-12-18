@@ -53,6 +53,7 @@ import 'package:chat_app/features/status/view/status_viewer_screen.dart';
 import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/features/push/push_handler.dart';
+import 'package:chat_app/features/settings/view/settings_screen.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
@@ -69,6 +70,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'call_fakes.dart';
@@ -4574,6 +4576,34 @@ void main() {
       expect(bar, findsNothing);
       expect(find.text('Message 40').hitTestable(), findsOneWidget);
     });
+  });
+
+  testWidgets("Settings shows the app's own version, as built", (tester) async {
+    // What pubspec.yaml's "version: 1.3.2+23" builds.
+    PackageInfo.setMockInitialValues(
+      appName: 'ChatWBee',
+      packageName: 'com.example.chatwbee',
+      version: '1.3.2',
+      buildNumber: '23',
+      buildSignature: '',
+    );
+    await _pumpApp(tester);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    final version = find.text('Version 1.3.2 (23)');
+    await tester.scrollUntilVisible(
+      version,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(version, findsOneWidget);
+    expect(find.text('Version 1.0.0'), findsNothing);
   });
 
   testWidgets('the keyboard goes when a chat is closed, also after searching '

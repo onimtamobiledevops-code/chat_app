@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/emoji.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/utils/links.dart';
 import '../../../data/models/models.dart';
@@ -369,151 +370,172 @@ class MessageBubble extends StatelessWidget {
         message.text.isEmpty;
     final meta = _meta(metaColor);
     final reactions = message.reactions.isNotEmpty && !muted;
+    // Only emoji: bigger, as on WhatsApp, and one alone without its bubble.
+    final emoji =
+        muted || hasFile || viewOnce || hasReply || link != null || found
+        ? 0
+        : emojiOnly(shown);
+    final named = showSender && !isMe && message.senderName != null;
+    final alone = emoji == 1 && !message.isForwarded && !named;
 
     final bubble = _longPressable(
-      Container(
-        padding: compact
-            ? const EdgeInsets.fromLTRB(5, 5, 5, 7)
-            : const EdgeInsets.fromLTRB(14, 10, 12, 8),
-        decoration: BoxDecoration(
-          gradient: isMe
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [primary, Color.lerp(primary, Colors.black, 0.22)!],
-                )
-              : null,
-          color: isMe ? null : context.incomingBubble,
-          borderRadius: radius,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: context.isDark ? 0 : 0.04),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: _wrapBubbleContent(
-          stretchReply: hasReply && !hasFile,
-          // As wide as its link's preview, as on WhatsApp.
-          width: link == null ? null : linkCardWidth,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: hasReply && !hasFile
-                ? CrossAxisAlignment.stretch
-                : CrossAxisAlignment.start,
-            children: [
-              if (message.isForwarded && !muted)
-                _padded(
-                  compact,
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.shortcut_rounded, size: 14, color: metaColor),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Forwarded',
-                        style: TextStyle(
-                          color: metaColor,
-                          fontSize: 12,
-                          fontStyle: FontStyle.italic,
+      alone
+          ? _loneEmoji(context, shown.trim(), isMe: isMe, meta: meta)
+          : Container(
+              padding: compact
+                  ? const EdgeInsets.fromLTRB(5, 5, 5, 7)
+                  : const EdgeInsets.fromLTRB(14, 10, 12, 8),
+              decoration: BoxDecoration(
+                gradient: isMe
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          primary,
+                          Color.lerp(primary, Colors.black, 0.22)!,
+                        ],
+                      )
+                    : null,
+                color: isMe ? null : context.incomingBubble,
+                borderRadius: radius,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: context.isDark ? 0 : 0.04,
+                    ),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: _wrapBubbleContent(
+                stretchReply: hasReply && !hasFile,
+                // As wide as its link's preview, as on WhatsApp.
+                width: link == null ? null : linkCardWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: hasReply && !hasFile
+                      ? CrossAxisAlignment.stretch
+                      : CrossAxisAlignment.start,
+                  children: [
+                    if (message.isForwarded && !muted)
+                      _padded(
+                        compact,
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.shortcut_rounded,
+                              size: 14,
+                              color: metaColor,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Forwarded',
+                              style: TextStyle(
+                                color: metaColor,
+                                fontSize: 12,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              if (showSender && !isMe && message.senderName != null)
-                _padded(
-                  compact,
-                  Text(
-                    message.senderName!,
-                    style: TextStyle(
-                      color: primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              if (status != null)
-                _Quote(
-                  key: const ValueKey('status-quote'),
-                  name: status.ownerId == myId
-                      ? 'Your status'
-                      : switch (nameOf?.call(status.ownerId) ?? '') {
-                          '' => 'Status',
-                          final name => '$name · Status',
+                    if (showSender && !isMe && message.senderName != null)
+                      _padded(
+                        compact,
+                        Text(
+                          message.senderName!,
+                          style: TextStyle(
+                            color: primary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    if (status != null)
+                      _Quote(
+                        key: const ValueKey('status-quote'),
+                        name: status.ownerId == myId
+                            ? 'Your status'
+                            : switch (nameOf?.call(status.ownerId) ?? '') {
+                                '' => 'Status',
+                                final name => '$name · Status',
+                              },
+                        text: status.preview.isEmpty
+                            ? 'Status'
+                            : status.preview,
+                        picture: status.thumbnail,
+                        isMe: isMe,
+                        onTap: onOpenStatus == null
+                            ? null
+                            : () => onOpenStatus!(status),
+                      )
+                    else if (hasReply)
+                      _Quote(
+                        key: ValueKey('quote-${message.replyTo!.messageId}'),
+                        name: switch (nameOf?.call(message.replyTo!.senderId)) {
+                          '' => null,
+                          final name => name,
                         },
-                  text: status.preview.isEmpty ? 'Status' : status.preview,
-                  picture: status.thumbnail,
-                  isMe: isMe,
-                  onTap: onOpenStatus == null
-                      ? null
-                      : () => onOpenStatus!(status),
-                )
-              else if (hasReply)
-                _Quote(
-                  key: ValueKey('quote-${message.replyTo!.messageId}'),
-                  name: switch (nameOf?.call(message.replyTo!.senderId)) {
-                    '' => null,
-                    final name => name,
-                  },
-                  // Until it's looked up, if it doesn't say.
-                  text: message.replyTo!.isBare
-                      ? 'Message'
-                      : message.replyTo!.preview,
-                  isMe: isMe,
-                  onTap: onOpenQuote == null
-                      ? null
-                      : () => onOpenQuote!(message.replyTo!.messageId),
+                        // Until it's looked up, if it doesn't say.
+                        text: message.replyTo!.isBare
+                            ? 'Message'
+                            : message.replyTo!.preview,
+                        isMe: isMe,
+                        onTap: onOpenQuote == null
+                            ? null
+                            : () => onOpenQuote!(message.replyTo!.messageId),
+                      ),
+                    if (link != null) ...[
+                      _linkCard(link, isMe: isMe),
+                      const SizedBox(height: 2),
+                    ],
+                    if (hasFile) ...[
+                      AttachmentView(
+                        key: ValueKey('file-${message.id}'),
+                        message: message,
+                        textColor: textColor,
+                        metaColor: metaColor,
+                        author: author,
+                        footer: isVoice ? meta : null,
+                        onOpenPhoto: onOpenPhoto,
+                      ),
+                      if (!isVoice) const SizedBox(height: 4),
+                    ],
+                    if (viewOnce)
+                      ViewOnceCard(
+                        key: ValueKey('view-once-${message.id}'),
+                        message: message,
+                        textColor: textColor,
+                        metaColor: metaColor,
+                        meta: meta,
+                        onOpen: onOpenViewOnce,
+                      )
+                    else if (!isVoice)
+                      _padded(
+                        compact,
+                        _messageBody(
+                          hasReply: hasReply && !hasFile,
+                          shown: shown,
+                          query: query,
+                          styles: styles,
+                          muted: muted,
+                          hasMentions: hasMentions,
+                          found: found,
+                          isMe: isMe,
+                          primary: primary,
+                          textColor: textColor,
+                          metaColor: metaColor,
+                          linkColor: isMe ? Colors.white : _linkColor(context),
+                          meta: meta,
+                          textSize: fontSize * emojiScale(emoji),
+                        ),
+                      ),
+                  ],
                 ),
-              if (link != null) ...[
-                _linkCard(link, isMe: isMe),
-                const SizedBox(height: 2),
-              ],
-              if (hasFile) ...[
-                AttachmentView(
-                  key: ValueKey('file-${message.id}'),
-                  message: message,
-                  textColor: textColor,
-                  metaColor: metaColor,
-                  author: author,
-                  footer: isVoice ? meta : null,
-                  onOpenPhoto: onOpenPhoto,
-                ),
-                if (!isVoice) const SizedBox(height: 4),
-              ],
-              if (viewOnce)
-                ViewOnceCard(
-                  key: ValueKey('view-once-${message.id}'),
-                  message: message,
-                  textColor: textColor,
-                  metaColor: metaColor,
-                  meta: meta,
-                  onOpen: onOpenViewOnce,
-                )
-              else if (!isVoice)
-                _padded(
-                  compact,
-                  _messageBody(
-                    hasReply: hasReply && !hasFile,
-                    shown: shown,
-                    query: query,
-                    styles: styles,
-                    muted: muted,
-                    hasMentions: hasMentions,
-                    found: found,
-                    isMe: isMe,
-                    primary: primary,
-                    textColor: textColor,
-                    metaColor: metaColor,
-                    linkColor: isMe ? Colors.white : _linkColor(context),
-                    meta: meta,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+              ),
+            ),
     );
 
     final onForward = this.onForward;
@@ -524,7 +546,8 @@ class MessageBubble extends StatelessWidget {
             alignment: isMe ? Alignment.bottomRight : Alignment.bottomLeft,
             children: [
               Padding(
-                padding: const EdgeInsets.only(bottom: 16),
+                // A lone emoji's: under its time, not on it.
+                padding: EdgeInsets.only(bottom: alone ? 26 : 16),
                 child: bubble,
               ),
               Padding(
@@ -556,6 +579,37 @@ class MessageBubble extends StatelessWidget {
       ),
     );
   }
+
+  /// A single emoji on its own, big and without a bubble, with its time
+  /// under it in a small one, as on WhatsApp.
+  Widget _loneEmoji(
+    BuildContext context,
+    String emoji, {
+    required bool isMe,
+    required Widget meta,
+  }) => Column(
+    key: const ValueKey('lone-emoji'),
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: isMe
+        ? CrossAxisAlignment.end
+        : CrossAxisAlignment.start,
+    children: [
+      Text(
+        emoji,
+        style: TextStyle(fontSize: fontSize * emojiScale(1), height: 1.2),
+      ),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: isMe
+              ? Theme.of(context).colorScheme.primary
+              : context.incomingBubble,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: meta,
+      ),
+    ],
+  );
 
   /// Text next to a photo or quote keeps the bubble's usual padding.
   static Widget _padded(bool compact, Widget child) => compact
@@ -591,7 +645,9 @@ class MessageBubble extends StatelessWidget {
     required Color metaColor,
     required Color linkColor,
     required Widget meta,
+    double? textSize,
   }) {
+    final size = textSize ?? fontSize;
     Widget? textWidget;
     final onOpenLink = this.onOpenLink;
     final hasLinks =
@@ -625,11 +681,7 @@ class MessageBubble extends StatelessWidget {
         query,
         _found,
       );
-      final style = TextStyle(
-        color: textColor,
-        fontSize: fontSize,
-        height: 1.3,
-      );
+      final style = TextStyle(color: textColor, fontSize: size, height: 1.3);
       textWidget = hasLinks
           // Links are underlined and open when tapped, as on WhatsApp.
           ? TappableLinks(
@@ -645,7 +697,7 @@ class MessageBubble extends StatelessWidget {
         shown,
         style: TextStyle(
           color: muted ? metaColor : textColor,
-          fontSize: fontSize,
+          fontSize: size,
           fontStyle: muted ? FontStyle.italic : FontStyle.normal,
           height: 1.3,
         ),
