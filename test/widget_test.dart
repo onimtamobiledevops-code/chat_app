@@ -4586,6 +4586,98 @@ void main() {
     expect(chats.listsAsked - before, inInclusiveRange(2, 5));
   });
 
+  group("the chat list's last message is the newest the user can see "
+      '(MOBILE_INTEGRATION §7)', () {
+    const ruwan = User(id: '+94770000031', name: 'Ruwan Jayasuriya');
+    const kasun = User(id: '+94770000032', name: 'Kasun Silva');
+    Message said(String id, String text, int minutesAgo, {User? by}) => Message(
+      id: id,
+      text: text,
+      time: DateTime.now().subtract(Duration(minutes: minutesAgo)),
+      isMe: by == null,
+      senderId: by?.id ?? 'me',
+      senderName: by?.name,
+      cursor: 100 - minutesAgo,
+      status: MessageStatus.read,
+    );
+    Finder tile(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    Finder inTile(String name, String text) =>
+        find.descendant(of: tile(name), matching: find.textContaining(text));
+    // While the chat is open: going back from it asks for the list again.
+    String? lastIn(WidgetTester tester, String chatId) => _container(tester)
+        .read(chatsProvider)
+        .value
+        ?.firstWhere((chat) => chat.id == chatId)
+        .lastMessage
+        ?.text;
+
+    testWidgets('deleted for me, the newest goes from the list too, which '
+        'shows the one before it', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'r', user: ruwan), [
+          said('a', 'See you at six', 20, by: ruwan),
+          said('b', 'Wrong chat, sorry', 10),
+        ]);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      expect(inTile(ruwan.name, 'Wrong chat'), findsOneWidget);
+
+      await tester.tap(tile(ruwan.name));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Wrong chat, sorry'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete for me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pump(const Duration(milliseconds: 400)); // the list
+      await tester.pumpAndSettle();
+      expect(lastIn(tester, 'r'), 'See you at six');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(ruwan.name, 'Wrong chat'), findsNothing);
+      expect(inTile(ruwan.name, 'See you at six'), findsOneWidget);
+    });
+
+    testWidgets("in a group, one from someone the user blocked isn't it, "
+        'also when it comes while the group is open', (tester) async {
+      const team = User(id: 'team', name: 'Kandy trip');
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'team', user: team, isGroup: true), [
+          said('a', 'Meeting at ten', 20, by: ruwan),
+        ])
+        ..blocked.add(kasun.id);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile(team.name));
+      await tester.pumpAndSettle();
+
+      // Groups aren't affected: it shows in the chat.
+      chats.receive('team', said('k', 'Buy my phone', 1, by: kasun));
+      await tester.pump(const Duration(seconds: 5)); // caught up
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Buy my phone'), findsOneWidget);
+      expect(lastIn(tester, 'team'), 'Meeting at ten');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(team.name, 'Buy my phone'), findsNothing);
+      expect(inTile(team.name, 'Meeting at ten'), findsOneWidget);
+
+      // Someone else's is.
+      await tester.tap(tile(team.name));
+      await tester.pumpAndSettle();
+      chats.receive('team', said('r', 'Room 4', 0, by: ruwan));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(lastIn(tester, 'team'), 'Room 4');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(inTile(team.name, 'Room 4'), findsOneWidget);
+    });
+  });
+
   testWidgets('the chat list shows the formatting of what was written', (
     tester,
   ) async {

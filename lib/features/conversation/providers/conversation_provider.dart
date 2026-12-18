@@ -342,7 +342,25 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     state = AsyncData(state.value!.copyWith(messages: merged));
     if (added.isNotEmpty) {
       _markRead(added);
-      ref.read(chatsProvider.notifier).showLastMessage(chatId, merged.last);
+      _showLast(merged.last);
+    }
+  }
+
+  /// [newest] came: the chat list's last message. In a group the server
+  /// leaves out messages from people the user blocked (MOBILE_INTEGRATION
+  /// §7), which this can't tell, so someone else's is left to it.
+  void _showLast(Message newest) {
+    final chats = ref.read(chatsProvider.notifier);
+    final isGroup =
+        ref
+            .read(chatsProvider)
+            .value
+            ?.any((c) => c.id == chatId && c.isGroup) ??
+        false;
+    if (isGroup && !newest.isMe) {
+      unawaited(chats.refreshFor(chatId));
+    } else {
+      chats.showLastMessage(chatId, newest);
     }
   }
 
@@ -657,7 +675,8 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
   }
 
-  /// Hides the message on all of the user's devices.
+  /// Hides the message on all of the user's devices. The chat list then
+  /// shows the newest one left, as the server says (MOBILE_INTEGRATION §7).
   Future<void> deleteForMe(Message message) async {
     _removeWhere((m) => m.id == message.id);
     try {
@@ -665,6 +684,9 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     } catch (_) {
       _put(message);
       rethrow;
+    }
+    if (ref.mounted) {
+      unawaited(ref.read(chatsProvider.notifier).refreshFor(chatId));
     }
   }
 

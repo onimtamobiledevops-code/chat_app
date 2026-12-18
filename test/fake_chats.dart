@@ -460,8 +460,25 @@ class DummyChatRepository implements ChatRepository {
   Future<void> restore(String chatId, String messageId) async {}
 
   @override
-  Future<void> deleteForMe(String chatId, String messageId) async =>
-      _messages[chatId]?.removeWhere((m) => m.id == messageId);
+  Future<void> deleteForMe(String chatId, String messageId) async {
+    _messages[chatId]?.removeWhere((m) => m.id == messageId);
+    // The chat list's last message is the newest the user can see
+    // (MOBILE_INTEGRATION §7), even if older.
+    final newest = _newestSeen(chatId);
+    for (final chats in [_chats, _hidden]) {
+      final chat = chats[chatId];
+      if (chat == null || chat.lastMessage?.id != messageId) continue;
+      if (newest != null) chats[chatId] = chat.copyWith(lastMessage: newest);
+    }
+  }
+
+  /// The newest message in [chatId] not from someone the user blocked.
+  Message? _newestSeen(String chatId) {
+    for (final m in (_messages[chatId] ?? const <Message>[]).reversed) {
+      if (m.isMe || !blocked.contains(m.senderId)) return m;
+    }
+    return null;
+  }
 
   @override
   Future<bool> react(String chatId, String messageId, String emoji) async {
@@ -611,12 +628,14 @@ class DummyChatRepository implements ChatRepository {
   }
 
   /// Someone wrote [message]. A hidden chat stays hidden, as on the server.
+  /// One from someone the user blocked, in a group, isn't the chat list's
+  /// last message (MOBILE_INTEGRATION §7).
   void receive(String chatId, Message message) {
     _messages.putIfAbsent(chatId, () => []).add(message);
     final chats = _hidden.containsKey(chatId) ? _hidden : _chats;
     final chat = chats[chatId]!;
     chats[chatId] = chat.copyWith(
-      lastMessage: message,
+      lastMessage: blocked.contains(message.senderId) ? null : message,
       unreadCount: chat.unreadCount + 1,
     );
   }
