@@ -28,6 +28,8 @@ import '../widgets/chat_actions.dart';
 import '../widgets/chat_tile.dart';
 import '../widgets/mute_dialog.dart';
 import 'hidden_chats_screen.dart';
+import '../../connection/connection_notice.dart';
+import '../../connection/connection_provider.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -317,6 +319,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: CustomScrollView(
                 slivers: [
                   SliverToBoxAdapter(child: _header(context)),
+                  const SliverToBoxAdapter(child: ConnectionNotice()),
                   SliverToBoxAdapter(child: _searchBar()),
                   if (query.isEmpty) ...[
                     const SliverToBoxAdapter(child: _SectionLabel('STATUS')),
@@ -389,19 +392,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           color: context.surface,
                           child: Padding(
                             padding: const EdgeInsets.all(32),
-                            child: Column(
-                              children: [
-                                Text(
-                                  'Chats load karanna bari una',
-                                  style: TextStyle(color: context.subtext),
-                                ),
-                                TextButton(
-                                  onPressed: () =>
-                                      ref.invalidate(chatsProvider),
-                                  child: const Text('Retry'),
-                                ),
-                              ],
-                            ),
+                            // No answer: the notice above says so, and the
+                            // list loads by itself.
+                            child: isUnanswered(e)
+                                ? const Center(
+                                    child: CircularProgressIndicator(),
+                                  )
+                                : Column(
+                                    children: [
+                                      Text(
+                                        'Chats load karanna bari una',
+                                        style: TextStyle(
+                                          color: context.subtext,
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: () =>
+                                            ref.invalidate(chatsProvider),
+                                        child: const Text('Retry'),
+                                      ),
+                                    ],
+                                  ),
                           ),
                         ),
                       ),

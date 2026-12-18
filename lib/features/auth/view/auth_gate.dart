@@ -23,6 +23,8 @@ import 'one_time_pin_screen.dart';
 import 'pin_blocked_screen.dart';
 import 'pin_login_screen.dart';
 import 'start_over_screen.dart';
+import '../../../core/network/api_client.dart';
+import 'cant_connect_screen.dart';
 
 /// Picks the screen for the auth state, in the order the ChatWBee guide
 /// gives:
@@ -138,7 +140,11 @@ class _AuthGateState extends ConsumerState<AuthGate> {
         child: _screenFor(account, choice: choice),
       ),
       loading: () => _loading,
-      error: (_, _) => const LoginScreen(),
+      // The server didn't answer, and there's no saved account to start
+      // with. It keeps showing while it tries again.
+      error: (e, _) => e is ApiException
+          ? const CantConnectScreen(key: ValueKey('cant-connect'))
+          : const LoginScreen(),
     );
   }
 

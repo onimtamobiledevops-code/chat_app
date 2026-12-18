@@ -10,6 +10,8 @@ import '../../../shared/widgets/avatar.dart';
 import '../../conversation/view/chat_screen.dart';
 import '../providers/call_history_provider.dart';
 import 'call_overlay.dart';
+import '../../connection/connection_notice.dart';
+import '../../connection/connection_provider.dart';
 
 /// The Calls tab: recent calls (`GET /calls/history`), with a button to
 /// call back. Tapping a call opens its chat.
@@ -248,18 +250,23 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
                 onSelectAll: () => _selectAll(found),
                 onDelete: () => _deleteChosen(chosen),
               ),
+            const ConnectionNotice(),
             if (page != null && (page.calls.isNotEmpty || _searching))
               _searchBar(),
             Expanded(
               child: history.when(
                 loading: () => const Center(child: CircularProgressIndicator()),
-                error: (e, _) => _Empty(
-                  icon: Icons.error_outline_rounded,
-                  title: "Couldn't load your calls",
-                  message: e.toString(),
-                  action: 'Try again',
-                  onAction: () => ref.invalidate(callHistoryProvider),
-                ),
+                // No answer: the notice above says so, and it loads by
+                // itself.
+                error: (e, _) => isUnanswered(e)
+                    ? const Center(child: CircularProgressIndicator())
+                    : _Empty(
+                        icon: Icons.error_outline_rounded,
+                        title: "Couldn't load your calls",
+                        message: e.toString(),
+                        action: 'Try again',
+                        onAction: () => ref.invalidate(callHistoryProvider),
+                      ),
                 data: (page) => RefreshIndicator(
                   onRefresh: _history.refresh,
                   child: page.calls.isEmpty && !_searching

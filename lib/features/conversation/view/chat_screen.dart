@@ -31,6 +31,8 @@ import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../chats/widgets/chat_actions.dart';
 import '../../chats/widgets/mute_dialog.dart';
+import '../../connection/connection_notice.dart';
+import '../../connection/connection_provider.dart';
 import '../../groups/view/group_info_screen.dart';
 import '../../links/link_previews.dart';
 import '../../presence/presence.dart';
@@ -176,6 +178,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       final pinned = next.value?.pinned ?? const [];
       if (pinned.isNotEmpty) _conversation.lookUp(pinned);
     }, fireImmediately: true);
+    // Couldn't be opened without a connection: it is once there's one.
+    ref.listenManual(connectionProvider.select((c) => c.comebacks), (_, _) {
+      final chat = conversationProvider(widget.chatId);
+      if (ref.read(chat).hasError) ref.invalidate(chat);
+    });
   }
 
   /// Opens the chat at its unread messages, under a bar saying how many,
@@ -1387,6 +1394,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         children: [
           if (isGroup && !removed)
             _RunningCall(chatId: widget.chatId, group: header),
+          const ConnectionNotice(margin: EdgeInsets.fromLTRB(12, 8, 12, 0)),
           if (_pinned(conversation.value, marks) case final pinned
               when pinned.isNotEmpty)
             PinnedBar(
@@ -1427,23 +1435,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     ),
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
-                    error: (e, _) => Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(e.toString(), textAlign: TextAlign.center),
-                            TextButton(
-                              onPressed: () => ref.invalidate(
-                                conversationProvider(widget.chatId),
+                    // No answer: the notice above says so, and it opens by
+                    // itself.
+                    error: (e, _) => isUnanswered(e)
+                        ? const Center(child: CircularProgressIndicator())
+                        : Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    e.toString(),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  TextButton(
+                                    onPressed: () => ref.invalidate(
+                                      conversationProvider(widget.chatId),
+                                    ),
+                                    child: const Text('Try again'),
+                                  ),
+                                ],
                               ),
-                              child: const Text('Try again'),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
+                          ),
                   ),
                 ],
               ),

@@ -238,6 +238,9 @@ class FakeCallsRepository extends CallsRepository {
   /// Makes asking for an older page fail.
   Object? olderError;
 
+  /// Makes asking for any page fail.
+  Object? historyError;
+
   /// Holds older pages until completed, if set.
   Completer<void>? olderHeld;
 
@@ -245,8 +248,8 @@ class FakeCallsRepository extends CallsRepository {
   Future<CallHistoryPage> history({int limit = 30, int? before}) async {
     historyAsked++;
     if (before != null) await olderHeld?.future;
-    final error = olderError;
-    if (before != null && error != null) throw error;
+    final error = before == null ? historyError : olderError ?? historyError;
+    if (error != null) throw error;
     final size = historyPage;
     if (size == null) return CallHistoryPage(recent);
     final from = before ?? 0;

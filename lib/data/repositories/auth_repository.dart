@@ -145,6 +145,12 @@ abstract class AuthRepository {
   Future<Account> startOver();
 }
 
+/// Whether the app can't start after [error] on the way: the server
+/// didn't answer, or is in trouble, and there's no [saved] account to start
+/// with (MOBILE_INTEGRATION §15 "Lost connection").
+bool cantStart(ApiException error, {required Account? saved}) =>
+    saved == null && (error.isNetworkError || (error.statusCode ?? 0) >= 500);
+
 class ChatWBeeAuthRepository implements AuthRepository {
   ChatWBeeAuthRepository({
     required ApiClient api,
@@ -186,6 +192,7 @@ class ChatWBeeAuthRepository implements AuthRepository {
       }
       // Offline or the server is down: carry on with the saved account. Its
       // device starts locked; the PIN is checked once the server answers.
+      if (cantStart(e, saved: session.account)) rethrow;
       return session.account;
     }
     // Ask for the PIN on every app start, even if the server still has this

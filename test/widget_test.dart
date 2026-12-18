@@ -59,6 +59,7 @@ import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
 import 'package:chat_app/features/realtime/realtime.dart';
 import 'package:chat_app/features/links/link_previews.dart';
+import 'package:chat_app/features/notices/notices_provider.dart';
 import 'package:chat_app/features/links/page_previews.dart';
 import 'package:chat_app/features/status/view/status_screen.dart';
 import 'package:chat_app/features/status/view/status_style.dart';
@@ -172,8 +173,21 @@ class FakeAuthRepository implements AuthRepository {
   @override
   Stream<ApiException> get authErrors => _authErrors.stream;
 
+  /// Makes starting fail, e.g. when the server can't be reached.
+  Object? restoreError;
+  int restores = 0;
+
+  /// While set, starting waits for it.
+  Completer<void>? restoreHeld;
+
   @override
-  Future<Account?> restoreSession() async => _signedIn ? _account : null;
+  Future<Account?> restoreSession() async {
+    restores++;
+    await restoreHeld?.future;
+    final error = restoreError;
+    if (error != null) throw error;
+    return _signedIn ? _account : null;
+  }
 
   @override
   Future<Account> refreshAccount() async => _account;
@@ -413,6 +427,47 @@ ApiClient _okApi() => ApiClient(
     (_) async => http.Response(jsonEncode({'success': true}), 200),
   ),
 );
+
+/// The way to ChatWBee, which can be cut. Counts the notices asked for:
+/// the app asks for them to try again.
+class _Line {
+  bool down = false;
+  int notices = 0;
+
+  /// While set, requests wait for it.
+  Completer<void>? held;
+
+  late final api = ApiClient(
+    httpClient: MockClient((request) async {
+      if (request.url.path.endsWith('/notices')) notices++;
+      await held?.future;
+      if (down) throw http.ClientException('No route to host');
+      return http.Response(jsonEncode({'success': true, 'notices': []}), 200);
+    }),
+  );
+}
+
+/// The chat list or a chat's messages, unless they fail.
+class _Unanswered extends DummyChatRepository {
+  _Unanswered() : super(DummyChatSource());
+
+  Object? listError;
+  Object? messagesError;
+
+  @override
+  Future<List<Chat>> fetchChats() async {
+    final error = listError;
+    if (error != null) throw error;
+    return super.fetchChats();
+  }
+
+  @override
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) async {
+    final error = messagesError;
+    if (error != null) throw error;
+    return super.fetchMessages(chatId, before: before);
+  }
+}
 
 /// The API, saying who's online from [users] by id.
 ApiClient _presenceApi(Map<String, Map<String, Object?>> users) => ApiClient(
@@ -7999,6 +8054,337 @@ void main() {
       calls.deleteHeld!.complete();
       await tester.pumpAndSettle();
       expect(listed(tester), ['n1', 'k2', 'r1']);
+    });
+  });
+
+  group("a calm notice while ChatWBee can't be reached "
+      '(MOBILE_INTEGRATION §15)', () {
+    final notice = find.byKey(const ValueKey('connection-notice'));
+    // Also the frame it comes in, before it has grown.
+    final coming = find.byKey(
+      const ValueKey('connection-notice'),
+      skipOffstage: false,
+    );
+    const trying = 'Trying to reconnect…';
+    const byItself = 'It will update by itself when the connection is back';
+    const noAnswer = ApiException(
+      "Can't reach ChatWBee. Check your internet connection.",
+    );
+    final spinner = find.byType(CircularProgressIndicator);
+
+    /// Past Riverpod's own tries of what failed.
+    Future<void> givenUp(WidgetTester tester) async {
+      await tester.pump(const Duration(minutes: 2));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    /// No answers from now on, until [line] is up again.
+    Future<void> cut(WidgetTester tester, _Line line) async {
+      line.down = true;
+      unawaited(_container(tester).read(noticesProvider.notifier).refresh());
+      await tester.pump();
+    }
+
+    testWidgets('without answers it shows after 4 seconds; the app tries '
+        'again by itself, and it goes once one is answered', (tester) async {
+      final line = _Line();
+      final chats = DummyChatRepository(DummyChatSource());
+      await _pumpApp(tester, api: line.api, chats: chats);
+      await _login(tester);
+      // Answered again within 4 seconds: nothing to say.
+      await cut(tester, line);
+      await tester.pump(const Duration(seconds: 2));
+      expect(coming, findsNothing);
+      line.down = false;
+      unawaited(_container(tester).read(noticesProvider.notifier).refresh());
+      await tester.pump(const Duration(seconds: 5));
+      expect(notice, findsNothing);
+      await tester.pump(const Duration(milliseconds: 400)); // the list
+
+      final asked = line.notices;
+      await cut(tester, line);
+      await tester.pump(const Duration(seconds: 3));
+      expect(coming, findsNothing);
+      expect(line.notices, asked + 2); // tried again already
+
+      await tester.pump(const Duration(milliseconds: 1100));
+      await tester.pump(const Duration(milliseconds: 300)); // grown
+      expect(notice, findsOneWidget);
+      expect(find.text(trying), findsOneWidget);
+      expect(find.text(byItself), findsOneWidget);
+      expect(find.descendant(of: notice, matching: spinner), findsOneWidget);
+      // Calm: not an error.
+      final red = Theme.of(tester.element(notice)).colorScheme.error;
+      for (final text in tester.widgetList<Text>(
+        find.descendant(of: notice, matching: find.byType(Text)),
+      )) {
+        expect(text.style?.color, isNot(red));
+      }
+
+      // Less often as it goes on: after 3, 5, then 10 seconds.
+      await tester.pump(const Duration(seconds: 4));
+      expect(line.notices, asked + 3);
+      await tester.pump(const Duration(seconds: 9));
+      expect(line.notices, asked + 3);
+      final listed = chats.listsAsked;
+      line.down = false;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(line.notices, asked + 4);
+      expect(notice, findsNothing);
+      // What may not have loaded meanwhile.
+      expect(chats.listsAsked, listed + 1);
+      // No more tries: the next would have been 20 seconds on.
+      await tester.pump(const Duration(seconds: 25));
+      expect(line.notices, asked + 4);
+
+      // The next time, after 3 seconds again.
+      await cut(tester, line);
+      await tester.pump(const Duration(seconds: 3));
+      expect(line.notices, asked + 6);
+      line.down = false;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(notice, findsNothing);
+    });
+
+    testWidgets('with no network it says "You\'re offline", and the network '
+        'coming back tries at once', (tester) async {
+      final line = _Line();
+      final network = StreamController<List<ConnectivityResult>>.broadcast();
+      addTearDown(network.close);
+      await _pumpApp(tester, api: line.api, network: network.stream);
+      await _login(tester);
+
+      network.add([ConnectivityResult.none]);
+      line.down = true;
+      await tester.pump(const Duration(seconds: 3));
+      expect(notice, findsNothing);
+      await tester.pump(const Duration(milliseconds: 1100));
+      await tester.pump(const Duration(milliseconds: 300)); // grown
+      expect(find.text("You're offline"), findsOneWidget);
+      expect(find.text(byItself), findsOneWidget);
+      expect(
+        find.descendant(
+          of: notice,
+          matching: find.byIcon(Icons.wifi_off_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(trying), findsNothing);
+      // Still none.
+      network.add([ConnectivityResult.none]);
+      await tester.pump();
+      expect(find.text("You're offline"), findsOneWidget);
+
+      final asked = line.notices;
+      line.down = false;
+      network.add([ConnectivityResult.wifi]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(line.notices, asked + 1);
+      expect(notice, findsNothing);
+
+      // No answers first; then no network either.
+      await cut(tester, line);
+      await tester.pump(const Duration(milliseconds: 4100));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(trying), findsOneWidget);
+      network.add([ConnectivityResult.none]);
+      await tester.pump();
+      expect(find.text("You're offline"), findsOneWidget);
+      // A network again, but no answer yet: no longer offline.
+      line.held = Completer<void>();
+      network.add([ConnectivityResult.mobile]);
+      await tester.pump();
+      expect(find.text(trying), findsOneWidget);
+      line.held!.complete();
+      line.held = null;
+      await tester.pump();
+      expect(find.text(trying), findsOneWidget);
+      line.down = false;
+      await tester.pump(const Duration(seconds: 30));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notice, findsNothing);
+
+      // The phone not saying what it has isn't "offline".
+      line.held = Completer<void>();
+      network.add(const []);
+      await tester.pump(const Duration(seconds: 5));
+      expect(coming, findsNothing);
+      line.held!.complete();
+      await tester.pump();
+    });
+
+    testWidgets('a chat that could not be opened shows no error, and opens '
+        'by itself', (tester) async {
+      final line = _Line();
+      final chats = _Unanswered()..messagesError = noAnswer;
+      await _pumpApp(tester, api: line.api, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text('Kasun Silva').last);
+      await tester.pump();
+      await givenUp(tester);
+      final inChat = find.byType(ChatScreen);
+      expect(find.textContaining("Can't reach"), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.descendant(of: inChat, matching: spinner), findsOneWidget);
+
+      await cut(tester, line);
+      await tester.pump(const Duration(milliseconds: 4100));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.descendant(of: inChat, matching: notice), findsOneWidget);
+      chats.messagesError = null;
+      line.down = false;
+      await tester.pump(const Duration(seconds: 4)); // tried again
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Machan, match eka balanna enawada?'), findsOneWidget);
+      expect(notice, findsNothing);
+    });
+
+    testWidgets('an error the server answered still says so', (tester) async {
+      final chats = _Unanswered()
+        ..messagesError = const ApiException(
+          'Something went wrong (500).',
+          statusCode: 500,
+        );
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text('Kasun Silva').last);
+      await tester.pump();
+      await givenUp(tester);
+      expect(find.text('Something went wrong (500).'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+    });
+
+    testWidgets("the chat list that couldn't load shows no error, and loads "
+        'by itself', (tester) async {
+      final line = _Line();
+      final chats = _Unanswered();
+      await _pumpApp(tester, api: line.api, chats: chats);
+      await _login(tester);
+      chats.listError = noAnswer;
+      _container(tester).invalidate(chatsProvider);
+      await tester.pump();
+      await givenUp(tester);
+      expect(find.text('Chats load karanna bari una'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('Kasun Silva'), findsNothing);
+
+      await cut(tester, line);
+      await tester.pump(const Duration(milliseconds: 4100));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notice, findsOneWidget);
+      chats.listError = null;
+      line.down = false;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Kasun Silva'), findsWidgets);
+      expect(notice, findsNothing);
+    });
+
+    testWidgets("calls that couldn't load show no error, and load by "
+        'themselves', (tester) async {
+      final line = _Line();
+      final calls = FakeCallsRepository()
+        ..historyError = noAnswer
+        ..recent = [
+          CallLogEntry(
+            callId: 'k1',
+            chatId: 'c2',
+            time: DateTime.now(),
+            others: const [User(id: '2', name: 'Kasun Silva')],
+          ),
+        ];
+      await _pumpApp(tester, api: line.api, calls: calls);
+      await _login(tester);
+      await tester.tap(find.text('Calls'));
+      await tester.pump();
+      await givenUp(tester);
+      expect(find.text("Couldn't load your calls"), findsNothing);
+      expect(spinner, findsOneWidget);
+
+      await cut(tester, line);
+      await tester.pump(const Duration(milliseconds: 4100));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(notice, findsOneWidget);
+      calls.historyError = null;
+      line.down = false;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Kasun Silva'), findsOneWidget);
+    });
+
+    testWidgets("statuses that couldn't load show no error, and load by "
+        'themselves', (tester) async {
+      final line = _Line()..down = true;
+      await _pumpApp(tester, api: line.api);
+      await _login(tester);
+      await tester.tap(find.text('Status'));
+      await tester.pump();
+      await givenUp(tester);
+      expect(find.text("Couldn't load statuses"), findsNothing);
+      expect(find.text('My status'), findsNothing);
+      expect(notice, findsOneWidget);
+
+      line.down = false;
+      await tester.pump(const Duration(seconds: 30));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('My status'), findsOneWidget);
+      expect(notice, findsNothing);
+    });
+
+    testWidgets("an app that can't start says so, and keeps trying", (
+      tester,
+    ) async {
+      final auth = FakeAuthRepository.signedIn(pin: '4821')
+        ..restoreError = noAnswer;
+      await _pumpApp(tester, auth: auth);
+      await tester.pump();
+      const cant = "Can't connect right now";
+      expect(find.text(cant), findsOneWidget);
+      expect(
+        find.text(
+          'Check your internet connection. ChatWBee keeps trying '
+          'by itself.',
+        ),
+        findsOneWidget,
+      );
+      final tries = auth.restores;
+
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      expect(auth.restores, tries + 1);
+      expect(find.text(cant), findsOneWidget); // while it tries, too
+      await tester.pump(const Duration(seconds: 5));
+      expect(auth.restores, tries + 2);
+      expect(find.text(cant), findsOneWidget);
+
+      // One try at a time, however long it takes.
+      auth.restoreHeld = Completer<void>();
+      await tester.pump(const Duration(seconds: 5));
+      expect(auth.restores, tries + 3);
+      await tester.pump(const Duration(seconds: 5));
+      expect(auth.restores, tries + 3);
+      auth.restoreHeld!.complete();
+      auth.restoreHeld = null;
+      await tester.pump();
+
+      auth.restoreError = null;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text(cant), findsNothing);
+      await _enterCode(tester, '4821');
+      expect(find.text('Kasun Silva'), findsWidgets);
+    });
+
+    testWidgets('anything else on the way is a sign-in again', (tester) async {
+      final auth = FakeAuthRepository.signedIn(pin: '4821')
+        ..restoreError = StateError('broken');
+      await _pumpApp(tester, auth: auth);
+      await tester.pumpAndSettle();
+      expect(find.text("Can't connect right now"), findsNothing);
+      expect(find.byType(TextField), findsOneWidget); // the phone number
     });
   });
 

@@ -20,6 +20,8 @@ import '../../conversation/view/media_preview_screen.dart';
 import '../providers/statuses_provider.dart';
 import 'status_viewer_screen.dart';
 import 'text_status_screen.dart';
+import '../../connection/connection_notice.dart';
+import '../../connection/connection_provider.dart';
 
 /// Statuses aren't end-to-end encrypted, and the app must say so
 /// (MOBILE_INTEGRATION §6).
@@ -66,11 +68,16 @@ class _StatusScreenState extends ConsumerState<StatusScreen> {
               ],
             ),
           ),
+          const ConnectionNotice(),
           Expanded(
             child: switch (feed) {
               AsyncData(:final value) => RefreshIndicator(
                 onRefresh: notifier.refresh,
                 child: _Feed(feed: value),
+              ),
+              // No answer: the notice above says so, and it loads by itself.
+              AsyncError(:final error) when isUnanswered(error) => const Center(
+                child: CircularProgressIndicator(),
               ),
               AsyncError(:final error) => _Message(
                 icon: Icons.error_outline_rounded,

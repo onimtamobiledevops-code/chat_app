@@ -121,6 +121,13 @@ class ApiClient {
   /// screen, a PIN screen or the link screen, from anywhere.
   Stream<ApiException> get authErrors => _authErrors.stream;
 
+  final _reached = StreamController<bool>.broadcast();
+
+  /// After each request: whether the server answered at all (`true`, even
+  /// with an error), or not (`false`: no network, or no answer in time).
+  /// For the "Trying to reconnect…" notice (MOBILE_INTEGRATION §15).
+  Stream<bool> get reached => _reached.stream;
+
   /// Answers that came with another request's: see [expect].
   final _expected = <String, Map<String, dynamic>>{};
 
@@ -227,14 +234,17 @@ class ApiClient {
         await _http.send(request).timeout(timeout),
       ).timeout(timeout);
     } on TimeoutException {
+      _reached.add(false);
       throw const ApiException(
         'ChatWBee is taking too long to respond. Please try again.',
       );
     } on http.ClientException {
+      _reached.add(false);
       throw const ApiException(
         "Can't reach ChatWBee. Check your internet connection.",
       );
     }
+    _reached.add(true);
 
     final json = _decode(response.body);
     final ok =
