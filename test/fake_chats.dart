@@ -264,11 +264,30 @@ class DummyChatRepository implements ChatRepository {
   /// How long messages can be deleted for everyone, as an admin set it.
   int deleteForEveryoneMinutes = 0;
 
+  /// How many messages a page has; `null` for all of them in one.
+  int? pageSize;
+
   @override
-  Future<MessagePage> fetchMessages(String chatId, {int? before}) async =>
-      MessagePage([
-        ...?_messages[chatId],
-      ], deleteForEveryoneMinutes: deleteForEveryoneMinutes);
+  Future<MessagePage> fetchMessages(String chatId, {int? before}) async {
+    final all = [
+      for (final m in _messages[chatId] ?? const <Message>[])
+        if (before == null || (m.cursor ?? 0) < before) m,
+    ];
+    final size = pageSize;
+    if (size == null || all.length <= size) {
+      return MessagePage(
+        all,
+        deleteForEveryoneMinutes: deleteForEveryoneMinutes,
+      );
+    }
+    final page = all.sublist(all.length - size);
+    return MessagePage(
+      page,
+      hasMore: true,
+      nextCursor: page.first.cursor,
+      deleteForEveryoneMinutes: deleteForEveryoneMinutes,
+    );
+  }
 
   @override
   Future<List<Message>> fetchNewer(String chatId, int after) async => [

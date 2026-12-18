@@ -113,6 +113,34 @@ class ConversationState {
   );
 }
 
+/// Where WhatsApp's "N unread messages" goes in [messages] (oldest first):
+/// at the oldest of the [unread] newest messages from others, as the chat
+/// list counted them, or the first shown one after it (calls' keys aren't).
+/// `complete` is false while fewer of them are loaded: then it's the oldest
+/// of those, until older messages are.
+({String id, bool complete})? firstUnread(List<Message> messages, int unread) {
+  if (unread <= 0) return null;
+  var counted = 0;
+  int? at;
+  for (var i = messages.length - 1; i >= 0; i--) {
+    if (!_isIncoming(messages[i])) continue;
+    at = i;
+    if (++counted == unread) break;
+  }
+  if (at == null) return null;
+  for (var i = at; i < messages.length; i++) {
+    if (messages[i].kind != MessageKind.callKey) {
+      return (id: messages[i].id, complete: counted == unread);
+    }
+  }
+  return null;
+}
+
+/// Sent by someone else, so read once the user sees it. Not the app's own
+/// lines in a group, unless the ChatWBee team wrote them.
+bool _isIncoming(Message m) =>
+    !m.isMe && (m.kind != MessageKind.system || m.isFromTeam);
+
 /// A file kept on this device for [messageId], to send with [caption].
 typedef OutgoingAttachment = ({
   String messageId,
@@ -141,6 +169,11 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   /// Came while the app was in the background: read once it's back.
   final _unseen = <Message>[];
+
+  /// How many messages were unread when the chat was opened, as the chat
+  /// list said before they were marked read: for [firstUnread].
+  int get unreadAtOpen => _unreadAtOpen;
+  int _unreadAtOpen = 0;
   bool _findingQuoted = false;
 
   @override
@@ -154,6 +187,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       timer.cancel();
       lifecycle.dispose();
     });
+    _unreadAtOpen = _unreadInList();
     _markRead(page.messages);
     return ConversationState(
       messages: page.messages,
@@ -364,7 +398,13 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
   }
 
-  Future<void> loadOlder() async {
+  /// Loads the page before the oldest message here. Called again while
+  /// it does, it waits for that one.
+  Future<void> loadOlder() =>
+      _loadingOlder ??= _loadOlder().whenComplete(() => _loadingOlder = null);
+  Future<void>? _loadingOlder;
+
+  Future<void> _loadOlder() async {
     final current = state.value;
     if (current == null || !current.hasMore || current.loadingOlder) return;
     state = AsyncData(current.copyWith(loadingOlder: true));
@@ -779,6 +819,20 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
 
   /// Tells the server that the user has seen [messages]: not those that came
   /// while the app was in the background (MOBILE_INTEGRATION §8).
+  /// The chat's unread count on the chat list, or on Hidden chats.
+  int _unreadInList() {
+    final lists = [
+      ref.read(chatsProvider).value,
+      if (ref.exists(hiddenChatsProvider)) ref.read(hiddenChatsProvider).value,
+    ];
+    for (final chats in lists) {
+      for (final chat in chats ?? const <Chat>[]) {
+        if (chat.id == chatId) return chat.unreadCount;
+      }
+    }
+    return 0;
+  }
+
   void _markRead(List<Message> messages) {
     if (!isAppInForeground) {
       _unseen.addAll(messages);
@@ -786,7 +840,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
     final incoming = [
       for (final m in messages)
-        if (!m.isMe && (m.kind != MessageKind.system || m.isFromTeam)) m.id,
+        if (_isIncoming(m)) m.id,
     ];
     ref.read(chatsProvider.notifier).clearUnread(chatId);
     if (incoming.isEmpty) return;

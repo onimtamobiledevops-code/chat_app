@@ -4479,6 +4479,103 @@ void main() {
     expect(tile('Kasun Silva'), findsNothing);
   });
 
+  group('a chat opens at its unread messages, as on WhatsApp', () {
+    const amali = User(id: '+94770000041', name: 'Amali Fernando');
+    // [count] messages, the last [unread] of them from Amali and unread.
+    DummyChatRepository serving(int count, {required int unread}) {
+      bool mine(int i) => i <= count - unread && i.isEven;
+      return DummyChatRepository(DummyChatSource())
+        ..serve(Chat(id: 'u', user: amali, unreadCount: unread), [
+          for (var i = 1; i <= count; i++)
+            Message(
+              id: 'm$i',
+              text: 'Message $i',
+              time: DateTime.now().subtract(Duration(minutes: count - i + 1)),
+              isMe: mine(i),
+              senderId: mine(i) ? 'me' : amali.id,
+              cursor: i,
+              status: MessageStatus.read,
+            ),
+        ]);
+    }
+
+    final bar = find.byKey(const ValueKey('unread-bar'));
+    final toNewest = find.byTooltip('Go to the newest message');
+    Future<void> open(WidgetTester tester, DummyChatRepository chats) async {
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+    }
+
+    Rect listArea(WidgetTester tester) => tester.getRect(
+      find.byWidgetPredicate((w) => w is ListView && w.reverse),
+    );
+
+    testWidgets('under a bar saying how many, at the top of the screen', (
+      tester,
+    ) async {
+      await open(tester, serving(40, unread: 25));
+      expect(find.text('25 unread messages'), findsOneWidget);
+      // The bar is just above the first unread one, at the top.
+      final barAt = tester.getRect(bar);
+      expect(barAt.top - listArea(tester).top, lessThan(30));
+      expect(
+        tester.getRect(find.text('Message 16')).top,
+        greaterThan(barAt.bottom),
+      );
+      expect(find.text('Message 15').hitTestable(), findsNothing);
+      expect(find.text('Message 40').hitTestable(), findsNothing);
+      expect(toNewest, findsOneWidget);
+
+      // It stays while reading down.
+      await tester.tap(toNewest);
+      await tester.pumpAndSettle();
+      expect(find.text('Message 40').hitTestable(), findsOneWidget);
+      await tester.drag(find.text('Message 40'), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(bar, findsOneWidget);
+    });
+
+    testWidgets('few enough to fit: at the newest, with the bar', (
+      tester,
+    ) async {
+      await open(tester, serving(40, unread: 10));
+      expect(find.text('10 unread messages').hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(find.text('Message 31')).top,
+        greaterThan(tester.getRect(bar).bottom),
+      );
+      expect(find.text('Message 40').hitTestable(), findsOneWidget);
+      expect(toNewest, findsNothing);
+    });
+
+    testWidgets('one unread', (tester) async {
+      await open(tester, serving(40, unread: 1));
+      expect(find.text('1 unread message').hitTestable(), findsOneWidget);
+      expect(find.text('Message 40').hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('more than a page: older pages load until the first', (
+      tester,
+    ) async {
+      final chats = serving(90, unread: 55)..pageSize = 20;
+      await open(tester, chats);
+      expect(find.text('55 unread messages'), findsOneWidget);
+      expect(
+        tester.getRect(find.text('Message 36')).top,
+        greaterThan(tester.getRect(bar).bottom),
+      );
+      expect(find.text('Message 35').hitTestable(), findsNothing);
+    });
+
+    testWidgets('none unread: no bar, at the newest', (tester) async {
+      await open(tester, serving(40, unread: 0));
+      expect(bar, findsNothing);
+      expect(find.text('Message 40').hitTestable(), findsOneWidget);
+    });
+  });
+
   testWidgets('the keyboard goes when a chat is closed, also after searching '
       'the chat list', (tester) async {
     await _pumpApp(tester);

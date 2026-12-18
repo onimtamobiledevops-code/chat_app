@@ -103,6 +103,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   String? _highlighted;
   Timer? _unhighlight;
 
+  /// WhatsApp's "N unread messages" bar: above this message, with how many
+  /// were unread when the chat was opened. It stays until it's closed.
+  String? _firstUnread;
+  int _unread = 0;
+
+  /// Most older pages loaded to find [_firstUnread].
+  static const _unreadPages = 10;
+
   /// "Search" in the chat, as on WhatsApp: what's typed, the result shown
   /// (one of [searchMessages], newest first), and whether older messages
   /// are being loaded to find more.
@@ -126,6 +134,46 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _typing = ref.read(typingSenderProvider);
     // Its messages are read here now.
     unawaited(ref.read(messageNotificationsProvider).cancel(widget.chatId));
+    var lookedForUnread = false;
+    ref.listenManual(conversationProvider(widget.chatId), (_, next) {
+      if (lookedForUnread || !next.hasValue) return;
+      lookedForUnread = true;
+      unawaited(_showUnread());
+    }, fireImmediately: true);
+  }
+
+  /// Opens the chat at its unread messages, under a bar saying how many,
+  /// as WhatsApp does. Few enough to fit, it stays at the newest.
+  Future<void> _showUnread() async {
+    final unread = _conversation.unreadAtOpen;
+    List<Message> messages() =>
+        ref.read(conversationProvider(widget.chatId)).value?.messages ??
+        const [];
+    var found = firstUnread(messages(), unread);
+    for (var i = 0; i < _unreadPages && found != null && !found.complete; i++) {
+      if (!(ref.read(conversationProvider(widget.chatId)).value?.hasMore ??
+          false)) {
+        break;
+      }
+      await _conversation.loadOlder();
+      if (!mounted) return;
+      found = firstUnread(messages(), unread);
+    }
+    if (found == null || !mounted) return;
+    setState(() {
+      _firstUnread = found!.id;
+      _unread = unread;
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    // Not if the user has scrolled meanwhile.
+    if (!mounted || !_scroll.hasClients || _scroll.position.pixels > 0) return;
+    await _scrollTo(
+      found.id,
+      older: true,
+      // Its top at the top of the screen (the list is upside down).
+      alignment: 1,
+      duration: Duration.zero,
+    );
   }
 
   @override
@@ -402,10 +450,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _highlight(messageId);
   }
 
-  /// Brings a loaded message to the middle of the screen. The list only
-  /// builds what's near the screen, so it goes a screen at a time toward
-  /// [older] messages (or newer), then the other way, until it's built.
-  Future<bool> _scrollTo(String messageId, {required bool older}) async {
+  /// Brings a loaded message to the middle of the screen, or where
+  /// [alignment] says. The list only builds what's near the screen, so it
+  /// goes a screen at a time toward [older] messages (or newer), then the
+  /// other way, until it's built.
+  Future<bool> _scrollTo(
+    String messageId, {
+    required bool older,
+    double alignment = 0.5,
+    Duration duration = const Duration(milliseconds: 300),
+  }) async {
     var towardOlder = older;
     var turned = false;
     for (var i = 0; i < 120 && mounted; i++) {
@@ -413,8 +467,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (target != null && target.mounted) {
         await Scrollable.ensureVisible(
           target,
-          alignment: 0.5,
-          duration: const Duration(milliseconds: 300),
+          alignment: alignment,
+          duration: duration,
           curve: Curves.easeOut,
         );
         return true;
@@ -1410,6 +1464,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               key: _keyFor(m.id),
               children: [
                 if (showDay) _DayChip(label: formatDayHeader(m.time)),
+                if (row.any((x) => x.id == _firstUnread)) _UnreadBar(_unread),
                 withSenderAvatar(
                   m,
                   AlbumBubble(
@@ -1442,8 +1497,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           }
           if (isCodeChange(m)) {
             return Column(
+              key: _keyFor(m.id),
               children: [
                 if (showDay) _DayChip(label: formatDayHeader(m.time)),
+                if (m.id == _firstUnread) _UnreadBar(_unread),
                 SecurityLine(key: ValueKey(m.id), name: m.text),
               ],
             );
@@ -1453,6 +1510,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             key: _keyFor(m.id),
             children: [
               if (showDay) _DayChip(label: formatDayHeader(m.time)),
+              if (m.id == _firstUnread) _UnreadBar(_unread),
               withSenderAvatar(
                 m,
                 MessageBubble(
@@ -1677,6 +1735,35 @@ class _SeenBySheet extends StatelessWidget {
           ],
         );
       },
+    ),
+  );
+}
+
+/// Above the first message that was unread when the chat was opened, as
+/// on WhatsApp.
+class _UnreadBar extends StatelessWidget {
+  final int count;
+
+  const _UnreadBar(this.count);
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('unread-bar'),
+    width: double.infinity,
+    margin: const EdgeInsets.only(top: 4, bottom: 10),
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    decoration: BoxDecoration(
+      color: context.surface.withValues(alpha: 0.9),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Text(
+      count == 1 ? '1 unread message' : '$count unread messages',
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        color: Theme.of(context).colorScheme.primary,
+      ),
     ),
   );
 }
