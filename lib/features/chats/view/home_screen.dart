@@ -43,6 +43,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// How often the list asks whether a message got its second tick.
   static const _ticksEvery = Duration(seconds: 10);
   final _searchController = TextEditingController();
+
+  /// Let go of when the user taps anywhere else, e.g. a chat. Otherwise it
+  /// keeps the keyboard behind the chat, and gets it back when the chat is
+  /// closed, as Flutter gives focus back to what had it.
+  final _searchFocus = FocusNode();
   late final AppLifecycleListener _lifecycle;
   late final Timer _ticks;
   final _tickPacing = TickPacing();
@@ -94,6 +99,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!mounted) return;
     final chatId = ref.read(openChatRequestProvider.notifier).take();
     if (chatId == null) return;
+    // Not to show the keyboard again when the chat is closed: see
+    // [_searchFocus].
+    FocusManager.instance.primaryFocus?.unfocus();
     // From wherever the user was, e.g. another chat.
     Navigator.of(context).popUntil((route) => route.isFirst);
     final chats = ref.read(chatsProvider).value;
@@ -114,6 +122,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _ticks.cancel();
     _lifecycle.dispose();
     _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -556,6 +565,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       child: TextField(
         controller: _searchController,
+        focusNode: _searchFocus,
+        onTapOutside: (_) => _searchFocus.unfocus(),
         onChanged: ref.read(searchQueryProvider.notifier).set,
         decoration: InputDecoration(
           hintText: 'Search chats',

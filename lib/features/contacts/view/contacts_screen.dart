@@ -47,6 +47,16 @@ class ContactsScreen extends ConsumerStatefulWidget {
 class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   String _query = '';
 
+  /// Let go of when the user taps anywhere else, e.g. a contact, so the
+  /// keyboard doesn't come back when their chat is closed.
+  final _searchFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final contacts = ref.watch(contactsProvider);
@@ -140,6 +150,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
             return Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
               child: TextField(
+                focusNode: _searchFocus,
+                onTapOutside: (_) => _searchFocus.unfocus(),
                 onChanged: (value) => setState(() => _query = value),
                 decoration: const InputDecoration(
                   hintText: 'Search contacts',

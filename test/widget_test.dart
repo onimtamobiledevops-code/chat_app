@@ -4479,6 +4479,34 @@ void main() {
     expect(tile('Kasun Silva'), findsNothing);
   });
 
+  testWidgets('the keyboard goes when a chat is closed, also after searching '
+      'the chat list', (tester) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    final search = find.widgetWithText(TextField, 'Search chats');
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await tester.tap(find.text('Nimali Perera').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField).last);
+    await tester.enterText(find.byType(TextField).last, 'Hello');
+    await tester.pump(); // the mic turns into send
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pump(const Duration(milliseconds: 400)); // sent
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
+    final field = tester.widget<TextField>(search);
+    expect(field.focusNode!.hasFocus, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('a new chat with someone blocked is closed too', (tester) async {
     const nimal = User(id: '+94771234568', name: 'Nimal');
     final chats = DummyChatRepository(DummyChatSource());
