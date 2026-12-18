@@ -456,6 +456,39 @@ E2eeRepository _phone(
   keptKeyringVault: kept ?? MemoryVault(),
 );
 
+/// Sends nothing: keeps each payload, for a chat of [devices] devices.
+class _CountedDevices extends E2eeRepository {
+  _CountedDevices(this.devices)
+    : super(
+        api: ApiClient(),
+        sessionStorage: SessionStorage(),
+        storeVault: MemoryVault(),
+        cacheVault: MemoryVault(),
+      );
+
+  final int devices;
+  final payloads = <Map<String, dynamic>>[];
+
+  @override
+  Future<int> deviceCount(String chatId) async => devices;
+
+  @override
+  Future<SentMessage> send(
+    Account account, {
+    required String chatId,
+    required String messageId,
+    required Map<String, dynamic> payload,
+    String type = 'text',
+    String? replyToMessageId,
+    List<String> attachmentIds = const [],
+    List<String> mentions = const [],
+    bool viewOnce = false,
+  }) async {
+    payloads.add(payload);
+    return SentMessage(messageId, 1, DateTime.now());
+  }
+}
+
 /// What the server does when [userId]'s primary logs out: its keys go,
 /// and the history key it signed is retired.
 void _logOut(FakeServer server, String userId) {
@@ -621,9 +654,14 @@ void main() {
         title: 'Ballys menu',
         siteName: 'Ballys',
         image: Uint8List.fromList([1, 2, 3]),
+        smallImage: Uint8List.fromList([4, 5, 6]),
+        icon: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]),
       ),
     );
+    final fetches = server.deviceFetches;
     await chatsOf(alice, alicePhone).send(FakeServer.chatId, sent);
+    // The chat's devices, asked for once: how many, then who.
+    expect(server.deviceFetches, fetches + 1);
     // Nothing about the link reaches the server in the clear.
     expect(jsonEncode(server.messages.single), isNot(contains('ballys')));
 
@@ -631,6 +669,8 @@ void main() {
     final received = await bobs.fetchMessage(FakeServer.chatId, messageId);
     expect(received?.link?.title, 'Ballys menu');
     expect(received?.link?.image, [1, 2, 3]);
+    expect(received?.link?.icon, [0x89, 0x50, 0x4E, 0x47]);
+    // A chat of 2 devices: the sharp picture.
     expect(await bobPhone.payloadOf(messageId), {
       'text': 'Menu: https://ballys.lk/menu',
       'preview': {
@@ -638,6 +678,7 @@ void main() {
         'title': 'Ballys menu',
         'siteName': 'Ballys',
         'thumbnail': 'data:image/jpeg;base64,AQID',
+        'icon': 'data:image/png;base64,iVBORw==',
       },
     });
 
@@ -652,6 +693,41 @@ void main() {
     final edited = await bobs.fetchMessage(FakeServer.chatId, messageId);
     expect(edited?.text, 'Closed');
     expect(edited?.link, isNull);
+  });
+
+  test("a chat of more than 40 devices gets the link's small picture", () async {
+    for (final (devices, picture) in [(40, 1), (41, 4)]) {
+      final phone = _CountedDevices(devices);
+      final chats = ChatWBeeChatRepository(
+        api: ApiClient(),
+        e2ee: phone,
+        attachments: AttachmentRepository(ApiClient()),
+        account: () => _account(alice),
+      );
+      final sent = await chats.send(
+        FakeServer.chatId,
+        Message(
+          id: 'c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f',
+          text: 'https://ballys.lk',
+          time: DateTime.now(),
+          isMe: true,
+          link: MessageLink(
+            url: 'https://ballys.lk',
+            title: 'Ballys',
+            image: Uint8List.fromList([1, 2, 3]),
+            smallImage: Uint8List.fromList([4, 5, 6]),
+          ),
+        ),
+      );
+      final preview = phone.payloads.single['preview'] as Map;
+      expect(
+        preview['thumbnail'],
+        'data:image/jpeg;base64,${base64Encode([picture, picture + 1, picture + 2])}',
+        reason: '$devices devices',
+      );
+      // Shown here as the others see it.
+      expect(sent.link!.image, [picture, picture + 1, picture + 2]);
+    }
   });
 
   test('a reply without its quote, as ChatWBee Web writes it, says which '

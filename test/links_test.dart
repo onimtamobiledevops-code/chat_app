@@ -147,6 +147,44 @@ void main() {
       expect(asked, hasLength(2));
     });
 
+    test(
+      "prefers the server's sharp copy, and takes the site's icon",
+      () async {
+        final small = Uint8List.fromList([1, 2, 3]);
+        final sharp = Uint8List.fromList([4, 5, 6]);
+        final icon = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 7]);
+        String uri(Uint8List bytes) =>
+            'data:image/jpeg;base64,${base64Encode(bytes)}';
+        final previews = LinkPreviews(
+          api: api({
+            'title': 'News',
+            'image': 'https://a.lk/big.jpg',
+            'thumbnail': uri(small),
+            'large': uri(sharp),
+            'icon': uri(icon),
+          }, []),
+          client: MockClient((_) async => fail('not the website')),
+        );
+        final preview = await previews.of(Uri.parse('https://a.lk/news'));
+        expect(preview!.image, sharp);
+        expect(preview.icon, icon);
+
+        // A sharp one too big to show: the small one.
+        final tooBig = LinkPreviews(
+          api: api({
+            'title': 'News',
+            'thumbnail': uri(small),
+            'large': 'data:image/jpeg;base64,${'A' * 100000}',
+            'icon': 'https://a.lk/favicon.ico',
+          }, []),
+          client: MockClient((_) async => fail('not the website')),
+        );
+        final other = await tooBig.of(Uri.parse('https://a.lk/news'));
+        expect(other!.image, small);
+        expect(other.icon, isNull); // never from an address
+      },
+    );
+
     test("a picture on the API goes with the session token", () async {
       final asked = <http.Request>[];
       final previews = LinkPreviews(

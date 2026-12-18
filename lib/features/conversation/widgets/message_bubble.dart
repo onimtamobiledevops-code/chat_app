@@ -133,6 +133,7 @@ class MessageBubble extends StatelessWidget {
                   description: preview.description,
                   siteName: preview.siteName,
                   image: preview.image,
+                  icon: preview.icon,
                 ),
         );
       },

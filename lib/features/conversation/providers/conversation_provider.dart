@@ -440,7 +440,8 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   /// Shows [text] as sending, then sends it end-to-end encrypted.
   /// [mentions]: the group members picked with "@"; only those still in
   /// [text] are sent. [link]: the preview of a link in it, made on this
-  /// phone; sent without its picture if the message would be too big.
+  /// phone; sent with its small picture, or none, if the message would be
+  /// too big.
   /// With [viewOnce], each recipient can open it a single time, without a
   /// link preview, and this phone doesn't keep it once it's sent
   /// (MOBILE_INTEGRATION §8).
@@ -452,11 +453,10 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     bool viewOnce = false,
   }) async {
     if (viewOnce || (link != null && !link.isFirstIn(text))) link = null;
-    if (link != null &&
-        utf8.encode(text).length + (link.image?.length ?? 0) * 4 / 3 >
-            E2eeRepository.maxPayloadBytes - 8000) {
-      link = link.withoutImage();
-    }
+    link = link?.fitting(
+      utf8.encode(text).length,
+      E2eeRepository.maxPayloadBytes - 8000,
+    );
     final pending = Message(
       id: newUuid(),
       text: text,

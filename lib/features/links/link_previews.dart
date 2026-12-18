@@ -21,12 +21,16 @@ class LinkPreview {
   final String? siteName;
   final Uint8List? image;
 
+  /// The website's small icon.
+  final Uint8List? icon;
+
   const LinkPreview({
     required this.url,
     this.title,
     this.description,
     this.siteName,
     this.image,
+    this.icon,
   });
 }
 
@@ -85,8 +89,11 @@ class LinkPreviews {
       // `null` when the page has nothing to show.
       if (preview is! Map) return null;
       final title = _clean(preview['title']);
-      // The server's own copy, if it could make one; else the website's.
-      var image = dataImage(preview['thumbnail']);
+      // The server's own copy, sharp if it could make one; else the
+      // website's.
+      var image =
+          dataImage(preview['large'], maxLength: MessageLink.maxDataUri) ??
+          dataImage(preview['thumbnail'], maxLength: MessageLink.maxDataUri);
       final imageAt = _clean(preview['image']);
       final imageUrl = imageAt == null ? null : Uri.tryParse(imageAt);
       if (image == null && imageUrl != null) {
@@ -99,6 +106,7 @@ class LinkPreviews {
         description: _clean(preview['description']),
         siteName: _clean(preview['siteName']),
         image: image,
+        icon: dataImage(preview['icon'], maxLength: MessageLink.maxDataUri),
       );
     } on Object catch (e) {
       debugPrint('Link preview failed: $e');

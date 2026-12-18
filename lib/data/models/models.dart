@@ -512,6 +512,13 @@ class LastReaction {
 /// payload (`preview`); whoever receives it asks no one
 /// (MOBILE_INTEGRATION §6 "Link previews").
 class MessageLink {
+  /// The most a received picture or icon may be, as a `data:` address.
+  static const maxDataUri = 100000;
+
+  /// Up to this many devices in the chat, the sharp picture goes; with
+  /// more, the small one, as each device gets its own copy.
+  static const maxDevicesForSharp = 40;
+
   /// The link in the text.
   final String url;
   final String? title;
@@ -520,8 +527,17 @@ class MessageLink {
   /// The website's own name, e.g. "Ballys".
   final String? siteName;
 
-  /// The page's picture, small.
+  /// The page's picture, as sent: sharp (600 px wide), or small for a
+  /// chat with many devices.
   final Uint8List? image;
+
+  /// The same picture small (32 KB as text), kept on the sender's phone
+  /// for a chat with more than [maxDevicesForSharp] devices. Never sent
+  /// beside [image].
+  final Uint8List? smallImage;
+
+  /// The website's small icon.
+  final Uint8List? icon;
 
   MessageLink({
     required this.url,
@@ -529,13 +545,16 @@ class MessageLink {
     this.description,
     this.siteName,
     this.image,
+    this.smallImage,
+    this.icon,
   });
 
   /// The preview in a message's [payload], or `null` if it has none, or
   /// nothing to show, or no link in its text.
   ///
   /// Where it goes is read from the text: the preview's own `url` is only
-  /// what the sender's app claims.
+  /// what the sender's app claims. Only pictures inside the message are
+  /// shown, and none longer than [maxDataUri] characters.
   static MessageLink? fromPayload(Map<String, dynamic>? payload) {
     final text = payload?['text'];
     final preview = payload?['preview'];
@@ -560,7 +579,8 @@ class MessageLink {
       siteName: line(json['siteName']),
       image: identical(json, old) && thumbnail is String
           ? decodeBase64(thumbnail)
-          : dataImage(thumbnail),
+          : dataImage(thumbnail, maxLength: maxDataUri),
+      icon: dataImage(json['icon'], maxLength: maxDataUri),
     );
     return link.title == null && link.image == null ? null : link;
   }
@@ -580,7 +600,13 @@ class MessageLink {
     'description': ?description,
     'siteName': ?siteName,
     if (image case final image?) 'thumbnail': jpegDataUri(image),
+    if (icon case final icon?) 'icon': pictureDataUri(icon),
   };
+
+  /// About how many characters the pictures add to a message.
+  int get pictureLength =>
+      (image == null ? 0 : dataUriLength(image!.length)) +
+      (icon == null ? 0 : dataUriLength(icon!.length));
 
   Uri get uri => Uri.parse(url);
 
@@ -592,12 +618,42 @@ class MessageLink {
       ? null
       : pictureSize(image!);
 
-  /// Wide enough to show across the top of the bubble, as WhatsApp shows
-  /// a news story's photo; else small, beside the title.
-  bool get isWide {
-    final size = imageSize;
-    return size != null && size.width >= 200 && size.width >= size.height * 1.3;
+  /// As it fits in a message with [textBytes] of text and at most
+  /// [maxBytes] in all: with the sharp picture, else the small one, else
+  /// none, else not even the icon.
+  MessageLink fitting(int textBytes, int maxBytes) {
+    bool fits(MessageLink link) => textBytes + link.pictureLength <= maxBytes;
+    if (fits(this)) return this;
+    final small = withSmallImage();
+    if (small.image != null && fits(small)) return small;
+    final bare = withoutImage();
+    return fits(bare)
+        ? bare
+        : MessageLink(
+            url: url,
+            title: title,
+            description: description,
+            siteName: siteName,
+          );
   }
+
+  /// As it goes to a chat of [devices] devices: with more than
+  /// [maxDevicesForSharp], the small picture (MOBILE_INTEGRATION §6).
+  MessageLink forDevices(int devices) =>
+      devices <= maxDevicesForSharp || smallImage == null
+      ? this
+      : withSmallImage();
+
+  /// With the small picture in place of the sharp one, e.g. for a chat of
+  /// many devices, or when the message would be too big.
+  MessageLink withSmallImage() => MessageLink(
+    url: url,
+    title: title,
+    description: description,
+    siteName: siteName,
+    image: smallImage,
+    icon: icon,
+  );
 
   /// Without the picture, e.g. when the message would be too big with it.
   MessageLink withoutImage() => MessageLink(
@@ -605,6 +661,7 @@ class MessageLink {
     title: title,
     description: description,
     siteName: siteName,
+    icon: icon,
   );
 }
 
@@ -1124,6 +1181,7 @@ class Message {
     bool? isEdited,
     List<Reaction>? reactions,
     List<Mention>? mentions,
+    MessageLink? link,
     bool dropLink = false,
     ViewOnce? viewOnce,
   }) => Message(
@@ -1144,7 +1202,7 @@ class Message {
     reactions: reactions ?? this.reactions,
     mentions: mentions ?? this.mentions,
     albumId: albumId,
-    link: dropLink ? null : link,
+    link: dropLink ? null : link ?? this.link,
     systemEvent: systemEvent,
     callKey: callKey,
     viewOnce: viewOnce ?? this.viewOnce,

@@ -46,6 +46,7 @@ import 'package:chat_app/features/conversation/widgets/message_input.dart';
 import 'package:chat_app/features/conversation/widgets/view_once.dart';
 import 'package:chat_app/features/conversation/widgets/swipe_to_reply.dart';
 import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
+import 'package:chat_app/features/conversation/widgets/link_preview_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
 import 'package:chat_app/features/groups/view/group_info_screen.dart';
 import 'package:chat_app/features/presence/presence.dart';
@@ -1775,7 +1776,8 @@ void main() {
 
     await typeAndWait('Menu https://ballys.lk/menu');
     expect(find.text('Ballys menu'), findsOneWidget);
-    expect(asked, ['https://ballys.lk/menu']);
+    // The page once, and its icon: here a page too, so none.
+    expect(asked, ['https://ballys.lk/menu', 'https://ballys.lk/favicon.ico']);
     await tester.tap(find.byIcon(Icons.send_rounded));
     await tester.pump();
     expect(sent.single.$1, 'Menu https://ballys.lk/menu');
@@ -1792,6 +1794,40 @@ void main() {
     await tester.pump();
     expect(sent.last.$1, 'Again https://ballys.lk/menu');
     expect(sent.last.$2, isNull);
+  });
+
+  testWidgets("a long message goes with its link's small picture, or none, "
+      'to fit', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Nimali Perera').last);
+    await tester.pumpAndSettle();
+    final screen = tester.widget<ChatScreen>(find.byType(ChatScreen));
+    final conversation = ProviderScope.containerOf(
+      tester.element(find.byType(ChatScreen)),
+    ).read(conversationProvider(screen.chatId).notifier);
+    // A message is at most 172,000 bytes, with room to spare.
+    Future<Uint8List?> sent(int sharp, int small) async {
+      final sending = conversation.send(
+        'https://ballys.lk',
+        link: MessageLink(
+          url: 'https://ballys.lk',
+          title: 'Ballys',
+          image: Uint8List(sharp),
+          smallImage: Uint8List(small),
+        ),
+      );
+      // The fake server's reply takes a moment.
+      await tester.pump(const Duration(seconds: 1));
+      await sending;
+      await tester.pumpAndSettle();
+      return chats.given.last.link!.image;
+    }
+
+    expect((await sent(60000, 20000))!.length, 60000);
+    expect((await sent(150000, 20000))!.length, 20000);
+    expect(await sent(150000, 130000), isNull);
   });
 
   testWidgets('a text can be sent view once: without a link preview, and '
@@ -4903,16 +4939,20 @@ void main() {
               fileName: name,
               size: 2048,
             );
-        Message said({String text = '', MessageAttachment? attachment}) =>
-            Message(
-              id: 'n${++n}',
-              text: text,
-              time: DateTime.now().subtract(Duration(minutes: 200 - n)),
-              isMe: false,
-              senderId: amali.id,
-              cursor: n,
-              attachment: attachment,
-            );
+        Message said({
+          String text = '',
+          MessageAttachment? attachment,
+          MessageLink? link,
+        }) => Message(
+          id: 'n${++n}',
+          text: text,
+          time: DateTime.now().subtract(Duration(minutes: 200 - n)),
+          isMe: false,
+          senderId: amali.id,
+          cursor: n,
+          attachment: attachment,
+          link: link,
+        );
         final chats = DummyChatRepository(DummyChatSource())
           ..serve(const Chat(id: 'a', user: amali), [
             // Long ago: on older pages.
@@ -4921,6 +4961,13 @@ void main() {
             said(attachment: file(AttachmentKind.file, 'Invoice.pdf')),
             said(attachment: file(AttachmentKind.voice, 'voice.m4a')),
             said(text: 'The menu: www.example.com/menu'),
+            said(
+              text: 'Tickets https://ballys.lk/tickets',
+              link: MessageLink(
+                url: 'https://ballys.lk/tickets',
+                title: 'Ballys tickets',
+              ),
+            ),
             for (var i = 0; i < 25; i++) said(text: 'Message $i'),
           ])
           ..pageSize = 10;
@@ -4960,6 +5007,12 @@ void main() {
         expect(find.byKey(const ValueKey('voice-n4')), findsOneWidget);
         await show('Links');
         expect(find.text('https://www.example.com/menu'), findsOneWidget);
+        // A preview, small beside its title in a list.
+        expect(find.text('Ballys tickets'), findsOneWidget);
+        expect(
+          tester.widget<MessageLinkCard>(find.byType(MessageLinkCard)).compact,
+          isTrue,
+        );
         // Each kind in its own tab only.
         expect(find.text('Invoice.pdf'), findsNothing);
 
@@ -4975,7 +5028,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester.widget<Text>(find.byKey(const ValueKey('media-count'))).data,
-          '5',
+          '6',
         );
       });
 

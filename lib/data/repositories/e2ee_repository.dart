@@ -1091,6 +1091,11 @@ class E2eeRepository {
   /// Forgets cached device lists, e.g. after a device or member change.
   void forgetChatDevices() => _chatDevices.clear();
 
+  /// How many devices a message to [chatId] is encrypted for
+  /// (`GET /chats/{chatId}/devices`, kept for the send that follows).
+  Future<int> deviceCount(String chatId) async =>
+      (_chatDevices[chatId] ?? await _fetchChatDevices(chatId)).devices.length;
+
   Future<List<Map<String, dynamic>>> _encryptFor(
     E2eeStore store,
     List<DeviceAddress> devices,

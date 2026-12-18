@@ -257,6 +257,10 @@ void main() {
                   'url': 'https://example.com/elsewhere',
                   'title': 'Opening hours',
                   'description': 'Open all week',
+                  'icon':
+                      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+                      'CAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5E'
+                      'rkJggg==',
                 },
               }),
               200,
@@ -277,6 +281,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(card, findsOneWidget, reason: event);
         expect(find.text('Opening hours'), findsOneWidget);
+        // With the site's icon.
+        expect(find.byKey(const ValueKey('link-icon')), findsOneWidget);
         await tester.tap(card);
         expect(opened, [Uri.parse('https://example.com/hours')]);
         await tester.pumpWidget(const SizedBox());

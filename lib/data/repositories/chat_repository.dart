@@ -636,11 +636,20 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   @override
-  Future<Message> send(String chatId, Message message) async {
+  Future<Message> send(String chatId, Message outgoing) async {
     final account = _account;
-    final attachment = message.attachment;
+    final attachment = outgoing.attachment;
     if (attachment != null && attachment.id == null) {
       throw const ApiException('The file has not been uploaded yet.');
+    }
+    var message = outgoing;
+    // A chat of many devices gets the link's small picture: each device
+    // gets its own copy (MOBILE_INTEGRATION §6 "Link previews").
+    final link = message.link;
+    if (link?.smallImage != null) {
+      message = message.copyWith(
+        link: link!.forDevices(await _e2ee.deviceCount(chatId)),
+      );
     }
     final viewOnce = message.viewOnce != null;
     final sent = await _e2ee.send(

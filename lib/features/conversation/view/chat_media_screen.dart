@@ -721,7 +721,12 @@ class _LinkItem extends ConsumerWidget {
             children: [
               SizedBox(
                 width: double.infinity,
-                child: MessageLinkCard(link: preview, isMe: false, onTap: open),
+                child: MessageLinkCard(
+                  link: preview,
+                  isMe: false,
+                  onTap: open,
+                  compact: true,
+                ),
               ),
               const SizedBox(height: 4),
               GestureDetector(onTap: open, child: address),
