@@ -230,9 +230,62 @@ class FakeCallsRepository extends CallsRepository {
   Future<void> activity(String callId, CallActivity event) async =>
       log.add('activity $callId ${event.event}');
 
+  /// Recents a page of this many at a time, if set; the cursor is where
+  /// the next page starts.
+  int? historyPage;
+  int historyAsked = 0;
+
+  /// Makes asking for an older page fail.
+  Object? olderError;
+
+  /// Holds older pages until completed, if set.
+  Completer<void>? olderHeld;
+
   @override
-  Future<CallHistoryPage> history({int limit = 30, int? before}) async =>
-      CallHistoryPage(recent);
+  Future<CallHistoryPage> history({int limit = 30, int? before}) async {
+    historyAsked++;
+    if (before != null) await olderHeld?.future;
+    final error = olderError;
+    if (before != null && error != null) throw error;
+    final size = historyPage;
+    if (size == null) return CallHistoryPage(recent);
+    final from = before ?? 0;
+    final to = from + size < recent.length ? from + size : recent.length;
+    return CallHistoryPage(
+      recent.sublist(from, to),
+      nextCursor: to < recent.length ? to : null,
+    );
+  }
+
+  /// Each `POST /calls/history/delete`, with its ids.
+  final deletes = <List<String>>[];
+
+  /// Makes the next deletes fail.
+  Object? deleteError;
+
+  /// Makes a delete with any of these calls fail.
+  final failDeletesWith = <String>{};
+
+  /// Holds each delete until completed, if set.
+  Completer<void>? deleteHeld;
+
+  @override
+  Future<int> deleteHistory(List<String> callIds) async {
+    deletes.add(callIds);
+    await deleteHeld?.future;
+    final error =
+        deleteError ??
+        (callIds.any(failDeletesWith.contains)
+            ? const ApiException('Something went wrong', statusCode: 500)
+            : null);
+    if (error != null) throw error;
+    final before = recent.length;
+    recent = [
+      for (final call in recent)
+        if (!callIds.contains(call.callId)) call,
+    ];
+    return before - recent.length;
+  }
 
   @override
   Future<CallInfo?> activeCall(String chatId) async => running;

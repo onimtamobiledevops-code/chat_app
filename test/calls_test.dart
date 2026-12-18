@@ -1170,6 +1170,18 @@ void main() {
       expect(group.isMissed, isFalse);
     });
 
+    test("calls are taken off the user's Recents in one request", () async {
+      final requests = <String>[];
+      final calls = repository((request) async {
+        requests.add('${request.method} ${request.url.path} ${request.body}');
+        return json({'success': true, 'deleted': 2});
+      });
+      expect(await calls.deleteHistory(['c1', 'c 2']), 2);
+      expect(requests, [
+        'POST /api/calls/history/delete {"callIds":["c1","c 2"]}',
+      ]);
+    });
+
     test("a chat's running call", () async {
       final calls = repository(
         (_) async => json({

@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/models/call_models.dart';
@@ -22,6 +25,15 @@ class CallHistoryNotifier extends AsyncNotifier<CallHistory>
 
   CallsRepository get _calls => ref.read(callsRepositoryProvider);
 
+  /// Calls deleted, or being deleted: kept out of what the server says
+  /// meanwhile, which may be from before.
+  final _gone = <String>{};
+
+  List<CallLogEntry> _without(Iterable<CallLogEntry> calls) => [
+    for (final call in calls)
+      if (!_gone.contains(call.callId)) call,
+  ];
+
   @override
   CallHistory get nothing => const CallHistory([]);
 
@@ -39,7 +51,7 @@ class CallHistoryNotifier extends AsyncNotifier<CallHistory>
   @override
   Future<CallHistory> fetch() async {
     final page = await _calls.history(limit: pageSize);
-    return CallHistory(page.calls, nextCursor: page.nextCursor);
+    return CallHistory(_without(page.calls), nextCursor: page.nextCursor);
   }
 
   static bool _isLive(CallPhase? phase) =>
@@ -54,18 +66,84 @@ class CallHistoryNotifier extends AsyncNotifier<CallHistory>
     try {
       final page = await _calls.history(limit: pageSize, before: cursor);
       if (!isStill(asked)) return;
-      final seen = {for (final call in current.calls) call.callId};
+      // As it is now: some may have been deleted meanwhile.
+      final now = shown ?? current;
+      final seen = {for (final call in now.calls) call.callId};
       show(
         CallHistory([
-          ...current.calls,
-          for (final call in page.calls)
+          ..._without(now.calls),
+          for (final call in _without(page.calls))
             if (!seen.contains(call.callId)) call,
         ], nextCursor: page.nextCursor),
       );
     } on Object {
-      if (isStill(asked)) show(CallHistory(current.calls, nextCursor: cursor));
+      if (isStill(asked)) {
+        show(CallHistory((shown ?? current).calls, nextCursor: cursor));
+      }
       rethrow;
     }
+  }
+
+  /// Takes [callIds] off the user's Recents, on all their devices
+  /// (MOBILE_INTEGRATION §11 "Deleting calls from Recents"), as few
+  /// requests as can be. They go from the list at once; those that couldn't
+  /// be deleted come back in their place, and are returned.
+  Future<List<String>> delete(Iterable<String> callIds) async {
+    final ids = [
+      for (final id in callIds.toSet())
+        if (!_gone.contains(id)) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final asked = session;
+    final before = shown;
+    final taken = [
+      for (final call in before?.calls ?? const <CallLogEntry>[])
+        if (ids.contains(call.callId)) call,
+    ];
+    _gone.addAll(ids);
+    if (before != null) {
+      show(
+        CallHistory(
+          _without(before.calls),
+          nextCursor: before.nextCursor,
+          loadingMore: before.loadingMore,
+        ),
+      );
+    }
+    final failed = <String>[];
+    for (var i = 0; i < ids.length; i += CallsRepository.deleteAtOnce) {
+      final some = ids.sublist(
+        i,
+        math.min(i + CallsRepository.deleteAtOnce, ids.length),
+      );
+      try {
+        await _calls.deleteHistory(some);
+      } on Object catch (e) {
+        debugPrint('Deleting ${some.length} calls failed: $e');
+        failed.addAll(some);
+      }
+    }
+    if (failed.isEmpty) return const [];
+    _gone.removeAll(failed);
+    final now = shown;
+    if (isStill(asked) && now != null) {
+      final calls = [...now.calls];
+      for (final call in taken) {
+        if (!failed.contains(call.callId)) continue;
+        if (calls.any((c) => c.callId == call.callId)) continue;
+        // Newest first.
+        final at = calls.indexWhere((c) => c.time.isBefore(call.time));
+        calls.insert(at < 0 ? calls.length : at, call);
+      }
+      show(
+        CallHistory(
+          calls,
+          nextCursor: now.nextCursor,
+          loadingMore: now.loadingMore,
+        ),
+      );
+    }
+    return failed;
   }
 }
 

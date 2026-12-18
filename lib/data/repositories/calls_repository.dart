@@ -115,6 +115,21 @@ class CallsRepository {
     );
   }
 
+  /// Most calls [deleteHistory] takes at once.
+  static const deleteAtOnce = 200;
+
+  /// Takes [callIds] off this user's Recents, on every device; the others
+  /// in the calls keep theirs (MOBILE_INTEGRATION §11 "Deleting calls from
+  /// Recents"). At most [deleteAtOnce]. Returns how many went.
+  Future<int> deleteHistory(List<String> callIds) async {
+    assert(callIds.isNotEmpty && callIds.length <= deleteAtOnce);
+    final body = await _api.post(
+      '/calls/history/delete',
+      body: {'callIds': callIds},
+    );
+    return (body['deleted'] as num?)?.toInt() ?? 0;
+  }
+
   /// The chat's ringing or ongoing call, if any.
   Future<CallInfo?> activeCall(String chatId) async {
     final body = await _api.get('/chats/${pathSegment(chatId)}/active-call');

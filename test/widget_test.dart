@@ -7580,6 +7580,428 @@ void main() {
     });
   });
 
+  group('deleting calls from Recents (MOBILE_INTEGRATION §11)', () {
+    CallLogEntry call(String id, String name, int minutesAgo) => CallLogEntry(
+      callId: id,
+      chatId: 'chat-$id',
+      time: DateTime.now().subtract(Duration(minutes: minutesAgo)),
+      others: [User(id: 'u-$name', name: name)],
+    );
+    FakeCallsRepository serving() => FakeCallsRepository()
+      ..recent = [
+        call('k1', 'Kasun Silva', 5),
+        call('n1', 'Nimali Perera', 10),
+        call('k2', 'Kasun Silva', 15),
+        call('r1', 'Ruwan Jayasinghe', 20),
+      ];
+
+    Future<void> openCalls(
+      WidgetTester tester,
+      FakeCallsRepository calls,
+    ) async {
+      await _pumpApp(tester, calls: calls);
+      await _login(tester);
+      await tester.tap(find.text('Calls'));
+      // With older calls to come, a spinner turns at the end.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    Finder swipeable(String id) => find.byKey(ValueKey('call-$id'));
+    Finder tick(String id) => find.byKey(ValueKey('tick-$id'));
+    Finder row(String id) =>
+        find.ancestor(of: tick(id), matching: find.byType(ListTile));
+    bool ticked(WidgetTester tester, String id) =>
+        tester.widget<Icon>(tick(id)).icon == Icons.check_circle_rounded;
+    final count = find.byKey(const ValueKey('selected-count'));
+    String counted(WidgetTester tester) => tester.widget<Text>(count).data!;
+    final bar = find.byKey(const ValueKey('calls-select-bar'));
+    final deleteButton = find.byKey(const ValueKey('delete-selected'));
+    final confirm = find.widgetWithText(TextButton, 'Delete');
+    final selectAll = find.widgetWithText(TextButton, 'Select all');
+    List<String> listed(WidgetTester tester) => [
+      for (final call in _container(
+        tester,
+      ).read(callHistoryProvider).requireValue.calls)
+        call.callId,
+    ];
+
+    Future<void> swipe(WidgetTester tester, String id) async {
+      await tester.drag(swipeable(id), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> menu(WidgetTester tester, String name, String choice) async {
+      await tester.longPress(find.text(name).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a call is swiped away after asking, for the user only', (
+      tester,
+    ) async {
+      final calls = serving();
+      await openCalls(tester, calls);
+      await swipe(tester, 'k1');
+      expect(find.text('Delete this call?'), findsOneWidget);
+      expect(
+        find.text(
+          "It's removed from your Recents on all your devices. "
+          'Others keep it in theirs.',
+        ),
+        findsOneWidget,
+      );
+      // Not yet: it comes back.
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(swipeable('k1'), findsOneWidget);
+      expect(calls.deletes, isEmpty);
+
+      await swipe(tester, 'k1');
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes, [
+        ['k1'],
+      ]);
+      expect(swipeable('k1'), findsNothing);
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+      expect(find.byType(SnackBar), findsNothing);
+
+      // It isn't on the server's list again.
+      await _container(tester).read(callHistoryProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+
+      // One that couldn't be deleted comes back where it was.
+      calls.deleteError = const ApiException("Can't reach ChatWBee.");
+      await swipe(tester, 'k2');
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+      expect(
+        find.text("1 call couldn't be deleted. Try again."),
+        findsOneWidget,
+      );
+      expect(bar, findsNothing); // nothing was being chosen
+
+      // And again.
+      await tester.drag(
+        find.byKey(const ValueKey('call-k2-1')),
+        const Offset(-600, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+      calls.deleteError = null;
+      await tester.drag(
+        find.byKey(const ValueKey('call-k2-2')),
+        const Offset(-600, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'r1']);
+    });
+
+    testWidgets("a call's menu deletes it, or starts choosing several, "
+        'deleted in one request after asking', (tester) async {
+      final calls = serving();
+      await openCalls(tester, calls);
+      await tester.longPress(find.text('Nimali Perera'));
+      await tester.pumpAndSettle();
+      expect(find.text('Select'), findsOneWidget);
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete this call?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes, [
+        ['n1'],
+      ]);
+      expect(find.text('Nimali Perera'), findsNothing);
+
+      await menu(tester, 'Ruwan Jayasinghe', 'Select');
+      expect(bar, findsOneWidget);
+      expect(counted(tester), '1 selected');
+      expect(ticked(tester, 'r1'), isTrue);
+      expect(ticked(tester, 'k1'), isFalse);
+      expect(find.byTooltip('Voice call'), findsNothing);
+      expect(swipeable('r1'), findsNothing); // no swiping meanwhile
+
+      // Anywhere on the row: its name, its picture, its tick.
+      await tester.tap(row('k2'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '2 selected');
+      await tester.tap(
+        find.descendant(of: row('k1'), matching: find.byType(Avatar)),
+      );
+      await tester.pumpAndSettle();
+      expect(counted(tester), '3 selected');
+      expect(find.byType(Dialog), findsNothing); // no picture opened
+      await tester.tap(tick('k1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '2 selected');
+      expect(ticked(tester, 'k1'), isFalse);
+      Color? tint(String id) => tester.widget<ListTile>(row(id)).tileColor;
+      expect(tint('k1'), isNull);
+      expect(tint('k2'), isNotNull);
+      // A long press ticks too, without the menu.
+      await tester.longPress(row('k1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Select'), findsNothing);
+      expect(counted(tester), '3 selected');
+      expect(selectAll, findsOneWidget);
+      expect(tester.widget<TextButton>(selectAll).onPressed, isNull);
+
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 3 calls?'), findsOneWidget);
+      expect(
+        find.text(
+          "They're removed from your Recents on all your devices. "
+          'Others keep them in theirs.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+      await tester.pumpAndSettle();
+      expect(calls.deletes, hasLength(1));
+      expect(counted(tester), '3 selected');
+
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes.last, ['k1', 'k2', 'r1']);
+      expect(bar, findsNothing);
+      expect(find.text('No calls yet'), findsOneWidget);
+    });
+
+    testWidgets('none ticked, there is nothing to delete', (tester) async {
+      await openCalls(tester, serving());
+      await menu(tester, 'Ruwan Jayasinghe', 'Select');
+      await tester.tap(row('r1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '0 selected');
+      expect(tester.widget<IconButton>(deleteButton).onPressed, isNull);
+      await tester.tap(selectAll);
+      await tester.pumpAndSettle();
+      expect(counted(tester), '4 selected');
+      expect(tester.widget<IconButton>(deleteButton).onPressed, isNotNull);
+    });
+
+    testWidgets('Cancel and Back leave choosing without deleting', (
+      tester,
+    ) async {
+      final calls = serving();
+      await openCalls(tester, calls);
+      await menu(tester, 'Ruwan Jayasinghe', 'Select');
+      await tester.tap(find.byTooltip('Cancel'));
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(tick('r1'), findsNothing);
+      expect(find.byTooltip('Voice call'), findsNWidgets(4));
+
+      await menu(tester, 'Nimali Perera', 'Select');
+      await tester.binding.handlePopRoute(); // Android's back
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(find.text('Nimali Perera'), findsOneWidget);
+      expect(calls.deletes, isEmpty);
+      // Choosing again starts afresh.
+      await menu(tester, 'Ruwan Jayasinghe', 'Select');
+      expect(counted(tester), '1 selected');
+      expect(ticked(tester, 'n1'), isFalse);
+    });
+
+    testWidgets('a search by name finds calls; "Select all" takes only those '
+        'found', (tester) async {
+      final calls = serving();
+      await openCalls(tester, calls);
+      final search = find.byKey(const ValueKey('calls-search'));
+      await tester.enterText(search, 'KASUN'); // any case
+      await tester.pumpAndSettle();
+      expect(find.text('Kasun Silva'), findsNWidgets(2));
+      expect(find.text('Nimali Perera'), findsNothing);
+      expect(find.text('Ruwan Jayasinghe'), findsNothing);
+
+      await menu(tester, 'Kasun Silva', 'Select');
+      expect(counted(tester), '1 selected');
+      await tester.tap(selectAll);
+      await tester.pumpAndSettle();
+      expect(counted(tester), '2 selected');
+      expect(tester.widget<TextButton>(selectAll).onPressed, isNull);
+
+      // The search changes; what's ticked stays ticked.
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nimali Perera'), findsOneWidget);
+      expect(ticked(tester, 'n1'), isFalse);
+      expect(ticked(tester, 'k2'), isTrue);
+      expect(counted(tester), '2 selected');
+      expect(tester.widget<TextButton>(selectAll).onPressed, isNotNull);
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 2 calls?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes, [
+        ['k1', 'k2'],
+      ]);
+
+      await tester.enterText(search, 'Dilini');
+      await tester.pumpAndSettle();
+      expect(find.text('No calls found'), findsOneWidget);
+      expect(find.text('No calls with "Dilini".'), findsOneWidget);
+    });
+
+    testWidgets('a search looks through older calls too', (tester) async {
+      final calls = FakeCallsRepository()
+        ..historyPage = 2
+        ..recent = [
+          for (var i = 1; i <= 6; i++) call('c$i', 'Caller $i', i * 10),
+          call('d1', 'Dilini Fernando', 100),
+        ];
+      await openCalls(tester, calls);
+      expect(find.text('Caller 1'), findsOneWidget);
+      expect(find.text('Dilini Fernando'), findsNothing);
+      final asked = calls.historyAsked;
+
+      calls.olderError = const ApiException("Can't reach ChatWBee.");
+      final search = find.byKey(const ValueKey('calls-search'));
+      await tester.enterText(search, 'dilini');
+      await tester.pumpAndSettle();
+      expect(calls.historyAsked, asked + 1);
+      expect(find.text('Dilini Fernando'), findsNothing);
+      final again = find.widgetWithText(TextButton, 'Search older calls');
+      expect(again, findsOneWidget);
+
+      calls.olderError = null;
+      await tester.tap(again);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Dilini Fernando'), findsOneWidget);
+      expect(calls.historyAsked, asked + 4); // a page at a time, to the end
+      expect(again, findsNothing);
+    });
+
+    testWidgets("those that couldn't be deleted come back, still ticked; "
+        'more than 200 go in several requests', (tester) async {
+      final calls = FakeCallsRepository()
+        ..recent = [for (var i = 1; i <= 250; i++) call('c$i', 'Caller $i', i)]
+        ..failDeletesWith.add('c210');
+      await openCalls(tester, calls);
+      await menu(tester, 'Caller 1', 'Select');
+      await tester.tap(selectAll);
+      await tester.pumpAndSettle();
+      expect(counted(tester), '250 selected');
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 250 calls?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes.map((ids) => ids.length), [200, 50]);
+      expect(listed(tester), [for (var i = 201; i <= 250; i++) 'c$i']);
+      expect(
+        find.text("50 calls couldn't be deleted. Try again."),
+        findsOneWidget,
+      );
+      expect(counted(tester), '50 selected');
+      expect(ticked(tester, 'c201'), isTrue);
+
+      calls.failDeletesWith.clear();
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 50 calls?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(calls.deletes.last, hasLength(50));
+      expect(bar, findsNothing);
+      expect(find.text('No calls yet'), findsOneWidget);
+    });
+
+    testWidgets('one being deleted stays gone when the list is read again '
+        'meanwhile', (tester) async {
+      final calls = serving()..deleteHeld = Completer<void>();
+      await openCalls(tester, calls);
+      await swipe(tester, 'k1');
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(swipeable('k1'), findsNothing);
+
+      // The server still has it.
+      await _container(tester).read(callHistoryProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+      calls.deleteHeld!.complete();
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+    });
+
+    testWidgets('one being deleted that moved to an older page stays gone', (
+      tester,
+    ) async {
+      final calls = serving()
+        ..historyPage = 2
+        ..deleteHeld = Completer<void>();
+      await openCalls(tester, calls);
+      expect(listed(tester), ['k1', 'n1']);
+      final notifier = _container(tester).read(callHistoryProvider.notifier);
+      unawaited(notifier.delete(['n1']));
+      // A new call pushes it onto the next page, still on the server.
+      calls.recent = [call('x1', 'Dilini Fernando', 1), ...calls.recent];
+      await notifier.refresh();
+      expect(listed(tester), ['x1', 'k1']);
+      await notifier.loadMore();
+      await tester.pump();
+      expect(listed(tester), ['x1', 'k1', 'k2']);
+      calls.deleteHeld!.complete();
+      await tester.pump();
+    });
+
+    testWidgets('a call that joins the list while older ones load stays', (
+      tester,
+    ) async {
+      final calls = serving()
+        ..historyPage = 2
+        ..olderHeld = Completer<void>();
+      await openCalls(tester, calls);
+      final notifier = _container(tester).read(callHistoryProvider.notifier);
+      final older = notifier.loadMore();
+      calls.recent = [call('x1', 'Dilini Fernando', 1), ...calls.recent];
+      final refreshed = notifier.refresh();
+      await tester.pump();
+      calls.olderHeld!.complete();
+      await older;
+      await refreshed;
+      await tester.pump();
+      expect(listed(tester).first, 'x1');
+      expect(listed(tester), containsAllInOrder(['x1', 'k1']));
+    });
+
+    testWidgets('older calls loaded meanwhile leave out one being deleted', (
+      tester,
+    ) async {
+      final calls = serving()
+        ..historyPage = 2
+        ..deleteHeld = Completer<void>();
+      await openCalls(tester, calls);
+      expect(listed(tester), ['k1', 'n1']);
+      final notifier = _container(tester).read(callHistoryProvider.notifier);
+      final older = notifier.loadMore();
+      unawaited(notifier.delete(['k1']));
+      await older;
+      await tester.pump();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+      calls.deleteHeld!.complete();
+      await tester.pumpAndSettle();
+      expect(listed(tester), ['n1', 'k2', 'r1']);
+    });
+  });
+
   group('statuses', () {
     Future<void> login(
       WidgetTester tester,
