@@ -81,9 +81,9 @@ class _MarkPainter extends CustomPainter {
       old.color != color || old.opened != opened;
 }
 
-/// A view once message in the chat, as on WhatsApp: its mark and what it
-/// is ("Photo"), or "Opened". Never its content: someone else's opens full
-/// screen when tapped, once.
+/// A view once message in the chat, as on WhatsApp: one line with its
+/// mark and what it is ("Photo"), or "Opened", then the time. Never its
+/// content: someone else's opens full screen when tapped, once.
 class ViewOnceCard extends StatefulWidget {
   final Message message;
   final Color textColor;
@@ -134,69 +134,42 @@ class _ViewOnceCardState extends State<ViewOnceCard> {
         : message.isMe
         ? Colors.white
         : primary;
-    final kind = viewOnce.label.toLowerCase();
-    final (title, subtitle) = opened
-        ? ('Opened', 'View once $kind')
-        : message.isMe
-        ? (viewOnce.label, 'View once')
-        : (viewOnce.label, 'Tap to view once');
-
-    final card = Padding(
-      padding: const EdgeInsets.fromLTRB(4, 2, 2, 0),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox.square(
-                dimension: 34,
-                child: Center(
-                  child: _opening
-                      ? SizedBox.square(
-                          dimension: 22,
-                          child: CircularProgressIndicator(
-                            key: const ValueKey('view-once-opening'),
-                            strokeWidth: 2.4,
-                            color: markColor,
-                          ),
-                        )
-                      : ViewOnceMark(
-                          size: 28,
-                          color: markColor,
-                          opened: opened,
-                        ),
+    final card = Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        SizedBox.square(
+          dimension: 22,
+          child: _opening
+              ? Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: CircularProgressIndicator(
+                    key: const ValueKey('view-once-opening'),
+                    strokeWidth: 2,
+                    color: markColor,
+                  ),
+                )
+              : ViewOnceMark(
+                  key: const ValueKey('view-once-mark'),
+                  size: 22,
+                  color: markColor,
+                  opened: opened,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: opened ? widget.metaColor : widget.textColor,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        fontStyle: opened ? FontStyle.italic : null,
-                      ),
-                    ),
-                    Text(
-                      _opening ? 'Opening…' : subtitle,
-                      style: TextStyle(color: widget.metaColor, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 24),
-            ],
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            opened ? 'Opened' : viewOnce.label,
+            style: TextStyle(
+              color: opened ? widget.metaColor : widget.textColor,
+              fontSize: 15,
+              fontWeight: opened ? null : FontWeight.w500,
+            ),
           ),
-          widget.meta,
-        ],
-      ),
+        ),
+        const SizedBox(width: 12),
+        Padding(padding: const EdgeInsets.only(bottom: 1), child: widget.meta),
+      ],
     );
 
     return Semantics(
@@ -209,10 +182,7 @@ class _ViewOnceCardState extends State<ViewOnceCard> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: canOpen ? _open : null,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 180),
-          child: card,
-        ),
+        child: card,
       ),
     );
   }

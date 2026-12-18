@@ -6806,14 +6806,35 @@ void main() {
       final bubble = find.byKey(const ValueKey('view-once-v'));
       Finder inBubble(String text) =>
           find.descendant(of: bubble, matching: find.text(text));
+      // What a screen reader says for it.
+      Finder labelled(String label) => find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == label,
+      );
+      // One line, as on WhatsApp: the mark, what it is, the time.
       expect(inBubble('Photo'), findsOneWidget);
-      expect(inBubble('Tap to view once'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: bubble,
+          matching: find.byKey(const ValueKey('view-once-mark')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bubble, matching: labelled('View once photo')),
+        findsOneWidget,
+      );
       expect(photo, findsNothing);
       expect(find.textContaining('Just for'), findsNothing);
 
       await tester.tap(bubble);
       await tester.pump();
-      expect(inBubble('Opening…'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: bubble,
+          matching: find.byKey(const ValueKey('view-once-opening')),
+        ),
+        findsOneWidget,
+      );
       await tester.pumpAndSettle();
       expect(photo, findsOneWidget);
       expect(find.text('Just for you'), findsOneWidget); // its caption
@@ -6837,12 +6858,25 @@ void main() {
       expect(screen.secured, [true, false]);
       expect(chats.viewOnceOpened, ['v']);
       expect(inBubble('Opened'), findsOneWidget);
-      expect(inBubble('View once photo'), findsOneWidget);
+      expect(inBubble('Photo'), findsNothing);
+      expect(
+        find.descendant(
+          of: bubble,
+          matching: labelled('View once photo, opened'),
+        ),
+        findsOneWidget,
+      );
 
       // Only once: an opened one doesn't even ask.
       await tester.tap(bubble);
       await tester.pump();
-      expect(inBubble('Opening…'), findsNothing);
+      expect(
+        find.descendant(
+          of: bubble,
+          matching: find.byKey(const ValueKey('view-once-opening')),
+        ),
+        findsNothing,
+      );
       await tester.pumpAndSettle();
       expect(photo, findsNothing);
       expect(find.text('You already opened this.'), findsNothing);
@@ -6933,7 +6967,7 @@ void main() {
       expect(sent.kind, MessageKind.viewOnce);
       expect(sent.attachment, isNull);
       expect(sent.text, '📷 View once photo');
-      expect(inBubble('View once'), findsOneWidget);
+      expect(inBubble('Photo'), findsOneWidget);
       expect(find.textContaining('secret beach'), findsNothing);
       // The sender can't open it.
       await tester.tap(bubble);
@@ -7000,7 +7034,7 @@ void main() {
       expect(sent.text, 'View once message');
       expect(find.textContaining('4321'), findsNothing);
       expect(
-        find.descendant(of: card, matching: find.text('View once')),
+        find.descendant(of: card, matching: find.text('Message')),
         findsOneWidget,
       );
       final given = chats.given.last;
