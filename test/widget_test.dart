@@ -52,6 +52,8 @@ import 'package:chat_app/features/conversation/widgets/voice_note_view.dart';
 import 'package:chat_app/features/conversation/widgets/link_preview_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/message_bubble.dart';
 import 'package:chat_app/features/conversation/widgets/pinned_bar.dart';
+import 'package:chat_app/features/conversation/widgets/select_mode.dart';
+import 'package:chat_app/features/conversation/widgets/forward_button.dart';
 import 'package:chat_app/features/groups/view/group_info_screen.dart';
 import 'package:chat_app/features/presence/presence.dart';
 import 'package:chat_app/features/presence/presence_heartbeat.dart';
@@ -3267,7 +3269,7 @@ void main() {
     expect(find.text('Reply'), findsOneWidget);
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Delete for everyone'), findsNothing);
-    expect(find.text('Delete for me'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
   });
 
   testWidgets('a message can be deleted for everyone only as long as the '
@@ -3295,7 +3297,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(asked, findsNothing);
     expect(option, findsOneWidget);
-    expect(find.text('Delete for me'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
     await tester.tapAt(const Offset(5, 5)); // close the menu
     await tester.pumpAndSettle();
 
@@ -3465,7 +3467,7 @@ void main() {
         .messages
         .firstWhere((m) => m.id == 'w1');
     expect(quoteOf('w2'), 'New plan');
-    unawaited(notifier.deleteForMe(plan));
+    unawaited(notifier.deleteForMe([plan]));
     await tester.pumpAndSettle(const Duration(seconds: 1));
     expect(quoteOf('w2'), "This message isn't available");
     expect(chats.asked, isEmpty);
@@ -5649,9 +5651,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.longPress(find.text('Wrong chat, sorry'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Delete for me'));
-      await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('delete-selected')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
       await tester.pump(const Duration(milliseconds: 400)); // the list
       await tester.pumpAndSettle();
       expect(lastIn(tester, 'r'), 'See you at six');
@@ -5911,7 +5915,7 @@ void main() {
     await tester.longPress(find.text('We are closed on Friday'));
     await tester.pumpAndSettle();
     expect(find.text('Copy'), findsOneWidget);
-    for (final action in ['Reply', 'Forward', 'Delete for me', '👍']) {
+    for (final action in ['Reply', 'Forward', 'Delete', '👍']) {
       expect(find.text(action), findsNothing);
     }
     await tester.tapAt(const Offset(5, 5)); // close the menu
@@ -6987,7 +6991,9 @@ void main() {
         ..pinned['a'] = ['m40'];
       await open(tester, chats);
       expect(inBar('Message 40'), findsOneWidget);
-      await choose(tester, 'Message 40', 'Delete for me');
+      await choose(tester, 'Message 40', 'Delete');
+      await tester.tap(find.byKey(const ValueKey('delete-selected')));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, 'Delete'));
       await tester.pumpAndSettle();
       expect(said('Message 40'), findsNothing);
@@ -7098,6 +7104,479 @@ void main() {
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(find.text('Message 3'), findsOneWidget);
+    });
+  });
+
+  group('deleting several messages at once (MOBILE_INTEGRATION §7)', () {
+    const amali = User(id: '+94770000041', name: 'Amali Fernando');
+    Message text(int i) => Message(
+      id: 'm$i',
+      text: 'Message $i',
+      time: DateTime.now().subtract(Duration(minutes: 20 - i)),
+      isMe: i.isEven,
+      senderId: i.isEven ? 'me' : amali.id,
+      cursor: i,
+      status: MessageStatus.read,
+    );
+    // Six messages with Amali, the even ones the user's, and a line from
+    // the app that can't be deleted.
+    DummyChatRepository serving() => DummyChatRepository(DummyChatSource())
+      ..serve(const Chat(id: 'a', user: amali), [
+        for (var i = 1; i <= 3; i++) text(i),
+        Message(
+          id: 's1',
+          text: 'Missed voice call',
+          time: DateTime.now().subtract(
+            const Duration(minutes: 16, seconds: 30),
+          ),
+          isMe: false,
+          kind: MessageKind.system,
+          cursor: 30,
+        ),
+        for (var i = 4; i <= 6; i++) text(i),
+      ]);
+
+    Finder said(String text) => find.descendant(
+      of: find.byType(MessageBubble),
+      matching: find.text(text),
+    );
+    Finder row(String text) => find.ancestor(
+      of: find.text(text),
+      matching: find.byType(SelectableRow),
+    );
+    Finder tick(String id) => find.byKey(ValueKey('tick-$id'));
+    bool ticked(WidgetTester tester, String id) =>
+        tester.widget<Icon>(tick(id)).icon == Icons.check_circle_rounded;
+    final count = find.byKey(const ValueKey('selected-count'));
+    String counted(WidgetTester tester) => tester.widget<Text>(count).data!;
+    final deleteButton = find.byKey(const ValueKey('delete-selected'));
+    final confirm = find.widgetWithText(TextButton, 'Delete');
+    List<String> shown(WidgetTester tester) => [
+      for (final m in _container(
+        tester,
+      ).read(conversationProvider('a')).requireValue.messages)
+        m.id,
+    ];
+
+    Future<void> open(WidgetTester tester, DummyChatRepository chats) async {
+      await _pumpApp(tester, chats: chats, attachments: _FakeAttachments());
+      await _login(tester);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+    }
+
+    /// "Delete" in [text]'s menu.
+    Future<void> startWith(WidgetTester tester, String text) async {
+      await tester.longPress(said(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toggle(WidgetTester tester, String text) async {
+      await tester.tap(row(text));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('"Delete" in the menu chooses the message; tapping a row '
+        'anywhere ticks or unticks it, and nothing moves', (tester) async {
+      final chats = serving();
+      await open(tester, chats);
+      final mine = tester.getRect(said('Message 4'));
+      final theirs = tester.getRect(said('Message 3'));
+
+      await tester.longPress(said('Message 6'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete for everyone'), findsOneWidget); // its own
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete for me?'), findsNothing); // not yet asked
+      expect(counted(tester), '1 selected');
+      expect(ticked(tester, 'm6'), isTrue);
+      expect(ticked(tester, 'm5'), isFalse);
+      expect(tick('s1'), findsNothing); // can't be deleted
+      // The bar is in place of the message box.
+      expect(find.byType(MessageInput).hitTestable(), findsNothing);
+      // The user's own bubbles stay put; others' move over for the tick,
+      // keeping their size, so nothing in the list moves up or down.
+      expect(tester.getRect(said('Message 4')), mine);
+      expect(
+        tester.getRect(said('Message 3')),
+        theirs.shift(const Offset(32, 0)),
+      );
+      expect(
+        tester.getTopLeft(tick('m3')).dx,
+        lessThan(tester.getTopLeft(said('Message 3')).dx),
+      );
+
+      // On the bubble, beside it, or on the tick.
+      await toggle(tester, 'Message 5');
+      expect(counted(tester), '2 selected');
+      await tester.tapAt(
+        tester.getRect(row('Message 3')).centerRight - const Offset(4, 0),
+      ); // its empty side
+      await tester.pumpAndSettle();
+      expect(counted(tester), '3 selected');
+      await tester.tap(tick('m2'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '4 selected');
+      await toggle(tester, 'Message 5');
+      expect(counted(tester), '3 selected');
+      expect(ticked(tester, 'm5'), isFalse);
+      Color tint(String text) => tester
+          .widget<ColoredBox>(
+            find
+                .descendant(of: row(text), matching: find.byType(ColoredBox))
+                .first,
+          )
+          .color;
+      expect(tint('Message 6'), isNot(Colors.transparent));
+      expect(tint('Message 5'), Colors.transparent);
+      // A long press ticks too, without the menu.
+      await tester.longPress(row('Message 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reply'), findsNothing);
+      expect(counted(tester), '4 selected');
+      // The app's line can't be.
+      await toggle(tester, 'Missed voice call');
+      expect(counted(tester), '4 selected');
+      // Nothing in a row opens meanwhile.
+      expect(find.byType(ForwardButton), findsNothing);
+      expect(tester.getRect(said('Message 4')), mine);
+      expect(chats.deletedForMe, isEmpty);
+    });
+
+    testWidgets('Delete asks first, then deletes them all, a call each', (
+      tester,
+    ) async {
+      final chats = serving();
+      await open(tester, chats);
+      await startWith(tester, 'Message 6');
+      await toggle(tester, 'Message 3');
+      await toggle(tester, 'Message 5');
+      await toggle(tester, 'Message 5');
+      expect(counted(tester), '2 selected');
+
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 2 messages?'), findsOneWidget);
+      expect(
+        find.text(
+          "They're removed from your view only, on all your devices. "
+          'Others in the chat can still see them.',
+        ),
+        findsOneWidget,
+      );
+      // Not yet.
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+      await tester.pumpAndSettle();
+      expect(chats.deletedForMe, isEmpty);
+      expect(counted(tester), '2 selected');
+
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      final listed = chats.listsAsked;
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(chats.deletedForMe, ['m3', 'm6']);
+      expect(said('Message 3'), findsNothing);
+      expect(said('Message 6'), findsNothing);
+      expect(said('Message 5'), findsOneWidget);
+      expect(count, findsNothing);
+      expect(find.byType(MessageInput).hitTestable(), findsOneWidget);
+      expect(tick('m5'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      // Once, for the newest message left.
+      expect(chats.listsAsked - listed, 1);
+
+      // One by itself says so.
+      await startWith(tester, 'Message 5');
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 1 message?'), findsOneWidget);
+      expect(
+        find.text(
+          "It's removed from your view only, on all your devices. "
+          'Others in the chat can still see it.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(chats.deletedForMe, ['m3', 'm6', 'm5']);
+      await tester.pump(const Duration(seconds: 1)); // the chat list
+    });
+
+    testWidgets('none ticked, there is nothing to delete', (tester) async {
+      final chats = serving();
+      await open(tester, chats);
+      await startWith(tester, 'Message 6');
+      await toggle(tester, 'Message 6');
+      expect(counted(tester), '0 selected');
+      expect(tester.widget<FilledButton>(deleteButton).onPressed, isNull);
+      await toggle(tester, 'Message 4');
+      expect(tester.widget<FilledButton>(deleteButton).onPressed, isNotNull);
+    });
+
+    testWidgets('Cancel and Back leave without deleting, and what was typed '
+        'stays', (tester) async {
+      final chats = serving();
+      await open(tester, chats);
+      await tester.enterText(find.byType(TextField), 'Half typed');
+      await tester.pumpAndSettle();
+      await startWith(tester, 'Message 6');
+      expect(count, findsOneWidget);
+      // The keyboard goes.
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(
+                of: find.byType(MessageInput),
+                matching: find.byType(EditableText),
+              ),
+            )
+            .focusNode
+            .hasFocus,
+        isFalse,
+      );
+
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(count, findsNothing);
+      expect(tick('m6'), findsNothing);
+      expect(find.text('Half typed'), findsOneWidget);
+
+      await startWith(tester, 'Message 6');
+      await toggle(tester, 'Message 5');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(count, findsNothing);
+      expect(find.text('Half typed'), findsOneWidget);
+      // Choosing again starts afresh.
+      await startWith(tester, 'Message 4');
+      expect(counted(tester), '1 selected');
+      expect(ticked(tester, 'm6'), isFalse);
+      await tester.binding.handlePopRoute(); // Android's back
+      await tester.pumpAndSettle();
+      expect(count, findsNothing);
+      expect(chats.deletedForMe, isEmpty);
+      expect(said('Message 6'), findsOneWidget);
+
+      // Back then leaves the chat.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsNothing);
+    });
+
+    testWidgets('an album is one choice: its photos are ticked and deleted '
+        'together', (tester) async {
+      Message photo(String id, int at, {String? album = 'album'}) => Message(
+        id: id,
+        text: '',
+        time: DateTime.now().subtract(Duration(minutes: 10 - at)),
+        isMe: true,
+        albumId: album,
+        cursor: 10 + at,
+        status: MessageStatus.read,
+        attachment: MessageAttachment(
+          kind: AttachmentKind.image,
+          id: 'a-$id',
+          url: '/uploads/$id',
+          key: 'key',
+          digest: 'digest',
+          fileName: '$id.jpg',
+          size: 1000,
+        ),
+      );
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          text(1),
+          photo('p1', 1),
+          photo('p2', 2),
+          photo('p3', 3),
+          photo('q1', 4, album: null),
+        ]);
+      await open(tester, chats);
+      final forward = find.byType(ForwardButton);
+      expect(forward, findsNWidgets(2)); // the album's, and the photo's
+      await tester.longPress(find.byKey(const ValueKey('album-p2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '3 selected');
+      expect(tick('p1'), findsOneWidget); // one for the album
+      expect(tick('p2'), findsNothing);
+      expect(ticked(tester, 'p1'), isTrue);
+      expect(ticked(tester, 'q1'), isFalse);
+      expect(forward, findsNothing); // nothing opens meanwhile
+
+      await tester.tap(tick('p1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '0 selected');
+      await tester.tap(tick('p1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '3 selected');
+      await toggle(tester, 'Message 1');
+      expect(counted(tester), '4 selected');
+
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 4 messages?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(chats.deletedForMe, ['m1', 'p1', 'p2', 'p3']);
+      expect(find.byType(AlbumBubble), findsNothing);
+      expect(forward, findsOneWidget);
+      await tester.pump(const Duration(seconds: 1)); // the chat list
+    });
+
+    testWidgets('a photo joining a ticked album leaves it unticked, until '
+        'it is tapped', (tester) async {
+      Message photo(String id, int at) => Message(
+        id: id,
+        text: '',
+        time: DateTime.now().subtract(Duration(minutes: 10 - at)),
+        isMe: false,
+        senderId: amali.id,
+        albumId: 'album',
+        cursor: 10 + at,
+        status: MessageStatus.read,
+        attachment: MessageAttachment(
+          kind: AttachmentKind.image,
+          id: 'a-$id',
+          url: '/uploads/$id',
+          key: 'key',
+          digest: 'digest',
+          fileName: '$id.jpg',
+          size: 1000,
+        ),
+      );
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          text(1),
+          photo('p1', 1),
+          photo('p2', 2),
+        ]);
+      await open(tester, chats);
+      await tester.longPress(find.byKey(const ValueKey('album-p1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(ticked(tester, 'p1'), isTrue);
+
+      // Still coming in.
+      chats.receive('a', photo('p3', 3));
+      await tester.pump(const Duration(seconds: 5)); // caught up
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AlbumBubble>(find.byType(AlbumBubble)).messages,
+        hasLength(3),
+      );
+      expect(counted(tester), '2 selected');
+      expect(ticked(tester, 'p1'), isFalse);
+      await tester.tap(tick('p1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '3 selected');
+      expect(ticked(tester, 'p1'), isTrue);
+      await tester.tap(tick('p1'));
+      await tester.pumpAndSettle();
+      expect(counted(tester), '0 selected');
+    });
+
+    testWidgets("those that couldn't be deleted come back in their place, "
+        'still ticked, and the user is told how many', (tester) async {
+      final chats = serving()..deleteForMeErrors.addAll(['m3', 'm4']);
+      await open(tester, chats);
+      await startWith(tester, 'Message 3');
+      await toggle(tester, 'Message 4');
+      await toggle(tester, 'Message 6');
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      final listed = chats.listsAsked;
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(chats.deletedForMe, ['m3', 'm4', 'm6']);
+      expect(shown(tester), ['m1', 'm2', 'm3', 's1', 'm4', 'm5']);
+      expect(
+        find.text("2 messages couldn't be deleted. Try again."),
+        findsOneWidget,
+      );
+      // Above the bar, so Delete can be tapped again.
+      expect(
+        tester
+            .getRect(find.text("2 messages couldn't be deleted. Try again."))
+            .bottom,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(const ValueKey('selection-bar'))).top,
+        ),
+      );
+      expect(counted(tester), '2 selected');
+      expect(ticked(tester, 'm3'), isTrue);
+      expect(ticked(tester, 'm4'), isTrue);
+      expect(ticked(tester, 'm5'), isFalse);
+      expect(chats.listsAsked - listed, 1); // one went
+
+      chats.deleteForMeErrors.remove('m3');
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 2 messages?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(
+        find.text("1 message couldn't be deleted. Try again."),
+        findsOneWidget,
+      );
+      expect(counted(tester), '1 selected');
+      expect(shown(tester), ['m1', 'm2', 's1', 'm4', 'm5']);
+
+      // None went: the chat list isn't asked.
+      final before = chats.listsAsked;
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(chats.listsAsked, before);
+      expect(counted(tester), '1 selected');
+
+      chats.deleteForMeErrors.clear();
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete 1 message?'), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(count, findsNothing);
+      expect(shown(tester), ['m1', 'm2', 's1', 'm5']);
+      await tester.pump(const Duration(seconds: 1)); // the chat list
+    });
+
+    testWidgets('they go at once, gone from the chat right away, four '
+        'calls at a time', (tester) async {
+      final chats = serving()
+        ..deleteForMeDelay = const Duration(milliseconds: 300);
+      await open(tester, chats);
+      await startWith(tester, 'Message 6');
+      for (var i = 1; i <= 5; i++) {
+        await toggle(tester, 'Message $i');
+      }
+      expect(counted(tester), '6 selected');
+      await tester.tap(deleteButton);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pump();
+      expect(said('Message 1'), findsNothing);
+      expect(count, findsNothing);
+      expect(chats.deletingForMe, 4);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(chats.deletingForMe, 2);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(chats.mostDeletingForMe, 4);
+      expect(chats.deletedForMe, hasLength(6));
+      expect(shown(tester), ['s1']);
+      expect(find.byType(SnackBar), findsNothing);
+      await tester.pump(const Duration(seconds: 1)); // the chat list
     });
   });
 
@@ -8452,7 +8931,7 @@ void main() {
 
       await tester.longPress(bubble);
       await tester.pumpAndSettle();
-      for (final action in ['Reply', 'Info', 'Delete for me']) {
+      for (final action in ['Reply', 'Info', 'Delete']) {
         expect(find.text(action), findsOneWidget, reason: action);
       }
       for (final action in ['Copy', 'Forward', 'Edit']) {

@@ -48,6 +48,7 @@ import '../widgets/message_input.dart';
 import '../widgets/message_search.dart';
 import '../widgets/pinned_bar.dart';
 import '../widgets/security_line.dart';
+import '../widgets/select_mode.dart';
 import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
@@ -123,6 +124,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Which pinned message the bar above the chat shows: the newest pinned
   /// is the first.
   int _pinnedAt = 0;
+
+  /// The messages ticked while choosing some to delete, as on WhatsApp
+  /// (MOBILE_INTEGRATION §7 "Deleting several messages"); null otherwise.
+  Set<String>? _selected;
+
+  /// The rows on screen, newest first: each a message, or an album.
+  var _rows = <List<Message>>[];
+
+  /// Space either side of the messages.
+  static const _edge = 14.0;
+
+  /// The message box, or what's there instead of it.
+  final _bottom = GlobalKey();
 
   /// "Search" in the chat, as on WhatsApp: what's typed, the result shown
   /// (one of [searchMessages], newest first), and whether older messages
@@ -421,19 +435,95 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           );
         });
       case MessageAction.deleteForMe:
-        if (!await _confirm(
-          'Delete for me?',
-          'This message will be removed from all your devices. Others in '
-              'the chat can still see it.',
-        )) {
-          return;
-        }
-        await _run(() => _conversation.deleteForMe(message));
+        _startSelecting(message);
       case MessageAction.retry:
         await _retry(message);
       case MessageAction.discard:
         _conversation.discard(message);
     }
+  }
+
+  // ───────────────────── Deleting several messages ─────────────────────
+
+  /// What in [row] can be deleted for the user.
+  static List<Message> _deletable(List<Message> row) => [
+    for (final m in row)
+      if (actionsFor(m).contains(MessageAction.deleteForMe)) m,
+  ];
+
+  /// "Delete" in a message's menu: choose it, with all of its album, and
+  /// then more.
+  void _startSelecting(Message message) {
+    final row = _rows.firstWhere(
+      (r) => r.any((m) => m.id == message.id),
+      orElse: () => [message],
+    );
+    _inputFocus.unfocus();
+    setState(() => _selected = {for (final m in _deletable(row)) m.id});
+  }
+
+  /// Ticks [row], or unticks it if it's ticked.
+  void _toggle(List<Message> row) {
+    final ids = [for (final m in _deletable(row)) m.id];
+    setState(() {
+      final selected = _selected ??= {};
+      if (ids.every(selected.contains)) {
+        selected.removeAll(ids);
+      } else {
+        selected.addAll(ids);
+      }
+    });
+  }
+
+  void _stopSelecting() => setState(() => _selected = null);
+
+  /// The ticked messages still in the chat, oldest first.
+  List<Message> _chosen(ConversationState? state) {
+    final selected = _selected;
+    if (selected == null || state == null) return const [];
+    return [
+      for (final m in state.shown)
+        if (selected.contains(m.id)) m,
+    ];
+  }
+
+  /// Deletes [chosen] for the user, a call each. They go at once; any that
+  /// couldn't be deleted come back ticked.
+  Future<void> _deleteChosen(List<Message> chosen) async {
+    final count = chosen.length;
+    if (count == 0) return;
+    final one = count == 1;
+    if (!await _confirm(
+          one ? 'Delete 1 message?' : 'Delete $count messages?',
+          one
+              ? "It's removed from your view only, on all your devices. "
+                    'Others in the chat can still see it.'
+              : "They're removed from your view only, on all your devices. "
+                    'Others in the chat can still see them.',
+        ) ||
+        !mounted) {
+      return;
+    }
+    setState(() => _selected = null);
+    final failed = await _conversation.deleteForMe(chosen);
+    if (!mounted || failed.isEmpty) return;
+    setState(() => _selected = {...?_selected, for (final m in failed) m.id});
+    // Above the bar, so Delete can be tapped again.
+    final bar = _bottom.currentContext?.size?.height ?? 0;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            failed.length == 1
+                ? "1 message couldn't be deleted. Try again."
+                : "${failed.length} messages couldn't be deleted. Try again.",
+          ),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(12, 0, 12, bar + 8),
+          persist: false,
+        ),
+      );
   }
 
   /// Swiped or picked "Reply": quote it above the text box and type.
@@ -1150,6 +1240,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
 
     final loaded = conversation.value;
+    final chosen = _chosen(loaded);
     final matches = _searching && loaded != null
         ? searchMessages(loaded.messages, _query)
         : const <String>[];
@@ -1358,53 +1449,90 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
             ),
           ),
-          if (removed)
-            const _Notice("You're no longer in this group.")
-          else if (official)
-            const _Notice('Only ChatWBee can send messages here.')
-          else if (blocked)
-            BlockedNotice(header)
-          else if (chat != null && !chat.canSend)
-            const _Notice('Only admins can send messages.')
-          else if (unknown)
-            const SizedBox.shrink()
-          else
-            MessageInput(
-              focusNode: _inputFocus,
-              onSend: _send,
-              onTextChanged: (text) =>
-                  _typing.onTextChanged(widget.chatId, text),
-              onAttach: _attach,
-              onVoice: _sendVoice,
-              editingText: _editing?.text,
-              mentionable: [
-                if (isGroup)
-                  for (final member in chat?.members ?? const <ChatMember>[])
-                    if (member.user.id != myId) member,
-              ],
-              banner: _editing != null
-                  ? InputBanner(
-                      icon: Icons.edit_outlined,
-                      title: 'Edit message',
-                      text: _editing!.text,
-                      onClose: () => setState(() => _editing = null),
-                    )
-                  : _replyTo != null
-                  ? InputBanner(
-                      icon: Icons.reply_rounded,
-                      title: 'Replying to ${senderName(_replyTo!)}',
-                      text: _replyTo!.preview,
-                      onClose: () => setState(() => _replyTo = null),
-                    )
-                  : null,
-            ),
+          // While choosing, the bar is over the message box, which stays
+          // (with what's typed) and keeps its size, so the list doesn't move.
+          Stack(
+            key: _bottom,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: double.infinity,
+                  minHeight: _selected == null
+                      ? 0
+                      : SelectionBar.heightIn(context),
+                ),
+                child: Visibility(
+                  visible: _selected == null,
+                  maintainState: true,
+                  maintainAnimation: true,
+                  maintainSize: true,
+                  child: removed
+                      ? const _Notice("You're no longer in this group.")
+                      : official
+                      ? const _Notice('Only ChatWBee can send messages here.')
+                      : blocked
+                      ? BlockedNotice(header)
+                      : chat != null && !chat.canSend
+                      ? const _Notice('Only admins can send messages.')
+                      : unknown
+                      ? const SizedBox.shrink()
+                      : MessageInput(
+                          focusNode: _inputFocus,
+                          onSend: _send,
+                          onTextChanged: (text) =>
+                              _typing.onTextChanged(widget.chatId, text),
+                          onAttach: _attach,
+                          onVoice: _sendVoice,
+                          editingText: _editing?.text,
+                          mentionable: [
+                            if (isGroup)
+                              for (final member
+                                  in chat?.members ?? const <ChatMember>[])
+                                if (member.user.id != myId) member,
+                          ],
+                          banner: _editing != null
+                              ? InputBanner(
+                                  icon: Icons.edit_outlined,
+                                  title: 'Edit message',
+                                  text: _editing!.text,
+                                  onClose: () =>
+                                      setState(() => _editing = null),
+                                )
+                              : _replyTo != null
+                              ? InputBanner(
+                                  icon: Icons.reply_rounded,
+                                  title: 'Replying to ${senderName(_replyTo!)}',
+                                  text: _replyTo!.preview,
+                                  onClose: () =>
+                                      setState(() => _replyTo = null),
+                                )
+                              : null,
+                        ),
+                ),
+              ),
+              if (_selected != null)
+                Positioned.fill(
+                  child: SelectionBar(
+                    count: chosen.length,
+                    onCancel: _stopSelecting,
+                    onDelete: () => _deleteChosen(chosen),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
     return PopScope(
-      canPop: !_searching,
+      canPop: !_searching && _selected == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeSearch();
+        if (didPop) return;
+        // Back leaves choosing first, without deleting.
+        if (_selected != null) {
+          _stopSelecting();
+        } else {
+          _closeSearch();
+        }
       },
       child: scaffold,
     );
@@ -1524,9 +1652,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
     }
 
+    /// [child], the bubble of [row], to tick while choosing messages.
+    Widget selectable(List<Message> row, Widget child) {
+      final selected = _selected;
+      final can = _deletable(row);
+      return SelectableRow(
+        selecting: selected != null,
+        selectable: can.isNotEmpty,
+        selected: selected != null && can.every((m) => selected.contains(m.id)),
+        onLeft: !row.first.isMe,
+        edge: _edge,
+        id: row.first.id,
+        onToggle: () => _toggle(row),
+        child: child,
+      );
+    }
+
     // Reversed so the list starts at the bottom (newest message). A row is
     // one message, or an album of photos sent together.
-    final reversed = albumRows(
+    final reversed = _rows = albumRows(
       withCodeChanges(
         state.shown,
         ref.watch(codeChangesProvider).value ?? const {},
@@ -1582,7 +1726,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       child: ListView.builder(
         controller: _scroll,
         reverse: true,
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(_edge, 12, _edge, 12),
         itemCount:
             reversed.length + typingOffset + (state.loadingOlder ? 1 : 0),
         itemBuilder: (_, i) {
@@ -1622,34 +1766,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               children: [
                 if (showDay) _DayChip(label: formatDayHeader(m.time)),
                 if (row.any((x) => x.id == _firstUnread)) _UnreadBar(_unread),
-                withSenderAvatar(
-                  m,
-                  AlbumBubble(
-                    key: ValueKey('album-of-${m.id}'),
-                    messages: row,
-                    fontSize: fontSize,
-                    isFirstInGroup: first,
-                    isLastInGroup: last,
-                    showSender: isGroup && first,
-                    myId: myId,
-                    starred: row.any((x) => marks.isStarred(x.id)),
-                    pinned: row.any((x) => marks.isPinned(x.id)),
-                    highlighted: row.any(
-                      (x) =>
-                          _highlighted == x.id ||
-                          (_searching && _match == x.id),
+                selectable(
+                  row,
+                  withSenderAvatar(
+                    m,
+                    AlbumBubble(
+                      key: ValueKey('album-of-${m.id}'),
+                      messages: row,
+                      fontSize: fontSize,
+                      isFirstInGroup: first,
+                      isLastInGroup: last,
+                      showSender: isGroup && first,
+                      myId: myId,
+                      starred: row.any((x) => marks.isStarred(x.id)),
+                      pinned: row.any((x) => marks.isPinned(x.id)),
+                      highlighted: row.any(
+                        (x) =>
+                            _highlighted == x.id ||
+                            (_searching && _match == x.id),
+                      ),
+                      onOpenPhoto: (photo) =>
+                          _openPhotos(state.messages, photo, senderOf),
+                      onLongPress: (photo, anchor) =>
+                          _onLongPress(photo, myId, anchor),
+                      onShowReactions: (photo) =>
+                          _showReactions(photo, myId, nameOf),
+                      onForward: _selected == null && _canForwardFast(row)
+                          ? () => _forward(row)
+                          : null,
                     ),
-                    onOpenPhoto: (photo) =>
-                        _openPhotos(state.messages, photo, senderOf),
-                    onLongPress: (photo, anchor) =>
-                        _onLongPress(photo, myId, anchor),
-                    onShowReactions: (photo) =>
-                        _showReactions(photo, myId, nameOf),
-                    onForward: _canForwardFast(row)
-                        ? () => _forward(row)
-                        : null,
+                    show: isGroup && m.kind != MessageKind.system,
                   ),
-                  show: isGroup && m.kind != MessageKind.system,
                 ),
               ],
             );
@@ -1670,35 +1817,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             children: [
               if (showDay) _DayChip(label: formatDayHeader(m.time)),
               if (m.id == _firstUnread) _UnreadBar(_unread),
-              withSenderAvatar(
-                m,
-                MessageBubble(
-                  key: ValueKey(m.id),
-                  message: state.withQuote(m),
-                  fontSize: fontSize,
-                  isFirstInGroup: first,
-                  isLastInGroup: last,
-                  showSender: isGroup && first,
-                  onRetry: () => _retry(m),
-                  onLongPress: (anchor) => _onLongPress(m, myId, anchor),
-                  onReply: canReply ? () => _reply(m) : null,
-                  onOpenQuote: _jumpTo,
-                  onOpenStatus: _openStatus,
-                  onShowReactions: () => _showReactions(m, myId, nameOf),
-                  nameOf: nameOf,
-                  myId: myId,
-                  author: authorOf(m),
-                  highlighted:
-                      _highlighted == m.id || (_searching && _match == m.id),
-                  searchQuery: _searching && _query.isNotEmpty ? _query : null,
-                  onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
-                  onForward: _canForwardFast(row) ? () => _forward(row) : null,
-                  onOpenLink: (url) => openLink(context, ref, url),
-                  onOpenViewOnce: () => _openViewOnce(m, senderOf(m)),
-                  starred: marks.isStarred(m.id),
-                  pinned: marks.isPinned(m.id),
+              selectable(
+                row,
+                withSenderAvatar(
+                  m,
+                  MessageBubble(
+                    key: ValueKey(m.id),
+                    message: state.withQuote(m),
+                    fontSize: fontSize,
+                    isFirstInGroup: first,
+                    isLastInGroup: last,
+                    showSender: isGroup && first,
+                    onRetry: () => _retry(m),
+                    onLongPress: (anchor) => _onLongPress(m, myId, anchor),
+                    onReply: canReply ? () => _reply(m) : null,
+                    onOpenQuote: _jumpTo,
+                    onOpenStatus: _openStatus,
+                    onShowReactions: () => _showReactions(m, myId, nameOf),
+                    nameOf: nameOf,
+                    myId: myId,
+                    author: authorOf(m),
+                    highlighted:
+                        _highlighted == m.id || (_searching && _match == m.id),
+                    searchQuery: _searching && _query.isNotEmpty
+                        ? _query
+                        : null,
+                    onOpenPhoto: () => _openPhotos(state.messages, m, senderOf),
+                    onForward: _selected == null && _canForwardFast(row)
+                        ? () => _forward(row)
+                        : null,
+                    onOpenLink: (url) => openLink(context, ref, url),
+                    onOpenViewOnce: () => _openViewOnce(m, senderOf(m)),
+                    starred: marks.isStarred(m.id),
+                    pinned: marks.isPinned(m.id),
+                  ),
+                  show: isGroup && m.kind != MessageKind.system,
                 ),
-                show: isGroup && m.kind != MessageKind.system,
               ),
             ],
           );

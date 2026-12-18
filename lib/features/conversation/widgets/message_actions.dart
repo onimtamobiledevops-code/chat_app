@@ -454,7 +454,7 @@ String _label(MessageAction action) => switch (action) {
   MessageAction.edit => 'Edit',
   MessageAction.info => 'Info',
   MessageAction.deleteForEveryone => 'Delete for everyone',
-  MessageAction.deleteForMe => 'Delete for me',
+  MessageAction.deleteForMe => 'Delete',
   MessageAction.retry => 'Send again',
   MessageAction.discard => 'Delete',
 };

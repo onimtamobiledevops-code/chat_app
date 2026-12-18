@@ -743,20 +743,55 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     }
   }
 
-  /// Hides the message on all of the user's devices. The chat list then
-  /// shows the newest one left, as the server says (MOBILE_INTEGRATION §7).
-  Future<void> deleteForMe(Message message) async {
-    _removeWhere((m) => m.id == message.id);
-    try {
-      await _repository.deleteForMe(chatId, message.id);
-    } catch (_) {
-      _put(message);
-      rethrow;
+  /// Calls made at the same time by [deleteForMe].
+  static const _deletingAtOnce = 4;
+
+  /// Hides [messages] on all of the user's devices, with a call for each
+  /// (MOBILE_INTEGRATION §7 "Deleting several messages"). They go at once;
+  /// those that couldn't be deleted come back in their place, and are
+  /// returned. The chat list then shows the newest one left, as the server
+  /// says.
+  Future<List<Message>> deleteForMe(List<Message> messages) async {
+    final ids = {for (final m in messages) m.id};
+    _removeWhere((m) => ids.contains(m.id));
+    final failed = <String>{};
+    var next = 0;
+    Future<void> deleteNext() async {
+      while (next < messages.length) {
+        final message = messages[next++];
+        try {
+          await _repository.deleteForMe(chatId, message.id);
+          _forgetMarks(message.id);
+        } on Object catch (e) {
+          debugPrint('Deleting ${message.id} for me failed: $e');
+          failed.add(message.id);
+        }
+      }
     }
-    _forgetMarks(message.id);
-    if (ref.mounted) {
+
+    await Future.wait([for (var i = 0; i < _deletingAtOnce; i++) deleteNext()]);
+    final back = [
+      for (final m in messages)
+        if (failed.contains(m.id)) m,
+    ];
+    _putBack(back);
+    if (ref.mounted && back.length < messages.length) {
       unawaited(ref.read(chatsProvider.notifier).refreshFor(chatId));
     }
+    return back;
+  }
+
+  /// [messages], oldest first, are in the chat again, each where it was.
+  void _putBack(List<Message> messages) {
+    final current = state.value;
+    if (messages.isEmpty || current == null || !ref.mounted) return;
+    final ids = {for (final m in messages) m.id};
+    final all = [...current.messages.where((m) => !ids.contains(m.id))];
+    for (final message in messages) {
+      final at = all.indexWhere((m) => m.time.isAfter(message.time));
+      all.insert(at < 0 ? all.length : at, message);
+    }
+    state = AsyncData(current.copyWith(messages: all));
   }
 
   /// Adds the user's [emoji], replacing their other one; the same emoji

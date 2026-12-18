@@ -479,8 +479,32 @@ class DummyChatRepository implements ChatRepository {
   @override
   Future<void> restore(String chatId, String messageId) async {}
 
+  /// Messages deleted for the user, in the order asked.
+  final deletedForMe = <String>[];
+
+  /// Messages the server won't delete for the user.
+  final deleteForMeErrors = <String>{};
+
+  /// How long each delete for the user takes, if not at once.
+  Duration? deleteForMeDelay;
+
+  /// Deletes for the user being made right now, and the most at once.
+  int deletingForMe = 0;
+  int mostDeletingForMe = 0;
+
   @override
   Future<void> deleteForMe(String chatId, String messageId) async {
+    deletingForMe++;
+    if (deletingForMe > mostDeletingForMe) mostDeletingForMe = deletingForMe;
+    try {
+      if (deleteForMeDelay case final delay?) await Future.delayed(delay);
+    } finally {
+      deletingForMe--;
+    }
+    deletedForMe.add(messageId);
+    if (deleteForMeErrors.contains(messageId)) {
+      throw const ApiException('Something went wrong', statusCode: 500);
+    }
     _messages[chatId]?.removeWhere((m) => m.id == messageId);
     _unmark(chatId, messageId);
     // The chat list's last message is the newest the user can see
