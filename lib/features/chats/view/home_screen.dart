@@ -58,7 +58,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _tickPacing = TickPacing();
 
   /// The statuses above the chats only show once the user pulls the list
-  /// down, and are away again the next time they come to this screen.
+  /// down, and are away again the next time they come to this screen. Till
+  /// then a few show small in the header: see [_StatusPeek].
   bool _statusesShown = false;
   final _statusesKey = GlobalKey();
 
@@ -556,10 +557,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           const AppLogo(markSize: 38),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              'Messages',
-              style: Theme.of(context).textTheme.headlineMedium,
-              overflow: TextOverflow.ellipsis,
+            child: Row(
+              children: [
+                Flexible(
+                  // Smaller rather than cut off, beside the statuses.
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Messages',
+                      style: Theme.of(context).textTheme.headlineMedium,
+                    ),
+                  ),
+                ),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  child: _statusesShown || ref.watch(searchQueryProvider) != ''
+                      ? const SizedBox.shrink()
+                      : _StatusPeek(
+                          onTap: () => setState(() => _statusesShown = true),
+                        ),
+                ),
+              ],
             ),
           ),
           // IconButton(
@@ -872,6 +891,70 @@ class _Unfolding extends StatelessWidget {
     ),
     child: child,
   );
+}
+
+/// A few of the statuses there are, small and one over the other in the
+/// header, as on WhatsApp: those not seen yet first, the user's own last.
+/// Nothing if there are none. Tap to show them all, as pulling the list
+/// down does.
+class _StatusPeek extends ConsumerWidget {
+  final VoidCallback onTap;
+
+  const _StatusPeek({required this.onTap});
+
+  static const _most = 3;
+  static const _size = 34.0;
+
+  /// How much of one shows beside the one over it.
+  static const _step = 20.0;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final me = ref.watch(authProvider.select((auth) => auth.value?.user));
+    final feed = ref.watch(statusesProvider).value ?? StatusFeed.none;
+    final (:recent, :viewed) = sortStatuses(feed.people);
+    final shown = [
+      for (final person in [...recent, ...viewed])
+        (user: person.user, seen: !person.hasUnviewed),
+      if (me != null && feed.mine.isNotEmpty) (user: me, seen: true),
+    ].take(_most).toList();
+    if (shown.isEmpty) return const SizedBox.shrink();
+
+    return Tooltip(
+      message: 'Show statuses',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          child: SizedBox(
+            width: _size + (shown.length - 1) * _step,
+            height: _size,
+            child: Stack(
+              children: [
+                // The first is over the others.
+                for (var i = shown.length - 1; i >= 0; i--)
+                  Positioned(
+                    left: i * _step,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).scaffoldBackgroundColor,
+                        shape: BoxShape.circle,
+                      ),
+                      child: StatusRing(
+                        user: shown[i].user,
+                        seen: [shown[i].seen],
+                        size: _size,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Statuses, as on WhatsApp: the user's own first, then those not seen

@@ -82,6 +82,21 @@ class ProfileRepository {
     }
     return matches.values.toList();
   }
+
+  /// Who on ChatWBee has [phoneNumber], written any way; null if nobody.
+  /// Unlike with [matchContacts] they don't become the user's contact, who
+  /// would see the user's statuses.
+  Future<User?> findByNumber(String phoneNumber) async {
+    final body = await _api.post(
+      '/users/contacts/match',
+      body: {
+        'phoneNumbers': [phoneNumber],
+        'lookupOnly': true,
+      },
+    );
+    final found = (body['users'] as List? ?? const []).firstOrNull as Map?;
+    return found == null ? null : User.fromJson(found.cast<String, dynamic>());
+  }
 }
 
 final profileRepositoryProvider = Provider<ProfileRepository>(

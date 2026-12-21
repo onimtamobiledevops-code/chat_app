@@ -61,6 +61,7 @@ import 'package:chat_app/features/realtime/realtime.dart';
 import 'package:chat_app/features/links/link_previews.dart';
 import 'package:chat_app/features/notices/notices_provider.dart';
 import 'package:chat_app/features/links/page_previews.dart';
+import 'package:chat_app/features/status/providers/statuses_provider.dart';
 import 'package:chat_app/features/status/view/status_screen.dart';
 import 'package:chat_app/features/status/view/status_style.dart';
 import 'package:chat_app/features/status/view/status_viewer_screen.dart';
@@ -2774,6 +2775,182 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('end-to-end encrypted'), findsWidgets);
     expect(find.text('Nimal'), findsOneWidget);
+  });
+
+  group('someone not in the contacts, by phone number '
+      '(MOBILE_INTEGRATION §6)', () {
+    late List<Map<String, dynamic>> lookups;
+    late bool down;
+
+    /// Only Nimal is a contact; Ruwan is on ChatWBee too.
+    ApiClient api() => ApiClient(
+      httpClient: MockClient((request) async {
+        var users = <Map<String, dynamic>>[];
+        if (request.url.path.endsWith('/users/contacts/match')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (body['lookupOnly'] == true) {
+            lookups.add(body);
+            if (down) throw http.ClientException('No route to host');
+            if ((body['phoneNumbers'] as List).single.endsWith('712223334')) {
+              users = [
+                {'userId': '+94712223334', 'name': 'Ruwan', 'about': 'Hi'},
+              ];
+            }
+          } else {
+            users = [
+              {
+                'userId': '+94771234568',
+                'name': 'Nimal P',
+                'matchedNumbers': ['077 123 4568'],
+              },
+            ];
+          }
+        }
+        return http.Response(
+          jsonEncode({'success': true, 'users': users}),
+          200,
+        );
+      }),
+    );
+
+    setUp(() {
+      lookups = [];
+      down = false;
+    });
+
+    Future<void> open(
+      WidgetTester tester, {
+      bool allowed = true,
+      bool newChat = false,
+    }) async {
+      await _pumpApp(
+        tester,
+        api: api(),
+        addressBook: _FakeAddressBook([
+          (name: 'Nimal', numbers: ['077 123 4568']),
+        ], allowed: allowed),
+      );
+      await _login(tester);
+      await tester.tap(
+        newChat
+            ? find.byTooltip('New chat')
+            : find.byIcon(Icons.people_outline_rounded),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> type(WidgetTester tester, String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump();
+    }
+
+    const stopped = Duration(milliseconds: 500);
+
+    testWidgets('it is looked up once typed, without saving it as a contact, '
+        'and a message can be sent', (tester) async {
+      await open(tester);
+      await type(tester, '071 222 333');
+      await tester.pump(const Duration(milliseconds: 300));
+      await type(tester, '071 222 3334');
+      expect(find.text('Nimal'), findsNothing);
+      expect(find.text('Looking for this number…'), findsOneWidget);
+      await tester.pump(stopped);
+      await tester.pumpAndSettle();
+      expect(lookups, [
+        {
+          'phoneNumbers': ['0712223334'],
+          'lookupOnly': true,
+        },
+      ]);
+      expect(find.text('Ruwan'), findsOneWidget);
+      expect(find.text('+94 71 222 3334'), findsOneWidget);
+
+      await tester.tap(find.text('Ruwan'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(find.text('Ruwan'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Hello Ruwan');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Hello Ruwan'), findsOneWidget);
+    });
+
+    testWidgets("New chat does too, also when contacts can't be read, and "
+        'back is the chats', (tester) async {
+      await open(tester, allowed: false, newChat: true);
+      expect(find.text('Find your friends'), findsOneWidget);
+      expect(find.text('New group'), findsOneWidget);
+      await type(tester, '+94 (71) 222-3334');
+      expect(find.text('New group'), findsNothing);
+      await tester.pump(stopped);
+      await tester.pumpAndSettle();
+      expect(lookups.single['phoneNumbers'], ['+94712223334']);
+      await tester.tap(find.text('Ruwan'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Messages'), findsOneWidget);
+    });
+
+    testWidgets("a contact's number, however it is written, finds the "
+        'contact without asking the server', (tester) async {
+      await open(tester);
+      for (final written in [
+        '0',
+        '+',
+        '077 123',
+        '0771234568',
+        '+94 77 123 4568',
+        '0094771234568',
+        'nim',
+      ]) {
+        await type(tester, written);
+        await tester.pump(stopped);
+        expect(find.text('Nimal'), findsOneWidget, reason: written);
+      }
+      // Neither a contact nor a whole number.
+      for (final written in ['Ruwan', '071 222', '+947 122']) {
+        await type(tester, written);
+        await tester.pump(stopped);
+        expect(find.text('Nimal'), findsNothing, reason: written);
+        expect(find.textContaining('No contacts found'), findsOneWidget);
+      }
+      expect(lookups, isEmpty);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pump();
+      expect(find.text('Nimal'), findsOneWidget);
+    });
+
+    testWidgets('says when nobody has it, when it is their own, and when it '
+        "couldn't be checked", (tester) async {
+      await open(tester);
+      await type(tester, '0779999999');
+      await tester.pump(stopped);
+      await tester.pumpAndSettle();
+      expect(find.textContaining("isn't on ChatWBee"), findsOneWidget);
+
+      await type(tester, '0771234567');
+      await tester.pump(stopped);
+      expect(find.text('This is your own number.'), findsOneWidget);
+      expect(lookups, hasLength(1));
+
+      down = true;
+      await type(tester, '0712223334');
+      await tester.pump(stopped);
+      await tester.pumpAndSettle();
+      expect(find.textContaining("Couldn't check"), findsOneWidget);
+      expect(lookups, hasLength(2));
+      down = false;
+      await tester.tap(find.textContaining("Couldn't check"));
+      await tester.pump(stopped);
+      await tester.pumpAndSettle();
+      expect(find.text('Ruwan'), findsOneWidget);
+      // Answered again: the chats are read again too.
+      await tester.pump(const Duration(milliseconds: 400));
+    });
   });
 
   testWidgets('once the chats show, the address book goes to the server '
@@ -8681,10 +8858,85 @@ void main() {
       expect(onHome, findsOneWidget);
     });
 
+    testWidgets('while there are any, a few show small in the header till '
+        'the list is pulled down', (tester) async {
+      final server = FakeStatusServer();
+      await login(tester, server);
+      final peek = find.byTooltip('Show statuses');
+      expect(peek, findsNothing); // there are none
+      List<String> names() => [
+        for (final ring in tester.widgetList<StatusRing>(
+          find.descendant(of: peek, matching: find.byType(StatusRing)),
+        ))
+          ring.user.name,
+      ];
+      Future<void> read() async {
+        await _container(tester).read(statusesProvider.notifier).refresh();
+        await tester.pumpAndSettle();
+      }
+
+      // The user's own.
+      server.mine = [FakeStatusServer.text('m1', 'Hello there')];
+      await read();
+      expect(names(), ['Demo User']);
+
+      // Not seen yet first, at most three, the first over the others.
+      server.people = [
+        for (final (i, name) in ['Ann', 'Ben', 'Cara', 'Dan'].indexed)
+          FakeStatusServer.person('+9477000000$i', name, [
+            FakeStatusServer.text(
+              's$i',
+              'News',
+              userId: '+9477000000$i',
+              viewed: i < 2,
+              ago: Duration(minutes: i + 1),
+            ),
+          ]),
+      ];
+      await read();
+      expect(names(), ['Ann', 'Dan', 'Cara']);
+      final rings = tester
+          .widgetList<StatusRing>(
+            find.descendant(of: peek, matching: find.byType(StatusRing)),
+          )
+          .toList();
+      expect(
+        [for (final ring in rings) ring.seen],
+        [
+          [true],
+          [false],
+          [false],
+        ],
+      );
+      expect(onHome, findsNothing);
+
+      // Pulled down: all of them, not small any more.
+      await pullDown(tester);
+      expect(onHome, findsOneWidget);
+      expect(peek, findsNothing);
+      expect(find.text('Dan'), findsOneWidget);
+
+      // Away and back: small again. A tap shows them too.
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Calls'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Chats'));
+      await tester.pumpAndSettle();
+      expect(onHome, findsNothing);
+      await tester.tap(peek);
+      await tester.pumpAndSettle();
+      expect(onHome, findsOneWidget);
+      expect(peek, findsNothing);
+    });
+
     testWidgets('a search leaves them out', (tester) async {
-      await login(tester, FakeStatusServer());
+      await login(
+        tester,
+        FakeStatusServer(mine: [FakeStatusServer.text('m1', 'Hello there')]),
+      );
+      expect(find.byTooltip('Show statuses'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'kasun');
       await tester.pumpAndSettle();
+      expect(find.byTooltip('Show statuses'), findsNothing);
       await pullDown(tester);
       expect(onHome, findsNothing);
       await tester.tap(find.byTooltip('Clear search'));

@@ -28,6 +28,28 @@ class _AddressBook implements AddressBook {
 }
 
 void main() {
+  test('reads a phone number however it is typed or copied', () {
+    for (final (text, number) in [
+      ('077 123 4568', '0771234568'),
+      (' +94 (77) 123-4568 ', '+94771234568'),
+      ('077\u2011123.4568', '0771234568'),
+      ('\u202a+94\u00a077 123 4568\u202c', '+94771234568'), // copied
+      ('', null),
+      ('+', null),
+      ('Nimal', null),
+      ('Nimal 2', null),
+      ('77+1234567', null),
+    ]) {
+      expect(numberIn(text), number, reason: text);
+    }
+    expect(isWholeNumber('07712345'), isFalse);
+    expect(isWholeNumber('+94771234'), isFalse);
+    expect(isWholeNumber('0771234568'), isTrue);
+    for (final written in ['0771234568', '0094771234568', '+94771234568']) {
+      expect('+94771234568', contains(numberDigits(written)));
+    }
+  });
+
   late _AddressBook book;
   late List<List<String>> sent;
   late ContactsSync sync;

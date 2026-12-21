@@ -11,10 +11,10 @@ class FakeStatusServer {
   FakeStatusServer({List<Map<String, Object?>>? mine, this.people = const []})
     : mine = mine ?? [];
 
-  final List<Map<String, Object?>> mine;
+  List<Map<String, Object?>> mine;
 
   /// `contacts`: each person with their `statuses`.
-  final List<Map<String, Object?>> people;
+  List<Map<String, Object?>> people;
 
   /// Each status request, e.g. `POST /statuses/k1/view`.
   final requests = <String>[];

@@ -235,3 +235,35 @@ final contactsProvider = FutureProvider.autoDispose<ContactsResult>((
       );
   return ContactsFound(contacts);
 });
+
+/// The phone number typed or pasted as [text], without the spaces, brackets
+/// and dashes in it, nor the invisible marks a copied one can carry. Null
+/// if it's something else, e.g. a name.
+String? numberIn(String text) {
+  final number = text.replaceAll(
+    RegExp(r'[\s().\-\u2010-\u2015\u200e\u200f\u202a-\u202e\u2066-\u2069]'),
+    '',
+  );
+  return RegExp(r'^\+?\d+$').hasMatch(number) ? number : null;
+}
+
+/// Whether [number], as [numberIn] gives it, is long enough to be somebody's.
+bool isWholeNumber(String number) => number.replaceFirst('+', '').length >= 9;
+
+/// The digits of [number] as they are in a user id, e.g. "+94771234567":
+/// "0771234567", "0094771234567" and "+94771234567" are all in it.
+String numberDigits(String number) =>
+    number.replaceFirst(RegExp(r'^\+?0*'), '');
+
+/// Who on ChatWBee has a number that isn't in the address book; null if
+/// nobody. Asked once the user has stopped typing.
+final numberLookupProvider = FutureProvider.autoDispose.family<User?, String>((
+  ref,
+  number,
+) async {
+  final typed = Completer<void>();
+  final timer = Timer(const Duration(milliseconds: 500), typed.complete);
+  ref.onDispose(timer.cancel);
+  await typed.future;
+  return ref.read(profileRepositoryProvider).findByNumber(number);
+}, retry: (_, _) => null);
