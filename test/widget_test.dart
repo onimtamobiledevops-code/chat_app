@@ -8566,6 +8566,134 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    /// Pulls the home screen's list down by [by] with a finger.
+    Future<void> pullDown(WidgetTester tester, {double by = 160}) async {
+      await tester.timedDragFrom(
+        const Offset(200, 300),
+        Offset(0, by),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final onHome = find.text('STATUS');
+
+    /// Not tall enough for all the chats.
+    Future<void> shortScreen(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1170, 1650);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'the home screen shows them only once it is pulled down',
+      (tester) async {
+        await login(tester, FakeStatusServer());
+        await shortScreen(tester);
+        expect(onHome, findsNothing);
+        expect(find.text('My status'), findsNothing);
+        expect(find.text('Kasun Silva'), findsOneWidget);
+
+        // Scrolling the chats up and back, or a little pull, isn't asking
+        // for them.
+        double title() =>
+            tester.getTopLeft(find.text('Messages', skipOffstage: false)).dy;
+        final top = title();
+        await pullDown(tester, by: -100);
+        expect(title(), lessThan(top));
+        expect(onHome, findsNothing);
+        await pullDown(tester, by: 100);
+        await pullDown(tester, by: 30);
+        expect(title(), top);
+        expect(onHome, findsNothing);
+
+        await pullDown(tester);
+        expect(onHome, findsOneWidget);
+        expect(find.text('My status'), findsOneWidget);
+        await pullDown(tester); // again: they stay
+        expect(onHome, findsOneWidget);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets('they are away again after a chat or another tab, but not '
+        'after a menu', (tester) async {
+      await login(tester, FakeStatusServer());
+      await pullDown(tester);
+      await tester.longPress(find.text('Kasun Silva'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hide chat'), findsOneWidget);
+      await tester.tapAt(const Offset(200, 40));
+      await tester.pumpAndSettle();
+      expect(onHome, findsOneWidget);
+
+      await tester.tap(find.text('Kasun Silva'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Kasun Silva'), findsOneWidget);
+      expect(onHome, findsNothing);
+
+      await pullDown(tester);
+      expect(onHome, findsOneWidget);
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Chats'));
+      await tester.pumpAndSettle();
+      expect(onHome, findsOneWidget); // already there
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Calls'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Chats'));
+      await tester.pumpAndSettle();
+      expect(onHome, findsNothing);
+    });
+
+    testWidgets('scrolled past, they go without moving the chats', (
+      tester,
+    ) async {
+      await login(tester, FakeStatusServer());
+      await shortScreen(tester);
+      await pullDown(tester);
+      expect(onHome, findsOneWidget);
+
+      final chats = find.byType(ChatTile, skipOffstage: false);
+      final finger = await tester.startGesture(const Offset(200, 400));
+      for (var i = 0; i < 40; i++) {
+        await finger.moveBy(const Offset(0, -10));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(seconds: 1)); // held still: no fling
+      expect(find.text('STATUS', skipOffstage: false), findsOneWidget);
+      final before = tester.getTopLeft(chats.last).dy;
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(find.text('STATUS', skipOffstage: false), findsNothing);
+      expect(tester.getTopLeft(chats.last).dy, before);
+    });
+
+    testWidgets('a quick pull, let go before they come in, shows them too', (
+      tester,
+    ) async {
+      await login(tester, FakeStatusServer());
+      await tester.dragFrom(const Offset(200, 300), const Offset(0, 160));
+      await tester.pumpAndSettle();
+      expect(onHome, findsOneWidget);
+    });
+
+    testWidgets('a search leaves them out', (tester) async {
+      await login(tester, FakeStatusServer());
+      await tester.enterText(find.byType(TextField), 'kasun');
+      await tester.pumpAndSettle();
+      await pullDown(tester);
+      expect(onHome, findsNothing);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(onHome, findsNothing);
+      await pullDown(tester);
+      expect(onHome, findsOneWidget);
+    });
+
     testWidgets('the home screen shows statuses where "Active now" was', (
       tester,
     ) async {
@@ -8587,6 +8715,7 @@ void main() {
       );
       await login(tester, server);
       expect(find.text('ACTIVE NOW'), findsNothing);
+      await pullDown(tester);
       expect(find.text('STATUS'), findsOneWidget);
       expect(find.text('My status'), findsOneWidget);
       // Online, but with no status: not there.
@@ -8605,6 +8734,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Messages'), findsOneWidget);
       expect(server.requests, contains('POST /statuses/k1/view'));
+      expect(find.text('STATUS'), findsOneWidget); // back where they were
 
       // None of their own yet: what to post.
       await tester.tap(find.text('My status'));

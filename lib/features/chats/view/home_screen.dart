@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
@@ -54,6 +56,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   late final AppLifecycleListener _lifecycle;
   late final Timer _ticks;
   final _tickPacing = TickPacing();
+
+  /// The statuses above the chats only show once the user pulls the list
+  /// down, and are away again the next time they come to this screen.
+  bool _statusesShown = false;
+  final _statusesKey = GlobalKey();
+
+  /// How far past its top the list is pulled, and how far shows them.
+  double _pulled = 0;
+  static const _pullToShow = 40.0;
 
   @override
   void initState() {
@@ -113,11 +124,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (chats != null && chat == null) {
       ref.read(chatsProvider.notifier).refresh();
     }
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ChatScreen(chatId: chatId, peer: chat?.user),
-      ),
-    );
+    _push(ChatScreen(chatId: chatId, peer: chat?.user));
   }
 
   @override
@@ -129,17 +136,68 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     super.dispose();
   }
 
+  bool _onScroll(ScrollNotification scroll) {
+    // Not the rows in it that scroll sideways.
+    if (scroll.depth != 0) return false;
+    switch (scroll) {
+      case ScrollStartNotification():
+        _pulled = 0;
+      // Android keeps the list at its top, and says how far the finger went.
+      case OverscrollNotification(:final overscroll, dragDetails: _?):
+        _pulled = math.max(0, _pulled - overscroll);
+      // iOS lets the list follow the finger.
+      case ScrollUpdateNotification(:final metrics, dragDetails: _?):
+        _pulled = math.max(0, metrics.minScrollExtent - metrics.pixels);
+      case ScrollEndNotification():
+        // Not now: a list can also stop while it's being laid out.
+        scheduleMicrotask(() => _hideStatuses(onlyIfPast: true));
+    }
+    if (_pulled >= _pullToShow &&
+        !_statusesShown &&
+        ref.read(searchQueryProvider).isEmpty) {
+      setState(() => _statusesShown = true);
+    }
+    return false;
+  }
+
+  /// Puts the statuses away, without moving the chats if they're scrolled
+  /// past them. With [onlyIfPast], only then.
+  void _hideStatuses({bool onlyIfPast = false}) {
+    if (!mounted || !_statusesShown) return;
+    final row = _statusesKey.currentContext;
+    final scroll = row == null ? null : Scrollable.of(row).position;
+    var past = 0.0;
+    var height = 0.0;
+    if (row != null) {
+      final box = row.findRenderObject()! as RenderBox;
+      final top = RenderAbstractViewport.of(box).getOffsetToReveal(box, 0);
+      height = box.size.height;
+      past = (scroll!.pixels - top.offset).clamp(0.0, height);
+    }
+    // Nothing is past them while they're still coming in.
+    if (onlyIfPast && (past == 0 || past < height)) return;
+    scroll?.correctBy(-past);
+    setState(() => _statusesShown = false);
+  }
+
+  /// Opens [page] over this screen, until it's closed.
+  Future<void> _push(Widget page) {
+    final route = MaterialPageRoute<void>(builder: (_) => page);
+    final closed = Navigator.of(context).push(route);
+    // Once it covers them.
+    route.animation?.addStatusListener((status) {
+      if (status.isCompleted) _hideStatuses();
+    });
+    return closed;
+  }
+
   void _clearSearch() {
     _searchController.clear();
     ref.read(searchQueryProvider.notifier).set('');
   }
 
   Future<void> _open(Chat chat) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ChatScreen(chatId: chat.id, peer: chat.user),
-      ),
-    );
+    await _push(ChatScreen(chatId: chat.id, peer: chat.user));
     if (mounted) ref.read(chatsProvider.notifier).refresh();
   }
 
@@ -273,19 +331,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _openHidden() async {
-    await Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => const HiddenChatsScreen()));
+    await _push(const HiddenChatsScreen());
     if (mounted) ref.read(chatsProvider.notifier).refresh();
   }
 
-  void _newChat() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const ContactsScreen(asPage: true),
-      ),
-    );
-  }
+  void _newChat() => _push(const ContactsScreen(asPage: true));
 
   @override
   Widget build(BuildContext context) {
@@ -316,113 +366,121 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ? const StatusScreen()
           : SafeArea(
               bottom: false,
-              child: CustomScrollView(
-                slivers: [
-                  SliverToBoxAdapter(child: _header(context)),
-                  const SliverToBoxAdapter(child: ConnectionNotice()),
-                  SliverToBoxAdapter(child: _searchBar()),
-                  if (query.isEmpty) ...[
-                    const SliverToBoxAdapter(child: _SectionLabel('STATUS')),
-                    const SliverToBoxAdapter(child: _StatusRow()),
-                  ],
-                  SliverToBoxAdapter(
-                    child: Container(
-                      margin: const EdgeInsets.only(top: 8),
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: context.surface,
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(28),
-                        ),
-                      ),
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: _SectionLabel(
-                      query.isEmpty ? 'MESSAGES' : 'SEARCH RESULTS',
-                      count: chats.value?.length,
-                    ),
-                  ),
-                  const SliverToBoxAdapter(child: _ChatFilters()),
-                  ...chats.when(
-                    data: (list) => list.isEmpty
-                        ? [
-                            SliverToBoxAdapter(
-                              child: ColoredBox(
-                                color: context.surface,
-                                child: _EmptyChats(
-                                  isSearching: query.isNotEmpty,
-                                  filter: filter,
-                                  onClearSearch: _clearSearch,
-                                  onShowAll: () => ref
-                                      .read(chatFilterProvider.notifier)
-                                      .set(ChatFilter.all),
-                                ),
-                              ),
-                            ),
-                          ]
-                        : [
-                            SliverList.builder(
-                              itemCount: list.length,
-                              itemBuilder: (_, i) => ColoredBox(
-                                color: context.surface,
-                                child: ChatTile(
-                                  chat: list[i],
-                                  myId: myId,
-                                  onTap: () => _open(list[i]),
-                                  onLongPress: () => _chatMenu(list[i]),
-                                ),
-                              ),
-                            ),
-                          ],
-                    loading: () => [
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onScroll,
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(child: _header(context)),
+                    const SliverToBoxAdapter(child: ConnectionNotice()),
+                    SliverToBoxAdapter(child: _searchBar()),
+                    if (query.isEmpty && _statusesShown)
                       SliverToBoxAdapter(
-                        child: ColoredBox(
-                          color: context.surface,
-                          child: const Padding(
-                            padding: EdgeInsets.all(32),
-                            child: Center(child: CircularProgressIndicator()),
+                        child: _Unfolding(
+                          key: _statusesKey,
+                          child: const Column(
+                            children: [_SectionLabel('STATUS'), _StatusRow()],
                           ),
                         ),
                       ),
-                    ],
-                    error: (e, _) => [
-                      SliverToBoxAdapter(
-                        child: ColoredBox(
+                    SliverToBoxAdapter(
+                      child: Container(
+                        margin: const EdgeInsets.only(top: 8),
+                        height: 24,
+                        decoration: BoxDecoration(
                           color: context.surface,
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            // No answer: the notice above says so, and the
-                            // list loads by itself.
-                            child: isUnanswered(e)
-                                ? const Center(
-                                    child: CircularProgressIndicator(),
-                                  )
-                                : Column(
-                                    children: [
-                                      Text(
-                                        'Chats load karanna bari una',
-                                        style: TextStyle(
-                                          color: context.subtext,
-                                        ),
-                                      ),
-                                      TextButton(
-                                        onPressed: () =>
-                                            ref.invalidate(chatsProvider),
-                                        child: const Text('Retry'),
-                                      ),
-                                    ],
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(28),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: _SectionLabel(
+                        query.isEmpty ? 'MESSAGES' : 'SEARCH RESULTS',
+                        count: chats.value?.length,
+                      ),
+                    ),
+                    const SliverToBoxAdapter(child: _ChatFilters()),
+                    ...chats.when(
+                      data: (list) => list.isEmpty
+                          ? [
+                              SliverToBoxAdapter(
+                                child: ColoredBox(
+                                  color: context.surface,
+                                  child: _EmptyChats(
+                                    isSearching: query.isNotEmpty,
+                                    filter: filter,
+                                    onClearSearch: _clearSearch,
+                                    onShowAll: () => ref
+                                        .read(chatFilterProvider.notifier)
+                                        .set(ChatFilter.all),
                                   ),
+                                ),
+                              ),
+                            ]
+                          : [
+                              SliverList.builder(
+                                itemCount: list.length,
+                                itemBuilder: (_, i) => ColoredBox(
+                                  color: context.surface,
+                                  child: ChatTile(
+                                    chat: list[i],
+                                    myId: myId,
+                                    onTap: () => _open(list[i]),
+                                    onLongPress: () => _chatMenu(list[i]),
+                                  ),
+                                ),
+                              ),
+                            ],
+                      loading: () => [
+                        SliverToBoxAdapter(
+                          child: ColoredBox(
+                            color: context.surface,
+                            child: const Padding(
+                              padding: EdgeInsets.all(32),
+                              child: Center(child: CircularProgressIndicator()),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: ColoredBox(color: context.surface),
-                  ),
-                ],
+                      ],
+                      error: (e, _) => [
+                        SliverToBoxAdapter(
+                          child: ColoredBox(
+                            color: context.surface,
+                            child: Padding(
+                              padding: const EdgeInsets.all(32),
+                              // No answer: the notice above says so, and the
+                              // list loads by itself.
+                              child: isUnanswered(e)
+                                  ? const Center(
+                                      child: CircularProgressIndicator(),
+                                    )
+                                  : Column(
+                                      children: [
+                                        Text(
+                                          'Chats load karanna bari una',
+                                          style: TextStyle(
+                                            color: context.subtext,
+                                          ),
+                                        ),
+                                        TextButton(
+                                          onPressed: () =>
+                                              ref.invalidate(chatsProvider),
+                                          child: const Text('Retry'),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: ColoredBox(color: context.surface),
+                    ),
+                  ],
+                ),
               ),
             ),
       floatingActionButton: switch (_tab) {
@@ -441,7 +499,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       },
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
+        onDestinationSelected: (i) => setState(() {
+          if (i != _tab) _statusesShown = false;
+          _tab = i;
+        }),
         destinations: [
           NavigationDestination(
             icon: Badge(
@@ -521,13 +582,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       onSelected: (v) {
         if (v == 'group') startNewGroup(context);
         if (v == 'hidden') _openHidden();
-        if (v == 'starred') {
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => const StarredMessagesScreen(),
-            ),
-          );
-        }
+        if (v == 'starred') _push(const StarredMessagesScreen());
         if (v == 'logout') confirmLogOut(context, ref);
       },
       itemBuilder: (_) => [
@@ -795,6 +850,28 @@ class _EmptyChats extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Makes room for [child] little by little when it comes in.
+class _Unfolding extends StatelessWidget {
+  final Widget child;
+
+  const _Unfolding({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: 0, end: 1),
+    duration: const Duration(milliseconds: 220),
+    curve: Curves.easeOutCubic,
+    builder: (_, shown, child) => ClipRect(
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: shown,
+        child: child,
+      ),
+    ),
+    child: child,
+  );
 }
 
 /// Statuses, as on WhatsApp: the user's own first, then those not seen
