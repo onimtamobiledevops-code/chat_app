@@ -4288,6 +4288,46 @@ void main() {
     expect(bubble.textSpan, isNotNull);
   });
 
+  testWidgets("a message's info scrolls to everyone who read it", (
+    tester,
+  ) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    await _pumpApp(tester, chats: chats);
+    await _login(tester);
+    await tester.tap(find.text('Team Ballys').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Meeting at 9');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    final sent = (await chats.fetchMessages('c6')).messages.last;
+    chats.seen[sent.id] = [
+      for (var i = 1; i <= 30; i++)
+        ReadReceipt(userId: 'r$i', name: 'Reader $i', readAt: DateTime.now()),
+    ];
+
+    await tester.longPress(find.text('Meeting at 9'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Info'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reader 1'), findsOneWidget);
+
+    final sentAt = find.textContaining('Sent ');
+    final top = tester.getTopLeft(sentAt);
+    await tester.dragUntilVisible(
+      find.text('Reader 30'),
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(ListView),
+      ),
+      const Offset(0, -150),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Reader 30').hitTestable(), findsOneWidget);
+    // When it was sent stays above them.
+    expect(tester.getTopLeft(sentAt), top);
+  });
+
   testWidgets('1:1 chats offer no @ list', (tester) async {
     await _pumpApp(tester);
     await _login(tester);

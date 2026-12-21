@@ -2047,20 +2047,28 @@ class _SeenBySheet extends StatelessWidget {
                 title: Text('Not read yet'),
               )
             else
-              for (final receipt in receipts)
-                ListTile(
-                  leading: const Icon(
-                    Icons.done_all_rounded,
-                    color: AppColors.accent,
-                  ),
-                  title: Text(receipt.name),
-                  subtitle: receipt.readAt == null
-                      ? null
-                      : Text(
-                          'Read ${formatChatTime(receipt.readAt!)}'
-                          '${formatChatTime(receipt.readAt!).contains(':') ? '' : ', ${formatClock(receipt.readAt!)}'}',
+              // A big group's don't all fit.
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final receipt in receipts)
+                      ListTile(
+                        leading: const Icon(
+                          Icons.done_all_rounded,
+                          color: AppColors.accent,
                         ),
+                        title: Text(receipt.name),
+                        subtitle: receipt.readAt == null
+                            ? null
+                            : Text(
+                                'Read ${formatChatTime(receipt.readAt!)}'
+                                '${formatChatTime(receipt.readAt!).contains(':') ? '' : ', ${formatClock(receipt.readAt!)}'}',
+                              ),
+                      ),
+                  ],
                 ),
+              ),
             const SizedBox(height: 8),
           ],
         );

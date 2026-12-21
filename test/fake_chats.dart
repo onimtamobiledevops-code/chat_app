@@ -559,9 +559,12 @@ class DummyChatRepository implements ChatRepository {
     return const [];
   }
 
+  /// Who has read which message.
+  final seen = <String, List<ReadReceipt>>{};
+
   @override
   Future<List<ReadReceipt>> seenBy(String chatId, String messageId) async =>
-      const [];
+      seen[messageId] ?? const [];
 
   @override
   Future<void> markRead(String chatId, List<String> messageIds) async {
