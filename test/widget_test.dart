@@ -24,9 +24,11 @@ import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
 import 'package:chat_app/features/auth/providers/face_check.dart';
 import 'package:chat_app/features/calls/providers/call_history_provider.dart';
+import 'package:chat_app/features/calls/providers/call_provider.dart';
 import 'package:chat_app/features/calls/services/call_alerts.dart';
 import 'package:chat_app/features/calls/services/call_media.dart';
 import 'package:chat_app/features/calls/services/ringback.dart';
+import 'package:chat_app/features/calls/view/call_parts.dart';
 import 'package:chat_app/features/calls/view/call_screen.dart';
 import 'package:chat_app/features/chats/providers/chats_provider.dart';
 import 'package:chat_app/features/chats/widgets/chat_tile.dart';
@@ -4412,10 +4414,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CallScreen), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.mic_rounded));
+    // WhatsApp's slashed mic, white while muted.
+    await tester.tap(find.byTooltip('Mute'));
     await tester.pump();
     expect(rooms.single.log, contains('mic false'));
-    expect(find.text('Unmute'), findsOneWidget);
+    expect(find.byTooltip('Unmute'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pump();
@@ -4488,7 +4491,14 @@ void main() {
     await tester.pump();
     await tester.pump(); // connected
 
+    // In WhatsApp's ⋯ menu.
+    Future<void> openMore() async {
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+    }
+
     // Asked first; "Cancel" shares nothing.
+    await openMore();
     await tester.tap(find.byKey(const ValueKey('share-screen')));
     await tester.pumpAndSettle();
     expect(find.text('Share your screen?'), findsOneWidget);
@@ -4496,19 +4506,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(rooms.single.log, isNot(contains('screen true')));
 
+    await openMore();
     await tester.tap(find.byKey(const ValueKey('share-screen')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('start-sharing')));
     await tester.pumpAndSettle();
     expect(rooms.single.log.last, 'screen true');
     expect(find.text("You're sharing your screen"), findsOneWidget);
-    expect(find.text('Sharing'), findsOneWidget);
+    await openMore();
+    expect(find.text('Stop sharing'), findsOneWidget);
+    // Back closes the menu, not the call.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Stop sharing'), findsNothing);
+    expect(find.byType(CallScreen), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('stop-sharing')));
     await tester.pumpAndSettle();
     expect(rooms.single.log.last, 'screen false');
     expect(find.text("You're sharing your screen"), findsNothing);
-    expect(find.text('Share'), findsOneWidget);
+    await openMore();
+    expect(find.text('Share screen'), findsOneWidget);
 
     // When it fails, it says so.
     rooms.single.shareError = StateError('no service');
@@ -4520,6 +4538,122 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a group call rings as on WhatsApp: who rang, "Mute", and '
+      'Ignore or Join', (tester) async {
+    final chats = DummyChatRepository(DummyChatSource());
+    final calls = FakeCallsRepository();
+    final rooms = <FakeCallMedia>[];
+    await _pumpApp(
+      tester,
+      chats: chats,
+      groups: _FakeGroups(chats),
+      calls: calls,
+      rooms: rooms,
+    );
+    await _login(tester);
+    chats.callKeyCame('c6', 'g-call');
+    unawaited(
+      _container(tester)
+          .read(callProvider.notifier)
+          .incoming(
+            const IncomingCall(
+              callId: 'g-call',
+              chatId: 'c6',
+              isGroup: true,
+              callerId: '2',
+              callerName: 'Kasun Silva',
+              chatTitle: 'Team Ballys',
+            ),
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsOneWidget);
+    expect(find.text('Group call'), findsOneWidget);
+    expect(find.text('Kasun Silva is ringing you'), findsOneWidget);
+    expect(find.text('Ignore'), findsOneWidget);
+
+    // Muted before joining, it joins muted.
+    await tester.tap(find.byKey(const ValueKey('mute-before-answering')));
+    await tester.pump();
+    await tester.tap(find.text('Join'));
+    await tester.pumpAndSettle();
+    expect(calls.log, contains('join g-call'));
+    expect(rooms.single.log, contains('mic false'));
+    expect(find.byTooltip('Unmute'), findsOneWidget);
+    expect(find.byTooltip('Participants'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('on a call: raise a hand, send emojis, and go to the chat', (
+    tester,
+  ) async {
+    final rooms = <FakeCallMedia>[];
+    await _pumpApp(tester, calls: FakeCallsRepository(), rooms: rooms);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Voice call'));
+    await tester.pumpAndSettle();
+    final room = rooms.single;
+    room.emit(const RemoteJoined('2'));
+    await tester.pump();
+    await tester.pump();
+
+    Future<void> openMore() async {
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+    }
+
+    await openMore();
+    await tester.tap(find.byKey(const ValueKey('raise-hand')));
+    await tester.pumpAndSettle();
+    expect(room.log.last, 'signal {"type":"hand","raised":true}');
+    await openMore();
+    expect(find.text('Lower hand'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // Someone who joins late sees it too.
+    room.emit(const RemoteJoined('3'));
+    await tester.pump();
+    expect(room.log.last, 'signal {"type":"hand","raised":true}');
+
+    // The others' hands.
+    room.emit(const RemoteSignal('2', HandSignal(raised: true)));
+    await tester.pump();
+    expect(find.text('Kasun Silva raised a hand'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Kasun Silva raised a hand'), findsNothing);
+
+    // Emojis rise for a moment, the user's own and the others'.
+    await openMore();
+    await tester.tap(find.byKey(const ValueKey('react-👍')));
+    await tester.pump();
+    expect(room.log.last, 'signal {"type":"reaction","emoji":"👍"}');
+    expect(find.text('👍'), findsOneWidget);
+    room.emit(const RemoteSignal('2', ReactionSignal('🎉')));
+    await tester.pump();
+    expect(find.text('🎉'), findsOneWidget);
+    await tester.pump(FloatingEmoji.duration);
+    await tester.pumpAndSettle();
+    expect(find.text('🎉'), findsNothing);
+    expect(find.text('👍'), findsNothing);
+
+    // "Send message": the chat, with the call going on.
+    await openMore();
+    await tester.tap(find.byKey(const ValueKey('send-message')));
+    await tester.pumpAndSettle();
+    expect(find.byType(CallScreen), findsNothing);
+    expect(find.byKey(const ValueKey('call-bar')), findsOneWidget);
+    expect(find.byType(ChatScreen), findsOneWidget);
+
+    await _container(tester).read(callProvider.notifier).hangUp();
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
   });

@@ -9,7 +9,12 @@ import 'package:flutter/material.dart';
 ///
 /// Fills its parent, which is the area it can move in.
 class FloatingTile extends StatefulWidget {
-  const FloatingTile({super.key, required this.child, this.onTap});
+  const FloatingTile({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.corner = Alignment.topRight,
+  });
 
   static const size = Size(112, 160);
 
@@ -19,13 +24,16 @@ class FloatingTile extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
 
+  /// Where it starts: one of the four corners.
+  final Alignment corner;
+
   @override
   State<FloatingTile> createState() => _FloatingTileState();
 }
 
 class _FloatingTileState extends State<FloatingTile> {
   /// Where it rests: one of the four corners.
-  Alignment _corner = Alignment.topRight;
+  late Alignment _corner = widget.corner;
 
   /// Its top left while a finger moves it.
   Offset? _dragged;

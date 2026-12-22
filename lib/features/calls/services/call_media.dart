@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -51,6 +52,71 @@ class ScreenShareChanged extends CallMediaEvent {
   const ScreenShareChanged(this.sharing);
 }
 
+/// Someone else on the call sent [signal].
+class RemoteSignal extends CallMediaEvent {
+  final String userId;
+  final CallSignal signal;
+
+  const RemoteSignal(this.userId, this.signal);
+}
+
+/// What one phone on a call tells the others besides its audio and video:
+/// WhatsApp's call reactions and raised hands. Sent as LiveKit data, which
+/// the call's key encrypts like its audio and video.
+sealed class CallSignal {
+  const CallSignal();
+
+  /// The LiveKit data topic.
+  static const topic = 'chatwbee.call';
+
+  /// The longest emoji taken, in UTF-16 units: a family or a flag fits.
+  static const maxEmoji = 16;
+
+  Map<String, Object?> toJson();
+
+  List<int> encode() => utf8.encode(jsonEncode(toJson()));
+
+  /// `null` for anything else, e.g. from a newer app.
+  static CallSignal? decode(List<int> data) {
+    try {
+      final json = jsonDecode(utf8.decode(data));
+      if (json is! Map) return null;
+      return switch (json['type']) {
+        'reaction' => switch (json['emoji']) {
+          final String emoji
+              when emoji.isNotEmpty && emoji.length <= maxEmoji =>
+            ReactionSignal(emoji),
+          _ => null,
+        },
+        'hand' => HandSignal(raised: json['raised'] == true),
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// An emoji for everyone on the call.
+class ReactionSignal extends CallSignal {
+  final String emoji;
+
+  const ReactionSignal(this.emoji);
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'reaction', 'emoji': emoji};
+}
+
+/// A hand raised, or lowered.
+class HandSignal extends CallSignal {
+  final bool raised;
+
+  const HandSignal({required this.raised});
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'hand', 'raised': raised};
+}
+
 /// A call's audio and video, sent and received through LiveKit.
 abstract class CallMedia {
   Stream<CallMediaEvent> get events;
@@ -87,6 +153,9 @@ abstract class CallMedia {
   /// Shows everyone on the call this phone's screen, or stops: whether
   /// it's shared now. `false` too when the user said no to sharing.
   Future<bool> setScreenShare(bool on);
+
+  /// Tells everyone else on the call [signal].
+  Future<void> send(CallSignal signal);
 
   /// Leaves the room. Safe to call more than once.
   Future<void> disconnect();
@@ -174,6 +243,12 @@ class LiveKitCallMedia implements CallMedia {
         if (event.publication.source == TrackSource.screenShareVideo) {
           _add(const ScreenShareChanged(false));
         }
+      })
+      ..on<DataReceivedEvent>((event) {
+        if (event.topic != CallSignal.topic) return;
+        final from = event.participant?.identity ?? event.participantIdentity;
+        final signal = CallSignal.decode(event.data);
+        if (from.isNotEmpty && signal != null) _add(RemoteSignal(from, signal));
       })
       ..on<RoomReconnectingEvent>((_) => _add(const MediaReconnecting(true)))
       ..on<RoomReconnectedEvent>((_) => _add(const MediaReconnecting(false)))
@@ -271,6 +346,15 @@ class LiveKitCallMedia implements CallMedia {
     _sharing = true;
     _screenService.setMethodCallHandler(_onScreenService);
     return true;
+  }
+
+  @override
+  Future<void> send(CallSignal signal) async {
+    await _room?.localParticipant?.publishData(
+      signal.encode(),
+      reliable: true,
+      topic: CallSignal.topic,
+    );
   }
 
   /// The notification's "Stop sharing".

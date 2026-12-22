@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/call_models.dart';
@@ -133,6 +134,10 @@ class FakeCallMedia implements CallMedia {
     if (on && error != null) throw error;
     return on && shareAllowed;
   }
+
+  @override
+  Future<void> send(CallSignal signal) async =>
+      log.add('signal ${jsonEncode(signal.toJson())}');
 
   @override
   Future<void> disconnect() async => left = true;

@@ -1,24 +1,36 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart';
 
-import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/theme_mode_provider.dart';
 import '../../../core/utils/format.dart';
 import '../../../data/models/call_models.dart';
 import '../../../data/models/models.dart';
+import '../../../data/repositories/profile_repository.dart';
 import '../../../shared/widgets/avatar.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../chats/providers/chats_provider.dart';
+import '../../conversation/widgets/chat_doodle_pattern.dart';
+import '../../conversation/widgets/message_actions.dart'
+    show pickEmoji, quickReactions;
+import '../../groups/providers/groups_provider.dart';
 import '../../groups/view/member_picker_screen.dart';
+import '../../push/open_chat.dart';
 import '../providers/call_provider.dart';
+import 'call_parts.dart';
 import 'floating_tile.dart';
 
-const _background = Color(0xFF0B1B12);
-
-/// The call on this phone, full screen: who, how long, and the buttons.
-/// Closing it (the arrow, or back) leaves the call running; the bar at
-/// the top of the app comes back to it.
+/// The call on this phone, full screen, as on WhatsApp: the name and time
+/// at the top, everyone's tile (or the photo of who's called) in the
+/// middle, and a bar of buttons at the bottom. Closing it (the arrows, or
+/// back) leaves the call running; the bar at the top of the app comes back
+/// to it.
 class CallScreen extends ConsumerStatefulWidget {
   const CallScreen({super.key});
 
@@ -29,11 +41,30 @@ class CallScreen extends ConsumerStatefulWidget {
 class _CallScreenState extends ConsumerState<CallScreen> {
   Timer? _tick;
 
-  /// This phone's camera fills the screen and the other person is in the
-  /// small picture: a tap on it swaps them, as on WhatsApp.
+  /// 1:1 video: this phone's camera fills the screen and the other person
+  /// is in the small picture. A tap on it swaps them, as on WhatsApp.
   bool _swapped = false;
 
+  /// WhatsApp's ⋯ menu is open in place of the buttons.
+  bool _more = false;
+
+  /// Over full-screen video, a tap hides the name and the buttons.
+  bool _controlsHidden = false;
+
+  /// The emoji each person just sent, by user id, and what tells one from
+  /// the next.
+  final _reactions = <String, (String, int)>{};
+  int _reactionCount = 0;
+  StreamSubscription<CallReaction>? _reactionsSent;
+
+  String? _toast;
+  Timer? _toastTimer;
+
   CallController get _controller => ref.read(callProvider.notifier);
+
+  /// The app's theme colours, for the sheets: they aren't under the
+  /// screen's [CallTheme].
+  CallColors get _colors => CallColors(ref.read(appThemePaletteProvider));
 
   @override
   void initState() {
@@ -44,21 +75,110 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         setState(() {});
       }
     });
+    _reactionsSent = _controller.reactions.listen(_onReaction);
   }
 
   @override
   void dispose() {
     _tick?.cancel();
+    _toastTimer?.cancel();
+    _reactionsSent?.cancel();
     super.dispose();
   }
 
-  Future<void> _addPerson(CallState call) async {
+  void _onReaction(CallReaction reaction) {
+    if (!mounted) return;
+    final count = ++_reactionCount;
+    setState(() => _reactions[reaction.userId] = (reaction.emoji, count));
+    Timer(FloatingEmoji.duration, () {
+      if (mounted && _reactions[reaction.userId]?.$2 == count) {
+        setState(() => _reactions.remove(reaction.userId));
+      }
+    });
+  }
+
+  /// The emoji sent last, by anyone: shown where there are no tiles.
+  (String, int)? get _lastReaction => _reactions.values.fold<(String, int)?>(
+    null,
+    (last, reaction) => last == null || reaction.$2 > last.$2 ? reaction : last,
+  );
+
+  void _showToast(String text) {
+    _toastTimer?.cancel();
+    setState(() => _toast = text);
+    _toastTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _toast = null);
+    });
+  }
+
+  /// Everyone the app knows, by user id, for names and photos: the call's
+  /// group (all its members, as its info screen has them), the other
+  /// groups' members and the people the user chats with. Someone on the
+  /// call it doesn't know, or knows without a photo, is looked up.
+  Map<String, User> _known(CallState call) {
+    final chats = ref.watch(chatsProvider).value ?? const <Chat>[];
+    final known = <String, User>{};
+    // A photo from one place isn't lost to another without one.
+    void add(User user) {
+      final had = known[user.id];
+      known[user.id] = had?.photoUrl != null && user.photoUrl == null
+          ? user.copyWith(photoUrl: had!.photoUrl)
+          : user;
+    }
+
+    final chatId = call.chatId;
+    final group = call.isGroup && chatId != null
+        ? ref.watch(groupProvider(chatId)).value
+        : null;
+    // The call's own group last: its members are the ones on the call.
+    for (final member in [
+      for (final chat in chats)
+        if (chat.isGroup && chat.id != chatId) ...chat.members,
+      for (final chat in chats)
+        if (chat.id == chatId) ...chat.members,
+      ...?group?.members,
+    ]) {
+      add(member.user);
+    }
+    for (final chat in chats) {
+      if (!chat.isGroup && !chat.isSystem) add(chat.user);
+    }
+    final myId = _controller.myId;
+    for (final person
+        in _controller.room?.remoteParticipants.values ??
+            const <RemoteParticipant>[]) {
+      final user = whoIs(person, known);
+      if (user.photoUrl != null || user.id == myId || !_isPhone(user.id)) {
+        continue;
+      }
+      if (ref.watch(_profileProvider(user.id)).value case final profile?) {
+        add(profile);
+      }
+    }
+    return known;
+  }
+
+  String _nameOf(String userId, Map<String, User> known) {
+    if (known[userId] case final user?) return user.name;
+    final person = _controller.room?.remoteParticipants.values
+        .where((p) => p.identity == userId)
+        .firstOrNull;
+    return person == null ? userId : whoIs(person, known).name;
+  }
+
+  Future<void> _addPerson(CallState call, Map<String, User> known) async {
+    final inCall = {
+      call.peer.id,
+      ...?_controller.room?.remoteParticipants.values.map(
+        (person) => whoIs(person, known).id,
+      ),
+    };
     final picked = await Navigator.of(context).push<List<User>>(
       MaterialPageRoute(
         builder: (_) => MemberPickerScreen(
           title: 'Add to call',
           doneLabel: 'Ring',
-          exclude: {call.peer.id},
+          exclude: inCall,
         ),
       ),
     );
@@ -78,7 +198,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
 
   /// WhatsApp's "share your screen?", then the phone's own question.
   Future<void> _shareScreen() async {
-    final ok = await _confirmShareScreen(context);
+    final ok = await _confirmShareScreen(context, _colors);
     if (ok != true || !mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -88,117 +208,579 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     }
   }
 
+  Future<void> _pickRoute(AudioRoutes routes) async {
+    final route = await _pickAudioOutput(context, routes, _colors);
+    if (route != null) await _controller.setAudioRoute(route);
+  }
+
+  /// The call's chat, with the call going on: back to it from the bar at
+  /// the top.
+  void _sendMessage(String chatId) {
+    setState(() => _more = false);
+    // First, or the chat list's "pop to the top" would close it too.
+    Navigator.of(context).pop();
+    ref.read(openChatRequestProvider.notifier).request(chatId);
+  }
+
+  Future<void> _moreEmojis() async {
+    final emoji = await pickEmoji(context);
+    if (emoji == null || !mounted) return;
+    setState(() => _more = false);
+    await _controller.react(emoji);
+  }
+
+  Future<void> _showParticipants(CallState call, Map<String, User> known) =>
+      showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: _colors.tile,
+        barrierColor: Colors.transparent,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (sheet) => CallTheme(
+          colors: _colors,
+          child: _ParticipantsSheet(
+            known: known,
+            onAdd: call.canInvite
+                ? () {
+                    Navigator.of(sheet).pop();
+                    _addPerson(call, known);
+                  }
+                : null,
+          ),
+        ),
+      );
+
+  void _tapStage({required bool fullScreen}) {
+    if (_more) {
+      setState(() => _more = false);
+    } else if (fullScreen) {
+      setState(() => _controlsHidden = !_controlsHidden);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final call = ref.watch(callProvider);
-    if (call == null) {
-      return const Scaffold(backgroundColor: _background);
-    }
+    final colors = CallColors(ref.watch(appThemePaletteProvider));
+    if (call == null) return Scaffold(backgroundColor: colors.background);
+    final known = _known(call);
+    ref.listen(callProvider.select((call) => call?.raisedHands), (before, now) {
+      for (final id in (now ?? const {}).difference(before ?? const {})) {
+        _showToast('${_nameOf(id, known)} raised a hand');
+      }
+    });
+    final me = ref.watch(authProvider.select((auth) => auth.value?.user));
     final room = _controller.room;
-    final status = call.phase == CallPhase.connected && !call.reconnecting
-        ? _elapsed(call)
-        : call.status;
-    _Header header({bool compact = false}) => _Header(
-      call: call,
-      status: status,
-      compact: compact,
-      onMinimize: () => Navigator.of(context).maybePop(),
-      onAddPerson: call.canInvite ? () => _addPerson(call) : null,
-    );
-    final connected = call.phase == CallPhase.connected;
-    VoidCallback? share;
-    if (connected && _controller.canShareScreen) {
-      share = call.sharingScreen
-          ? () => _controller.setScreenShare(false)
-          : _shareScreen;
+    final Widget body;
+    if (call.phase == CallPhase.incoming) {
+      body = _ringing(call, known);
+    } else if (room != null && call.phase == CallPhase.connected) {
+      body = _RoomView(
+        room: room,
+        builder: (context, room) => _onCall(
+          call,
+          known,
+          room: room,
+          people: _people(room, call, me, known),
+        ),
+      );
+    } else {
+      body = _onCall(call, known);
     }
-    Widget column({required Widget middle, bool compact = false}) => SafeArea(
+    return CallTheme(
+      colors: colors,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: PopScope(
+          // Back closes the ⋯ menu first.
+          canPop: !(_more && call.phase == CallPhase.connected),
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) setState(() => _more = false);
+          },
+          child: Scaffold(
+            backgroundColor: colors.background,
+            body: Stack(
+              fit: StackFit.expand,
+              children: [const ChatDoodlePattern(), body],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Everyone in the room, this phone's user last.
+  List<CallPerson> _people(
+    Room room,
+    CallState call,
+    User? me,
+    Map<String, User> known,
+  ) {
+    final local = room.localParticipant;
+    return [
+      for (final person in room.remoteParticipants.values)
+        CallPerson(
+          id: person.identity,
+          user: whoIs(person, known),
+          micOn: person.isMicrophoneEnabled(),
+          speaking: person.isSpeaking,
+          audioLevel: person.audioLevel,
+          camera: _cameraOf(person),
+          screen: _screenOf(person),
+          handRaised: call.raisedHands.contains(person.identity),
+        ),
+      CallPerson(
+        id: me?.id ?? local?.identity ?? '',
+        user: me ?? const User(id: '', name: 'You'),
+        isMe: true,
+        micOn: call.micOn,
+        speaking: call.micOn && (local?.isSpeaking ?? false),
+        audioLevel: local?.audioLevel ?? 0,
+        camera: local == null ? null : _cameraOf(local),
+        handRaised: call.handRaised,
+      ),
+    ];
+  }
+
+  /// Ringing here: who, "Mute", and Ignore or Join.
+  Widget _ringing(CallState call, Map<String, User> known) {
+    final caller = switch (call.caller) {
+      final caller? => known[caller.id] ?? caller,
+      null => null,
+    };
+    final myId = _controller.myId;
+    final faces = [
+      ?caller,
+      for (final person in call.inCall)
+        if (person.id != caller?.id && person.id != myId)
+          known[person.id] ?? person,
+    ];
+    return SafeArea(
       child: Column(
         children: [
-          header(compact: compact),
-          Expanded(child: middle),
-          if (call.sharingScreen && connected)
-            _SharingBanner(onStop: () => _controller.setScreenShare(false)),
-          _Controls(
-            call: call,
-            controller: _controller,
-            canShareScreen: _controller.canShareScreen,
-            onShareScreen: share,
+          CallHeader(
+            large: true,
+            title: call.peer.name,
+            subtitleIcon: call.type.isVideo
+                ? Icons.videocam_outlined
+                : Icons.call_outlined,
+            subtitle: call.isGroup
+                ? 'Group ${call.type.isVideo ? 'video ' : ''}call'
+                : 'ChatWBee ${call.type.isVideo ? 'video' : 'voice'} call',
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) => Center(
+                child: Avatar(
+                  user: call.peer,
+                  size: min(
+                    box.maxWidth * 0.52,
+                    box.maxHeight * 0.7,
+                  ).clamp(96.0, 200.0).toDouble(),
+                  showOnline: false,
+                ),
+              ),
+            ),
+          ),
+          Wrap(
+            spacing: 12,
+            children: [
+              CallPill(
+                key: const ValueKey('mute-before-answering'),
+                icon: Icons.mic_off_rounded,
+                label: 'Mute',
+                selected: !call.micOn,
+                onPressed: () => _controller.setMicrophone(!call.micOn),
+              ),
+              if (call.type.isVideo)
+                CallPill(
+                  icon: Icons.videocam_off_rounded,
+                  label: 'Camera off',
+                  selected: !call.cameraOn,
+                  onPressed: () => _controller.setCamera(!call.cameraOn),
+                ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          IncomingCallCard(
+            text: call.isGroup
+                ? caller == null
+                      ? 'Incoming group call'
+                      : '${caller.name} is ringing you'
+                : call.status,
+            faces: call.isGroup ? faces : const [],
+            declineLabel: call.isGroup ? 'Ignore' : 'Decline',
+            acceptLabel: call.isGroup ? 'Join' : 'Accept',
+            onDecline: _controller.decline,
+            onAccept: _controller.answer,
           ),
         ],
       ),
     );
+  }
 
-    return Scaffold(
-      backgroundColor: _background,
-      body: room != null && call.phase == CallPhase.connected
-          ? _RoomView(
-              room: room,
-              builder: (context, people, myCamera) {
-                final videos = [
-                  for (final person in people)
-                    if (_cameraOf(person) case final track?) (person, track),
-                ];
-                // Someone's shared screen takes the whole call, as on
-                // WhatsApp.
-                final shared = [
-                  for (final person in people)
-                    if (_screenOf(person) case final track?)
-                      _SharedScreen(
-                        name: call.isGroup ? _nameOf(person) : call.peer.name,
-                        track: track,
-                      ),
-                ].firstOrNull;
-                final grid = call.isGroup && people.length > 1;
-                final theirs = videos.firstOrNull?.$2;
-                final canSwap =
-                    shared == null &&
-                    !grid &&
-                    theirs != null &&
-                    myCamera != null;
-                final swapped = _swapped && canSwap;
-                final big = swapped ? myCamera : theirs;
-                final small = swapped ? theirs : myCamera;
-                final stage = shared != null
-                    ? null
-                    : grid
-                    ? _Grid(people: people)
-                    : big != null
-                    ? _Video(big)
-                    : null;
-                return Stack(
+  /// Calling, connecting, on the call or just over. [people] are in the
+  /// room, once connected.
+  Widget _onCall(
+    CallState call,
+    Map<String, User> known, {
+    Room? room,
+    List<CallPerson> people = const [],
+  }) {
+    final connected = call.phase == CallPhase.connected;
+    final more = _more && connected;
+    final status = connected && !call.reconnecting
+        ? _elapsed(call)
+        : call.status;
+    final others = [
+      for (final person in people)
+        if (!person.isMe) person,
+    ];
+    final mine = people.where((person) => person.isMe).firstOrNull;
+    final sharer = others.where((person) => person.screen != null).firstOrNull;
+    (String, int)? reactionOf(CallPerson person) => _reactions[person.id];
+    CallTile tile(
+      CallPerson person, {
+      bool compact = false,
+      double radius = 12,
+    }) => CallTile(
+      person: person,
+      compact: compact,
+      radius: radius,
+      reaction: reactionOf(person),
+    );
+
+    // What fills the middle: edge to edge under the name and the buttons
+    // (video), or between them; and the small picture that floats over it.
+    Widget? fullScreen, between, floating;
+    VoidCallback? swap;
+    if (sharer != null) {
+      // Someone's shared screen takes the call, everyone else under it.
+      between = _SharedStage(
+        screen: sharer.screen!,
+        people: [
+          for (final person in people)
+            if (person != sharer) tile(person, compact: true),
+        ],
+      );
+    } else if (!call.isGroup || others.isEmpty) {
+      final theirs = others.firstOrNull?.camera;
+      final myCamera = mine?.camera;
+      if (theirs != null) {
+        final swapped = _swapped && myCamera != null;
+        fullScreen = _Video(swapped ? myCamera : theirs);
+        if (myCamera != null) {
+          floating = _Video(swapped ? theirs : myCamera);
+          swap = () => setState(() => _swapped = !swapped);
+        }
+      } else {
+        between = _Portrait(
+          user: call.peer,
+          encrypted: call.isEncrypted,
+          reaction: _lastReaction,
+        );
+        if (myCamera != null) floating = _Video(myCamera);
+      }
+    } else if (others.length == 1) {
+      final them = others.single;
+      if (them.camera != null) {
+        fullScreen = tile(them, radius: 0);
+      } else {
+        between = tile(them);
+      }
+      if (mine != null) floating = tile(mine, compact: true, radius: 16);
+    } else if (others.length == 2 &&
+        mine?.camera != null &&
+        others.any((person) => person.camera != null)) {
+      // As on WhatsApp: the two others one over the other, and this
+      // phone's camera small.
+      fullScreen = Column(
+        children: [
+          Expanded(child: tile(others.first, radius: 0)),
+          const SizedBox(height: 3),
+          Expanded(child: tile(others.last, radius: 0)),
+        ],
+      );
+      floating = tile(mine!, compact: true, radius: 16);
+    } else {
+      between = _Grid(people: [for (final person in people) tile(person)]);
+    }
+
+    final showControls = fullScreen == null || !_controlsHidden || more;
+    Widget fade(Widget child) => IgnorePointer(
+      ignoring: !showControls,
+      child: AnimatedOpacity(
+        opacity: showControls ? 1 : 0,
+        duration: const Duration(milliseconds: 200),
+        child: child,
+      ),
+    );
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (fullScreen != null)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _tapStage(fullScreen: true),
+            child: fullScreen,
+          ),
+        if (fullScreen != null) fade(const _Shade()),
+        // Over 1:1 video, where there are no tiles.
+        if (fullScreen != null && !call.isGroup)
+          if (_lastReaction case (final emoji, final count))
+            FloatingEmoji(key: ValueKey(count), emoji: emoji, size: 56),
+        SafeArea(
+          child: Column(
+            children: [
+              fade(_header(call, status, known, room: room, more: more)),
+              Expanded(
+                child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    ?stage,
-                    if (stage != null) const _Shade(),
-                    column(
-                      compact: stage != null || shared != null,
-                      // The small picture moves between the header and
-                      // the buttons.
-                      middle: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          shared ??
-                              (stage == null
-                                  ? _Portrait(call: call, status: status)
-                                  : const SizedBox.shrink()),
-                          if (small != null)
-                            FloatingTile(
-                              onTap: canSwap
-                                  ? () => setState(() => _swapped = !swapped)
-                                  : null,
-                              child: _Video(small),
-                            ),
-                        ],
+                    if (between != null)
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () => _tapStage(fullScreen: false),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 16, 8, 12),
+                          child: between,
+                        ),
                       ),
-                    ),
+                    if (floating != null)
+                      FloatingTile(
+                        corner: Alignment.bottomRight,
+                        onTap: swap,
+                        child: floating,
+                      ),
+                    if (_toast case final toast?)
+                      Align(
+                        alignment: Alignment.topCenter,
+                        child: CallToast(text: toast),
+                      ),
                   ],
-                );
+                ),
+              ),
+              fade(more ? _morePanel(call) : _buttons(call)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _header(
+    CallState call,
+    String status,
+    Map<String, User> known, {
+    required bool more,
+    Room? room,
+  }) {
+    final Widget? leading, trailing;
+    if (more) {
+      final quality =
+          room?.localParticipant?.connectionQuality ??
+          ConnectionQuality.unknown;
+      final (label, colour) = switch (quality) {
+        ConnectionQuality.excellent => ('Excellent', _colors.accent),
+        ConnectionQuality.good => ('Good', _colors.accent),
+        ConnectionQuality.poor => ('Poor', Colors.amber),
+        ConnectionQuality.lost => ('Lost', CallColors.red),
+        ConnectionQuality.unknown => ('Checking…', Colors.white70),
+      };
+      leading = CallCircleButton(
+        icon: Icons.signal_cellular_alt_rounded,
+        iconColor: colour,
+        tooltip: 'Connection: $label',
+        onPressed: () => _showToast('Connection: $label'),
+      );
+      trailing = call.isEncrypted
+          ? CallCircleButton(
+              icon: Icons.lock_rounded,
+              tooltip: 'End-to-end encrypted',
+              onPressed: () => _showToast(
+                'End-to-end encrypted: only the people on this call can '
+                'hear or see it',
+              ),
+            )
+          : null;
+    } else {
+      leading = CallCircleButton(
+        icon: Icons.close_fullscreen_rounded,
+        tooltip: 'Back to chats',
+        onPressed: () => Navigator.of(context).maybePop(),
+      );
+      trailing = call.isGroup && call.phase != CallPhase.ended
+          ? CallCircleButton(
+              icon: Icons.group_rounded,
+              tooltip: 'Participants',
+              onPressed: () => _showParticipants(call, known),
+            )
+          : call.canInvite
+          ? CallCircleButton(
+              icon: Icons.person_add_alt_1_rounded,
+              tooltip: 'Add person',
+              onPressed: () => _addPerson(call, known),
+            )
+          : null;
+    }
+    return CallHeader(
+      title: call.peer.name,
+      subtitle: status,
+      leading: leading,
+      trailing: trailing,
+    );
+  }
+
+  Widget _buttons(CallState call) {
+    final ended = call.phase == CallPhase.ended;
+    VoidCallback? unlessEnded(VoidCallback action) => ended ? null : action;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (call.sharingScreen && call.phase == CallPhase.connected)
+          _SharingBanner(onStop: () => _controller.setScreenShare(false)),
+        CallControlBar(
+          children: [
+            CallBarButton(
+              key: const ValueKey('call-more'),
+              icon: Icons.more_horiz_rounded,
+              tooltip: 'More options',
+              onPressed: call.phase == CallPhase.connected
+                  ? () => setState(() {
+                      _more = true;
+                      _controlsHidden = false;
+                    })
+                  : null,
+            ),
+            if (call.cameraOn)
+              CallBarButton(
+                icon: Icons.flip_camera_android_rounded,
+                tooltip: 'Flip camera',
+                onPressed: unlessEnded(_controller.switchCamera),
+              )
+            else if (call.audioRoutes case final routes?
+                when routes.hasBluetooth)
+              // A headset is there: pick where the audio goes.
+              CallBarButton(
+                key: const ValueKey('audio-output'),
+                icon: _routeIcon(routes.current),
+                tooltip: 'Audio output',
+                selected: routes.current == AudioRoute.speaker,
+                onPressed: unlessEnded(() => _pickRoute(routes)),
+              )
+            else
+              CallBarButton(
+                icon: Icons.volume_up_rounded,
+                tooltip: call.speakerOn ? 'Speaker off' : 'Speaker on',
+                selected: call.speakerOn,
+                onPressed: unlessEnded(
+                  () => _controller.setSpeaker(!call.speakerOn),
+                ),
+              ),
+            CallBarButton(
+              icon: Icons.videocam_rounded,
+              tooltip: call.cameraOn ? 'Turn camera off' : 'Turn camera on',
+              selected: call.cameraOn,
+              onPressed: unlessEnded(
+                () => _controller.setCamera(!call.cameraOn),
+              ),
+            ),
+            CallBarButton(
+              icon: Icons.mic_off_rounded,
+              tooltip: call.micOn ? 'Mute' : 'Unmute',
+              selected: !call.micOn,
+              onPressed: unlessEnded(
+                () => _controller.setMicrophone(!call.micOn),
+              ),
+            ),
+            CallBarButton(
+              icon: Icons.call_end_rounded,
+              tooltip: ended ? 'Call ended' : 'End call',
+              color: CallColors.red,
+              onPressed: unlessEnded(_controller.hangUp),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _morePanel(CallState call) {
+    void close() => setState(() => _more = false);
+    final chatId = call.chatId;
+    final routes = call.audioRoutes;
+    return CallMorePanel(
+      emojis: quickReactions,
+      onReact: (emoji) {
+        close();
+        _controller.react(emoji);
+      },
+      onMoreEmojis: _moreEmojis,
+      items: [
+        CallMenuItem(
+          key: const ValueKey('raise-hand'),
+          icon: const Text('✋', style: TextStyle(fontSize: 22)),
+          label: call.handRaised ? 'Lower hand' : 'Raise hand',
+          onTap: () {
+            close();
+            _controller.setHandRaised(!call.handRaised);
+          },
+        ),
+        if (_controller.canShareScreen)
+          CallMenuItem(
+            key: const ValueKey('share-screen'),
+            icon: Icon(
+              call.sharingScreen
+                  ? Icons.cancel_presentation_rounded
+                  : Icons.present_to_all_rounded,
+              color: Colors.white,
+            ),
+            label: call.sharingScreen ? 'Stop sharing' : 'Share screen',
+            onTap: () {
+              close();
+              if (call.sharingScreen) {
+                _controller.setScreenShare(false);
+              } else {
+                _shareScreen();
+              }
+            },
+          ),
+        // With the camera on, its button takes the speaker's place.
+        if (call.cameraOn)
+          if (routes != null && routes.hasBluetooth)
+            CallMenuItem(
+              icon: Icon(_routeIcon(routes.current), color: Colors.white),
+              label: 'Audio output',
+              onTap: () {
+                close();
+                _pickRoute(routes);
               },
             )
-          : column(
-              middle: _Portrait(call: call, status: status),
+          else
+            CallMenuItem(
+              icon: Icon(
+                call.speakerOn
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_rounded,
+                color: Colors.white,
+              ),
+              label: call.speakerOn ? 'Turn speaker off' : 'Turn speaker on',
+              onTap: () {
+                close();
+                _controller.setSpeaker(!call.speakerOn);
+              },
             ),
+        if (chatId != null)
+          CallMenuItem(
+            key: const ValueKey('send-message'),
+            icon: const Icon(Icons.message_rounded, color: Colors.white),
+            label: 'Send message',
+            onTap: () => _sendMessage(chatId),
+          ),
+      ],
     );
   }
 
@@ -217,14 +799,19 @@ class _Video extends StatelessWidget {
   const _Video(this.track);
 
   @override
-  Widget build(BuildContext context) => VideoTrackRenderer(
-    track,
-    key: ValueKey(track.sid ?? track.mediaStreamTrack.id),
-    fit: VideoViewFit.cover,
+  Widget build(BuildContext context) => ColoredBox(
+    // Not the screen's doodles while the video has no picture yet, as
+    // before its first frame: black, as on WhatsApp.
+    color: Colors.black,
+    child: VideoTrackRenderer(
+      track,
+      key: ValueKey(track.sid ?? track.mediaStreamTrack.id),
+      fit: VideoViewFit.cover,
+    ),
   );
 }
 
-/// The other side's camera, if it's on.
+/// Someone's camera, if it's on.
 VideoTrack? _cameraOf(Participant person) {
   for (final publication in person.videoTrackPublications) {
     final track = publication.track;
@@ -250,42 +837,135 @@ VideoTrack? _screenOf(Participant person) {
   return null;
 }
 
-String _nameOf(Participant person) =>
-    person.name.isEmpty ? person.identity : person.name;
+/// Who's called, before anyone else's tile is there, or in a 1:1 voice
+/// call: their photo, big.
+class _Portrait extends StatelessWidget {
+  final User user;
+  final bool encrypted;
+  final (String, int)? reaction;
 
-/// Someone else's screen: all of it, not cropped to fill the phone.
-class _SharedScreen extends StatelessWidget {
-  final String name;
-  final VideoTrack track;
+  const _Portrait({required this.user, this.encrypted = false, this.reaction});
 
-  const _SharedScreen({required this.name, required this.track});
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final size = min(
+        box.maxWidth * 0.52,
+        box.maxHeight * 0.6,
+      ).clamp(96.0, 200.0).toDouble();
+      return Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: size,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  fit: StackFit.expand,
+                  children: [
+                    Avatar(user: user, size: size, showOnline: false),
+                    if (reaction case (final emoji, final count))
+                      FloatingEmoji(key: ValueKey(count), emoji: emoji),
+                  ],
+                ),
+              ),
+              if (encrypted) ...[
+                const SizedBox(height: 20),
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.lock_rounded,
+                      size: 13,
+                      color: CallColors.subtext,
+                    ),
+                    SizedBox(width: 6),
+                    Text(
+                      'End-to-end encrypted',
+                      style: TextStyle(color: CallColors.subtext, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Group calls: everyone's tile, two side by side, filling the screen; a
+/// last odd one on the left, as on WhatsApp. Scrolls when there are too
+/// many to fit.
+class _Grid extends StatelessWidget {
+  final List<Widget> people;
+
+  const _Grid({required this.people});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 8.0;
+      final columns = people.length <= 2 ? 1 : 2;
+      final rows = (people.length / columns).ceil();
+      final width = (box.maxWidth - gap * (columns - 1)) / columns;
+      final fits = (box.maxHeight - gap * (rows - 1)) / rows;
+      final scrolls = fits < 160;
+      final height = scrolls ? width * 1.2 : fits;
+      final grid = Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final person in people)
+            SizedBox(width: width, height: height, child: person),
+        ],
+      );
+      return scrolls ? SingleChildScrollView(child: grid) : grid;
+    },
+  );
+}
+
+/// Someone else's screen: all of it, not cropped to fill the phone. The
+/// others in a row under it.
+class _SharedStage extends StatelessWidget {
+  final VideoTrack screen;
+  final List<Widget> people;
+
+  const _SharedStage({required this.screen, required this.people});
 
   @override
   Widget build(BuildContext context) => Column(
     key: const ValueKey('shared-screen'),
     children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.screen_share_rounded,
-              size: 16,
-              color: Colors.white70,
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                '$name is sharing their screen',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-            ),
-          ],
+      Expanded(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: ColoredBox(
+            color: Colors.black,
+            child: VideoTrackRenderer(screen, fit: VideoViewFit.contain),
+          ),
         ),
       ),
-      Expanded(child: VideoTrackRenderer(track, fit: VideoViewFit.contain)),
+      if (people.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 132,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              const gap = 6.0;
+              final width = (box.maxWidth - gap * 2) / 3;
+              return ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: people.length,
+                separatorBuilder: (_, _) => const SizedBox(width: gap),
+                itemBuilder: (_, i) => SizedBox(width: width, child: people[i]),
+              );
+            },
+          ),
+        ),
+      ],
     ],
   );
 }
@@ -299,17 +979,17 @@ class _SharingBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
     child: Material(
-      color: Colors.white.withValues(alpha: 0.14),
-      borderRadius: BorderRadius.circular(16),
+      color: CallColors.of(context).panel,
+      borderRadius: BorderRadius.circular(20),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
         child: Row(
           children: [
-            const Icon(
-              Icons.screen_share_rounded,
-              color: AppColors.accent,
+            Icon(
+              Icons.present_to_all_rounded,
+              color: CallColors.of(context).accent,
               size: 20,
             ),
             const SizedBox(width: 12),
@@ -325,9 +1005,7 @@ class _SharingBanner extends StatelessWidget {
             TextButton(
               key: const ValueKey('stop-sharing'),
               onPressed: onStop,
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.redAccent.shade100,
-              ),
+              style: TextButton.styleFrom(foregroundColor: CallColors.red),
               child: const Text('Stop'),
             ),
           ],
@@ -337,15 +1015,10 @@ class _SharingBanner extends StatelessWidget {
   );
 }
 
-/// Builds again whenever anything in the room changes.
+/// Builds again whenever anything in the room changes, e.g. who speaks.
 class _RoomView extends StatefulWidget {
   final Room room;
-  final Widget Function(
-    BuildContext context,
-    List<RemoteParticipant> people,
-    VideoTrack? myCamera,
-  )
-  builder;
+  final Widget Function(BuildContext context, Room room) builder;
 
   const _RoomView({required this.room, required this.builder});
 
@@ -385,101 +1058,10 @@ class _RoomViewState extends State<_RoomView> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final room = widget.room;
-    final me = room.localParticipant;
-    return widget.builder(
-      context,
-      room.remoteParticipants.values.toList(),
-      me == null ? null : _cameraOf(me),
-    );
-  }
+  Widget build(BuildContext context) => widget.builder(context, widget.room);
 }
 
-/// Group calls: everyone else, with their camera or their name.
-class _Grid extends StatelessWidget {
-  final List<RemoteParticipant> people;
-
-  const _Grid({required this.people});
-
-  @override
-  Widget build(BuildContext context) {
-    final columns = people.length <= 2 ? 1 : 2;
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 72, 8, 140),
-        child: GridView.count(
-          crossAxisCount: columns,
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
-          childAspectRatio: columns == 1 ? 1.4 : 0.8,
-          physics: const NeverScrollableScrollPhysics(),
-          children: [
-            for (final person in people)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: ColoredBox(
-                  color: Colors.white10,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (_cameraOf(person) case final track?)
-                        VideoTrackRenderer(track, fit: VideoViewFit.cover)
-                      else
-                        Center(
-                          child: Avatar(
-                            user: User(
-                              id: person.identity,
-                              name: person.name.isEmpty
-                                  ? person.identity
-                                  : person.name,
-                            ),
-                            size: 64,
-                            showOnline: false,
-                          ),
-                        ),
-                      Positioned(
-                        left: 10,
-                        bottom: 8,
-                        right: 10,
-                        child: Row(
-                          children: [
-                            if (!person.isMicrophoneEnabled())
-                              const Padding(
-                                padding: EdgeInsets.only(right: 4),
-                                child: Icon(
-                                  Icons.mic_off_rounded,
-                                  size: 16,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            Expanded(
-                              child: Text(
-                                person.name.isEmpty
-                                    ? person.identity
-                                    : person.name,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Keeps the text and buttons readable over video.
+/// Keeps the name and buttons readable over video.
 class _Shade extends StatelessWidget {
   const _Shade();
 
@@ -491,327 +1073,204 @@ class _Shade extends StatelessWidget {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [Colors.black54, Colors.transparent, Colors.black54],
-          stops: [0, 0.35, 1],
+          stops: [0, 0.3, 1],
         ),
       ),
     ),
   );
 }
 
-class _Header extends StatelessWidget {
-  final CallState call;
-  final String status;
+/// WhatsApp's "N connected": who's on the call, and adding someone.
+class _ParticipantsSheet extends ConsumerWidget {
+  final Map<String, User> known;
+  final VoidCallback? onAdd;
 
-  /// Over video: the name and time go up here.
-  final bool compact;
-  final VoidCallback onMinimize;
-  final VoidCallback? onAddPerson;
-
-  const _Header({
-    required this.call,
-    required this.status,
-    required this.onMinimize,
-    this.compact = false,
-    this.onAddPerson,
-  });
+  const _ParticipantsSheet({required this.known, this.onAdd});
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
-    child: Row(
-      children: [
-        IconButton(
-          tooltip: 'Back to chats',
-          onPressed: onMinimize,
-          color: Colors.white,
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Gone with the call.
+    ref.listen(callProvider.select((call) => call?.isLive ?? false), (_, live) {
+      if (!live) Navigator.of(context).maybePop();
+    });
+    final room = ref.read(callProvider.notifier).room;
+    Widget sheet(List<User> people) => SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.6,
         ),
-        Expanded(
-          child: compact
-              ? Column(
-                  children: [
-                    Text(
-                      call.peer.name,
-                      overflow: TextOverflow.ellipsis,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Close',
+                    color: Colors.white70,
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${people.length} connected',
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (call.isEncrypted) ...[
-                          const Icon(
-                            Icons.lock_rounded,
-                            size: 13,
-                            color: Colors.white70,
-                            semanticLabel: 'End-to-end encrypted',
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Flexible(
-                          child: Text(
-                            status,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
+                  ),
+                  const SizedBox(width: 48),
+                ],
+              ),
+            ),
+            if (onAdd != null)
+              ListTile(
+                key: const ValueKey('add-to-call'),
+                onTap: onAdd,
+                leading: CircleAvatar(
+                  radius: 22,
+                  backgroundColor: CallColors.of(context).primary,
+                  child: Icon(
+                    Icons.person_add_alt_1_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+                title: const Text(
+                  'Add participant',
+                  style: TextStyle(color: Colors.white, fontSize: 17),
+                ),
+              ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.only(bottom: 12),
+                children: [
+                  for (final person in people)
+                    ListTile(
+                      leading: Avatar(
+                        user: person,
+                        size: 44,
+                        showOnline: false,
+                      ),
+                      title: Text(
+                        person.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
                         ),
-                      ],
-                    ),
-                  ],
-                )
-              : Column(
-                  children: [
-                    _HeaderLine(
-                      icon: call.type.isVideo
-                          ? Icons.videocam_rounded
-                          : Icons.call_rounded,
-                      text:
-                          'ChatWBee ${call.type.isVideo ? 'video' : 'voice'} '
-                          'call',
-                    ),
-                    if (call.isEncrypted) ...[
-                      const SizedBox(height: 3),
-                      const _HeaderLine(
-                        icon: Icons.lock_rounded,
-                        text: 'End-to-end encrypted',
                       ),
-                    ],
-                  ],
-                ),
-        ),
-        if (onAddPerson != null)
-          IconButton(
-            tooltip: 'Add person',
-            onPressed: onAddPerson,
-            color: Colors.white,
-            icon: const Icon(Icons.person_add_alt_1_rounded),
-          )
-        else
-          const SizedBox(width: 48),
-      ],
-    ),
-  );
-}
-
-class _HeaderLine extends StatelessWidget {
-  final IconData icon;
-  final String text;
-
-  const _HeaderLine({required this.icon, required this.text});
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Icon(icon, size: 14, color: Colors.white60),
-      const SizedBox(width: 6),
-      Flexible(
-        child: Text(
-          text,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: Colors.white60, fontSize: 12),
-        ),
-      ),
-    ],
-  );
-}
-
-/// Who the call is with: photo, name and how it's going.
-class _Portrait extends StatelessWidget {
-  final CallState call;
-  final String status;
-
-  const _Portrait({required this.call, required this.status});
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Avatar(user: call.peer, size: 128, showOnline: false),
-          const SizedBox(height: 24),
-          Text(
-            call.peer.name,
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            status,
-            key: const ValueKey('call-status'),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: call.phase == CallPhase.ended
-                  ? Colors.redAccent.shade100
-                  : Colors.white70,
-              fontSize: 16,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          if (call.phase == CallPhase.connected &&
-              !call.reconnecting &&
-              call.isGroup) ...[
-            const SizedBox(height: 4),
-            Text(
-              call.status,
-              style: const TextStyle(color: Colors.white54, fontSize: 13),
-            ),
-          ],
-        ],
-      ),
-    ),
-  );
-}
-
-class _Controls extends StatelessWidget {
-  final CallState call;
-  final CallController controller;
-
-  /// The phone can share its screen: the button is there.
-  final bool canShareScreen;
-
-  /// Starts or stops sharing; `null` until the call is connected.
-  final VoidCallback? onShareScreen;
-
-  const _Controls({
-    required this.call,
-    required this.controller,
-    this.canShareScreen = false,
-    this.onShareScreen,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (call.phase == CallPhase.incoming) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(40, 16, 40, 40),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _RoundButton(
-              icon: Icons.call_end_rounded,
-              label: 'Decline',
-              color: Colors.red,
-              size: 72,
-              onPressed: controller.decline,
-            ),
-            _RoundButton(
-              icon: call.type.isVideo
-                  ? Icons.videocam_rounded
-                  : Icons.call_rounded,
-              label: 'Answer',
-              color: AppColors.accent,
-              size: 72,
-              onPressed: controller.answer,
+                    ),
+                ],
+              ),
             ),
           ],
         ),
-      );
-    }
-    final ended = call.phase == CallPhase.ended;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _ButtonRow(
-            children: [
-              if (call.audioRoutes case final routes? when routes.hasBluetooth)
-                // A headset is there: pick where the audio goes.
-                _RoundButton(
-                  key: const ValueKey('audio-output'),
-                  icon: _routeIcon(routes.current),
-                  label: 'Audio',
-                  selected: routes.current == AudioRoute.speaker,
-                  onPressed: ended
-                      ? null
-                      : () async {
-                          final route = await _pickAudioOutput(context, routes);
-                          if (route != null) controller.setAudioRoute(route);
-                        },
-                )
-              else
-                _RoundButton(
-                  icon: call.speakerOn
-                      ? Icons.volume_up_rounded
-                      : Icons.volume_down_rounded,
-                  label: 'Speaker',
-                  selected: call.speakerOn,
-                  onPressed: ended
-                      ? null
-                      : () => controller.setSpeaker(!call.speakerOn),
-                ),
-              _RoundButton(
-                icon: call.cameraOn
-                    ? Icons.videocam_rounded
-                    : Icons.videocam_off_rounded,
-                label: 'Camera',
-                selected: call.cameraOn,
-                onPressed: ended
-                    ? null
-                    : () => controller.setCamera(!call.cameraOn),
-              ),
-              if (call.cameraOn)
-                _RoundButton(
-                  icon: Icons.cameraswitch_rounded,
-                  label: 'Flip',
-                  onPressed: ended ? null : controller.switchCamera,
-                ),
-              _RoundButton(
-                icon: call.micOn ? Icons.mic_rounded : Icons.mic_off_rounded,
-                label: call.micOn ? 'Mute' : 'Unmute',
-                selected: !call.micOn,
-                onPressed: ended
-                    ? null
-                    : () => controller.setMicrophone(!call.micOn),
-              ),
-              if (canShareScreen)
-                _RoundButton(
-                  key: const ValueKey('share-screen'),
-                  icon: call.sharingScreen
-                      ? Icons.stop_screen_share_rounded
-                      : Icons.screen_share_rounded,
-                  label: call.sharingScreen ? 'Sharing' : 'Share',
-                  selected: call.sharingScreen,
-                  onPressed: ended ? null : onShareScreen,
-                ),
-            ],
-          ),
-          const SizedBox(height: 28),
-          _RoundButton(
-            icon: Icons.call_end_rounded,
-            label: ended ? 'Ended' : 'End call',
-            color: Colors.red,
-            size: 68,
-            onPressed: ended ? null : controller.hangUp,
-          ),
-        ],
       ),
+    );
+    if (room == null) return sheet(const []);
+    return _RoomView(
+      room: room,
+      builder: (context, room) => sheet([
+        for (final person in room.remoteParticipants.values)
+          whoIs(person, known),
+      ]),
     );
   }
 }
 
-/// The call's buttons side by side, each with the same room, so they
-/// still fit a small phone.
-class _ButtonRow extends StatelessWidget {
-  final List<Widget> children;
+/// Someone on a call the app's chats don't give a photo for: their profile
+/// (`GET /users/{userId}`). `null` if it can't be read.
+final _profileProvider = FutureProvider.autoDispose.family<User?, String>((
+  ref,
+  userId,
+) async {
+  try {
+    return await ref.watch(profileRepositoryProvider).user(userId);
+  } on Object catch (e) {
+    debugPrint('Profile of $userId on the call not read: $e');
+    return null;
+  }
+});
 
-  const _ButtonRow({required this.children});
+final _phone = RegExp(r'^\+\d{7,15}$');
+final _phoneIn = RegExp(r'\+?\d{7,15}');
 
-  @override
-  Widget build(BuildContext context) =>
-      Row(children: [for (final child in children) Expanded(child: child)]);
+bool _isPhone(String id) => _phone.hasMatch(id);
+
+/// Who [person] in a call's room is, from [known] (by user id): the server
+/// may name them by their user id, add a device to it ("+9477…:2"), or say
+/// it in the room's metadata. Else whoever has their name, or just the name
+/// LiveKit gives.
+User whoIs(Participant person, Map<String, User> known) => identify(
+  identity: person.identity,
+  name: person.name,
+  metadata: person.metadata,
+  attributes: person.attributes,
+  known: known,
+);
+
+/// [whoIs], from what LiveKit says of someone.
+@visibleForTesting
+User identify({
+  required String identity,
+  required String name,
+  required Map<String, User> known,
+  String? metadata,
+  Map<String, String> attributes = const {},
+}) {
+  final details = <String, Object?>{...attributes};
+  try {
+    if (jsonDecode(metadata ?? '') case final Map<String, Object?> map) {
+      details.addAll(map);
+    }
+  } on FormatException {
+    // Not JSON: nothing in it.
+  }
+  String? detail(List<String> keys) {
+    for (final key in keys) {
+      if (details[key] case final String value when value.trim().isNotEmpty) {
+        return value.trim();
+      }
+    }
+    return null;
+  }
+
+  final photo = pictureUrl(
+    detail(['profileImageUrl', 'avatarUrl', 'avatar', 'photoUrl', 'imageUrl']),
+  );
+  final number = _phoneIn.firstMatch(identity)?[0];
+  final ids = [
+    identity,
+    ?detail(['userId', 'phoneNumber', 'phone']),
+    if (number != null) number.startsWith('+') ? number : '+$number',
+  ];
+  User withPhoto(User user) => user.photoUrl == null && photo != null
+      ? user.copyWith(photoUrl: photo)
+      : user;
+  for (final id in ids) {
+    if (known[id] case final user?) return withPhoto(user);
+  }
+  final shownName = name.trim();
+  if (shownName.isNotEmpty) {
+    final named = [
+      for (final user in known.values)
+        if (user.name == shownName) user,
+    ];
+    if (named.length == 1) return withPhoto(named.single);
+  }
+  final id = ids.firstWhere(_isPhone, orElse: () => identity);
+  return User(
+    id: id,
+    name: shownName.isEmpty ? id : shownName,
+    photoUrl: photo,
+  );
 }
 
 IconData _routeIcon(AudioRoute? route) => switch (route) {
@@ -825,9 +1284,10 @@ IconData _routeIcon(AudioRoute? route) => switch (route) {
 Future<AudioRoute?> _pickAudioOutput(
   BuildContext context,
   AudioRoutes routes,
+  CallColors colors,
 ) => showModalBottomSheet<AudioRoute>(
   context: context,
-  backgroundColor: const Color(0xFF16261D),
+  backgroundColor: colors.tile,
   showDragHandle: true,
   builder: (context) => SafeArea(
     child: Column(
@@ -862,7 +1322,7 @@ Future<AudioRoute?> _pickAudioOutput(
                 AudioRoute.earpiece => 'Phone',
               }, style: const TextStyle(color: Colors.white)),
               trailing: routes.current == route
-                  ? const Icon(Icons.check_rounded, color: AppColors.accent)
+                  ? Icon(Icons.check_rounded, color: colors.accent)
                   : null,
               onTap: () => Navigator.of(context).pop(route),
             ),
@@ -872,10 +1332,10 @@ Future<AudioRoute?> _pickAudioOutput(
 );
 
 /// Asked before the phone's own question, as WhatsApp does.
-Future<bool?> _confirmShareScreen(BuildContext context) =>
+Future<bool?> _confirmShareScreen(BuildContext context, CallColors colors) =>
     showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: const Color(0xFF16261D),
+      backgroundColor: colors.tile,
       showDragHandle: true,
       builder: (context) => SafeArea(
         child: Padding(
@@ -883,9 +1343,9 @@ Future<bool?> _confirmShareScreen(BuildContext context) =>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
-                Icons.screen_share_rounded,
-                color: AppColors.accent,
+              Icon(
+                Icons.present_to_all_rounded,
+                color: colors.accent,
                 size: 44,
               ),
               const SizedBox(height: 16),
@@ -910,8 +1370,9 @@ Future<bool?> _confirmShareScreen(BuildContext context) =>
                 child: FilledButton(
                   key: const ValueKey('start-sharing'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.accent,
+                    backgroundColor: colors.primary,
                     foregroundColor: Colors.white,
+                    shape: const StadiumBorder(),
                   ),
                   onPressed: () => Navigator.of(context).pop(true),
                   child: const Text('Start sharing'),
@@ -927,65 +1388,3 @@ Future<bool?> _confirmShareScreen(BuildContext context) =>
         ),
       ),
     );
-
-class _RoundButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color? color;
-  final double size;
-  final bool selected;
-  final VoidCallback? onPressed;
-
-  const _RoundButton({
-    super.key,
-    required this.icon,
-    required this.label,
-    this.color,
-    this.size = 56,
-    this.selected = false,
-    this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final fill =
-        color ??
-        (selected ? Colors.white : Colors.white.withValues(alpha: 0.14));
-    final iconColor = color != null
-        ? Colors.white
-        : selected
-        ? _background
-        : Colors.white;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          color: onPressed == null ? fill.withValues(alpha: 0.4) : fill,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            child: SizedBox(
-              width: size,
-              height: size,
-              child: Icon(
-                icon,
-                color: iconColor,
-                size: size * 0.45,
-                semanticLabel: label,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
-        ),
-      ],
-    );
-  }
-}

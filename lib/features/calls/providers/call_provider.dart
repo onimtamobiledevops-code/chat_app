@@ -91,6 +91,19 @@ class CallState {
   /// [CallPhase.ended]: e.g. "No answer".
   final String? endReason;
 
+  /// A group call ringing here, or joined from the chat: who started it.
+  final User? caller;
+
+  /// A group call ringing here: who is on it already, as far as the server
+  /// last said.
+  final List<User> inCall;
+
+  /// This phone's hand is up, as WhatsApp's "Raise hand".
+  final bool handRaised;
+
+  /// The others whose hand is up, by user id.
+  final Set<String> raisedHands;
+
   const CallState({
     required this.session,
     required this.peer,
@@ -112,6 +125,10 @@ class CallState {
     this.others = 0,
     this.waitingForPin = false,
     this.endReason,
+    this.caller,
+    this.inCall = const [],
+    this.handRaised = false,
+    this.raisedHands = const {},
   });
 
   bool get isLive => phase != CallPhase.ended;
@@ -152,6 +169,9 @@ class CallState {
     int? others,
     bool? waitingForPin,
     String? endReason,
+    List<User>? inCall,
+    bool? handRaised,
+    Set<String>? raisedHands,
   }) => CallState(
     session: session,
     callId: callId ?? this.callId,
@@ -173,7 +193,21 @@ class CallState {
     others: others ?? this.others,
     waitingForPin: waitingForPin ?? this.waitingForPin,
     endReason: endReason ?? this.endReason,
+    caller: caller,
+    inCall: inCall ?? this.inCall,
+    handRaised: handRaised ?? this.handRaised,
+    raisedHands: raisedHands ?? this.raisedHands,
   );
+}
+
+/// Someone on the call sent an emoji, as on WhatsApp: it floats up on
+/// their tile for a moment.
+class CallReaction {
+  /// Their user id; this phone's own user's for its own.
+  final String userId;
+  final String emoji;
+
+  const CallReaction(this.userId, this.emoji);
 }
 
 /// Places, answers and runs calls (MOBILE_INTEGRATION §11): the ChatWBee
@@ -228,6 +262,14 @@ class CallController extends Notifier<CallState?> {
   /// background, so the call goes on.
   Completer<void>? _keepUnlocked;
 
+  final _reactions = StreamController<CallReaction>.broadcast();
+
+  /// Emojis sent on the call, this phone's own included, as they come.
+  Stream<CallReaction> get reactions => _reactions.stream;
+
+  /// The signed-in user's id, which is also who they are in the room.
+  String? get myId => ref.read(authProvider).value?.user.id;
+
   @override
   CallState? build() {
     _alerts = ref.watch(callAlertsProvider);
@@ -245,6 +287,7 @@ class CallController extends Notifier<CallState?> {
     final ringback = _ringback;
     ref.onDispose(() {
       actions.cancel();
+      _reactions.close();
       _noAnswer?.cancel();
       _ringCheck?.cancel();
       _clear?.cancel();
@@ -463,9 +506,20 @@ class CallController extends Notifier<CallState?> {
       return;
     }
     try {
-      final (call, _) = await _calls.details(callId);
+      final (call, people) = await _calls.details(callId);
       if (ringing() && !call.canAnswer) {
         _finish(session, quiet: true, missed: call.wasMissed);
+      } else if (ringing()) {
+        // For the faces on the "… is ringing you" card.
+        _update(
+          session,
+          (c) => c.copyWith(
+            inCall: [
+              for (final person in people)
+                if (person.isJoined) User(id: person.userId, name: person.name),
+            ],
+          ),
+        );
       }
     } on ApiException catch (e) {
       // Gone, e.g. long over.
@@ -492,6 +546,9 @@ class CallController extends Notifier<CallState?> {
       phase: phase,
       cameraOn: call.type.isVideo,
       speakerOn: call.type.isVideo,
+      caller: call.isGroup && call.callerId.isNotEmpty
+          ? User(id: call.callerId, name: call.callerName)
+          : null,
     );
     return session;
   }
@@ -589,9 +646,19 @@ class CallController extends Notifier<CallState?> {
         _others.add(userId);
         _update(session, (call) => call.copyWith(others: _others.length));
         _answered(session);
+        // Someone who joins late sees this phone's hand up too.
+        if (state?.handRaised ?? false) {
+          unawaited(_signal(const HandSignal(raised: true)));
+        }
       case RemoteLeft(:final userId):
         _others.remove(userId);
-        _update(session, (call) => call.copyWith(others: _others.length));
+        _update(
+          session,
+          (call) => call.copyWith(
+            others: _others.length,
+            raisedHands: {...call.raisedHands}..remove(userId),
+          ),
+        );
         // A 1:1 call is over when the other person leaves.
         final call = state;
         if (call != null &&
@@ -614,6 +681,50 @@ class CallController extends Notifier<CallState?> {
         hangUp();
       case ScreenShareChanged(:final sharing):
         _update(session, (call) => call.copyWith(sharingScreen: sharing));
+      case RemoteSignal(:final userId, signal: ReactionSignal(:final emoji)):
+        if (!_reactions.isClosed) {
+          _reactions.add(CallReaction(userId, emoji));
+        }
+      case RemoteSignal(:final userId, signal: HandSignal(:final raised)):
+        _update(
+          session,
+          (call) => call.copyWith(
+            raisedHands: raised
+                ? {...call.raisedHands, userId}
+                : ({...call.raisedHands}..remove(userId)),
+          ),
+        );
+    }
+  }
+
+  /// Sends everyone on the call [emoji], as WhatsApp's call reactions.
+  Future<void> react(String emoji) async {
+    final call = state, me = myId;
+    if (call == null || call.phase != CallPhase.connected) return;
+    if (me != null && !_reactions.isClosed) {
+      _reactions.add(CallReaction(me, emoji));
+    }
+    await _signal(ReactionSignal(emoji));
+  }
+
+  /// WhatsApp's "Raise hand", or lowers it again.
+  Future<void> setHandRaised(bool raised) async {
+    final call = state;
+    if (call == null ||
+        call.phase != CallPhase.connected ||
+        call.handRaised == raised) {
+      return;
+    }
+    state = call.copyWith(handRaised: raised);
+    await _signal(HandSignal(raised: raised));
+  }
+
+  /// Fire and forget: a lost reaction doesn't stop the call.
+  Future<void> _signal(CallSignal signal) async {
+    try {
+      await _media?.send(signal);
+    } on Object catch (e) {
+      debugPrint('Call signal not sent: $e');
     }
   }
 
@@ -796,6 +907,8 @@ class CallController extends Notifier<CallState?> {
       reconnecting: false,
       remoteRinging: false,
       sharingScreen: false,
+      handRaised: false,
+      raisedHands: const {},
     );
     _clear = Timer(showEndedFor, () {
       if (session == _session && state?.phase == CallPhase.ended) {
