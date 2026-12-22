@@ -519,10 +519,10 @@ class _VoiceDotsState extends State<VoiceDots>
             children: [
               for (var i = 0; i < _shape.length; i++)
                 Container(
-                  width: 3,
+                  width: 4,
                   height: widget.speaking
-                      ? 3 +
-                            11 *
+                      ? 4 +
+                            10 *
                                 _shape[i] *
                                 loud *
                                 (0.5 +
@@ -530,11 +530,17 @@ class _VoiceDotsState extends State<VoiceDots>
                                         sin(
                                           _wave.value * 2 * pi + i * 0.9,
                                         ).abs())
-                      : 3,
-                  margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                      : 4,
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
                   decoration: BoxDecoration(
                     color: widget.color,
                     borderRadius: BorderRadius.circular(2),
+                    // To stand out on the photo they overlap.
+                    border: Border.all(
+                      color: Colors.black.withValues(alpha: 0.75),
+                      width: 1,
+                      strokeAlign: BorderSide.strokeAlignOutside,
+                    ),
                   ),
                 ),
             ],
