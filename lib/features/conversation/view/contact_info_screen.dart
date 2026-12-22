@@ -251,6 +251,7 @@ class ContactInfoScreen extends ConsumerWidget {
                         user: group.user,
                         size: 42,
                         showOnline: false,
+                        group: true,
                       ),
                       title: Text(group.user.name),
                       subtitle: Text(

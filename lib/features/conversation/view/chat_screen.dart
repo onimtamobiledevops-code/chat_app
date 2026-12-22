@@ -1281,6 +1281,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               size: 40,
                               showOnline: false,
                               previewOnTap: true,
+                              group: isGroup,
                             )
                           : PresenceAvatar(
                               user: header,

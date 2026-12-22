@@ -11,6 +11,10 @@ class Avatar extends StatelessWidget {
   final bool previewOnTap;
   final VoidCallback? onTap;
 
+  /// [user] is a group: without a photo it shows a people icon, as on
+  /// WhatsApp, in place of initials.
+  final bool group;
+
   const Avatar({
     super.key,
     required this.user,
@@ -19,6 +23,7 @@ class Avatar extends StatelessWidget {
     this.ring = false,
     this.previewOnTap = false,
     this.onTap,
+    this.group = false,
   });
 
   @override
@@ -56,14 +61,20 @@ class Avatar extends StatelessWidget {
               ),
       ),
       child: photo == null
-          ? Text(
-              user.initials,
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: size * 0.36,
-              ),
-            )
+          ? group
+                ? Icon(
+                    Icons.group_rounded,
+                    color: Colors.white,
+                    size: size * 0.56,
+                  )
+                : Text(
+                    user.initials,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: size * 0.36,
+                    ),
+                  )
           : null,
     );
 
@@ -115,7 +126,10 @@ class Avatar extends StatelessWidget {
     );
 
     final handleTap =
-        onTap ?? (previewOnTap ? () => showAvatarPopup(context, user) : null);
+        onTap ??
+        (previewOnTap
+            ? () => showAvatarPopup(context, user, group: group)
+            : null);
     if (handleTap == null) return avatar;
     return Semantics(
       button: true,
@@ -130,9 +144,18 @@ class Avatar extends StatelessWidget {
 }
 
 /// Opens [user]'s profile photo (or an enlarged avatar if none is set) in a
-/// zoomable popup dialog.
-Future<void> showAvatarPopup(BuildContext context, User user) {
-  final fallback = Avatar(user: user, size: 240, showOnline: false);
+/// zoomable popup dialog. [group] as on [Avatar].
+Future<void> showAvatarPopup(
+  BuildContext context,
+  User user, {
+  bool group = false,
+}) {
+  final fallback = Avatar(
+    user: user,
+    size: 240,
+    showOnline: false,
+    group: group,
+  );
   final Widget content;
   if (user.photoBytes != null) {
     content = Image.memory(user.photoBytes!, fit: BoxFit.contain);

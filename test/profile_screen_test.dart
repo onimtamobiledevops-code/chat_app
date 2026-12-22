@@ -38,7 +38,9 @@ Future<void> _pumpProfile(WidgetTester tester, User user) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        authProvider.overrideWith(() => _StubAuthNotifier(_accountWithUser(user))),
+        authProvider.overrideWith(
+          () => _StubAuthNotifier(_accountWithUser(user)),
+        ),
       ],
       child: const MaterialApp(home: ProfileScreen()),
     ),
@@ -47,7 +49,9 @@ Future<void> _pumpProfile(WidgetTester tester, User user) async {
 }
 
 void main() {
-  testWidgets('tapping profile photo opens popup and closes it', (tester) async {
+  testWidgets('tapping profile photo opens popup and closes it', (
+    tester,
+  ) async {
     await _pumpProfile(
       tester,
       User(id: '+94771234567', name: 'Tharindu', photoBytes: _pngBytes),
@@ -107,10 +111,7 @@ void main() {
         ],
         child: MaterialApp(
           home: Scaffold(
-            body: ChatTile(
-              chat: chat,
-              onTap: () => openedChat = true,
-            ),
+            body: ChatTile(chat: chat, onTap: () => openedChat = true),
           ),
         ),
       ),
@@ -138,5 +139,57 @@ void main() {
     await tester.tap(find.text('Kasun'));
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
+  });
+
+  testWidgets('a group without a photo shows a people icon, as on WhatsApp', (
+    tester,
+  ) async {
+    final chat = Chat(
+      id: 'g1',
+      isGroup: true,
+      user: const User(id: 'g1', name: 'Office Team'),
+      lastMessage: Message(
+        id: 'm1',
+        text: 'Hi',
+        time: DateTime(2026, 12, 1),
+        isMe: false,
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: ChatTile(chat: chat, onTap: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.group_rounded), findsOneWidget);
+    expect(find.text('OT'), findsNothing);
+
+    // Its enlarged picture too.
+    await tester.tap(find.byType(Avatar));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byIcon(Icons.group_rounded),
+      ),
+      findsOneWidget,
+    );
+
+    // A person without a photo keeps their initials.
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Avatar(
+          user: User(id: '+94770000001', name: 'Office Team'),
+        ),
+      ),
+    );
+    expect(find.text('OT'), findsOneWidget);
+    expect(find.byIcon(Icons.group_rounded), findsNothing);
   });
 }

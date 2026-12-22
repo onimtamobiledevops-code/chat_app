@@ -380,6 +380,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                     box.maxHeight * 0.7,
                   ).clamp(96.0, 200.0).toDouble(),
                   showOnline: false,
+                  group: call.isGroup,
                 ),
               ),
             ),
@@ -478,6 +479,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
       } else {
         between = _Portrait(
           user: call.peer,
+          group: call.isGroup,
           encrypted: call.isEncrypted,
           reaction: _lastReaction,
         );
@@ -841,10 +843,16 @@ VideoTrack? _screenOf(Participant person) {
 /// call: their photo, big.
 class _Portrait extends StatelessWidget {
   final User user;
+  final bool group;
   final bool encrypted;
   final (String, int)? reaction;
 
-  const _Portrait({required this.user, this.encrypted = false, this.reaction});
+  const _Portrait({
+    required this.user,
+    this.group = false,
+    this.encrypted = false,
+    this.reaction,
+  });
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -864,7 +872,12 @@ class _Portrait extends StatelessWidget {
                   clipBehavior: Clip.none,
                   fit: StackFit.expand,
                   children: [
-                    Avatar(user: user, size: size, showOnline: false),
+                    Avatar(
+                      user: user,
+                      size: size,
+                      showOnline: false,
+                      group: group,
+                    ),
                     if (reaction case (final emoji, final count))
                       FloatingEmoji(key: ValueKey(count), emoji: emoji),
                   ],

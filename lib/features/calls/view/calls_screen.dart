@@ -488,6 +488,7 @@ class _CallTile extends ConsumerWidget {
       size: 48,
       showOnline: false,
       previewOnTap: !selecting,
+      group: entry.isGroup || entry.others.isEmpty,
     );
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),

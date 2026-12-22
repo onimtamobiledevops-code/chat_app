@@ -283,6 +283,7 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
                   size: 104,
                   showOnline: false,
                   previewOnTap: true,
+                  group: true,
                 ),
                 if (iAmAdmin)
                   Positioned(

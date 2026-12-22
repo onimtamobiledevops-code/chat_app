@@ -135,6 +135,7 @@ class ChatTile extends ConsumerWidget {
                       user: chat.user,
                       showOnline: false,
                       previewOnTap: true,
+                      group: true,
                     )
                   : PresenceAvatar(user: chat.user, previewOnTap: true),
             ),

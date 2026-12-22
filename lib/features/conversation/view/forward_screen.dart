@@ -114,6 +114,7 @@ class _ForwardScreenState extends ConsumerState<ForwardScreen> {
                     user: chat.user,
                     size: 44,
                     showOnline: false,
+                    group: chat.isGroup,
                   ),
                   title: Text(chat.user.name),
                   subtitle: Text(
