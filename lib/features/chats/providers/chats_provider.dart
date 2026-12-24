@@ -469,3 +469,89 @@ final unreadChatsProvider = Provider<int>((ref) {
       .where((c) => !c.isMuted && !c.isBlocked && ChatFilter.unread.keeps(c))
       .length;
 });
+
+/// What the chat list says of a chat's unread messages, for its "@".
+typedef _UnreadLine = ({
+  int unread,
+  String? lastId,
+  bool lastNamesMe,
+  bool lastIsAll,
+});
+
+/// Groups found to have an unread message naming the user, with how many
+/// were unread then: so while only more come, until they're read.
+final _mentionedAtProvider = Provider<Map<String, int>>((ref) {
+  ref.watch(authProvider.select((auth) => auth.value?.user.id));
+  final known = <String, int>{};
+  ref.listen(chatsProvider, (_, chats) {
+    for (final chat in chats.value ?? const <Chat>[]) {
+      if (chat.unreadCount == 0) known.remove(chat.id);
+    }
+  });
+  return known;
+});
+
+/// Whether one of a group's unread messages names the user with "@", for
+/// WhatsApp's "@" on the chat list: the last message says so itself, the
+/// server tells of those before it. Asked again as more come, while the
+/// last answer still shows; kept a few minutes after its tile scrolls
+/// away, so scrolling back doesn't ask again. Not asked again when it
+/// fails: the next message asks anyway.
+final unreadMentionProvider = FutureProvider.autoDispose.family<bool, String>((
+  ref,
+  chatId,
+) {
+  final keep = ref.keepAlive();
+  final forget = Timer(const Duration(minutes: 5), keep.close);
+  ref.onDispose(forget.cancel);
+  final myId = ref.watch(authProvider.select((auth) => auth.value?.user.id));
+  _UnreadLine? lineOf(List<Chat>? chats) {
+    final chat = chats?.where((c) => c.id == chatId).firstOrNull;
+    if (chat == null) return null;
+    final last = chat.lastMessage;
+    final fromOthers = last != null && !last.isMe;
+    return (
+      unread: chat.unreadCount,
+      lastId: last?.id,
+      lastNamesMe: fromOthers && last.mentionsUser(myId),
+      // The last message is the only unread one, and could be read.
+      lastIsAll:
+          chat.unreadCount == 1 &&
+          fromOthers &&
+          last.kind != MessageKind.locked,
+    );
+  }
+
+  final line =
+      ref.watch(chatsProvider.select((chats) => lineOf(chats.value))) ??
+      (ref.exists(hiddenChatsProvider)
+          ? ref.watch(hiddenChatsProvider.select((c) => lineOf(c.value)))
+          : null);
+  final known = ref.read(_mentionedAtProvider);
+  if (line == null || line.unread == 0) {
+    known.remove(chatId);
+    return false;
+  }
+  if (line.lastNamesMe) {
+    known[chatId] = line.unread;
+    return true;
+  }
+  if (line.lastIsAll) {
+    known.remove(chatId);
+    return false;
+  }
+  final since = known[chatId];
+  // Only more came since one named the user: it's still unread.
+  if (since != null && line.unread >= since) return true;
+  return ref
+      .watch(chatRepositoryProvider)
+      .mentionsInUnread(chatId, line.unread)
+      .then((named) {
+        if (named) {
+          known[chatId] = line.unread;
+        } else {
+          known.remove(chatId);
+        }
+        return named;
+      });
+}, retry: (_, _) => null);

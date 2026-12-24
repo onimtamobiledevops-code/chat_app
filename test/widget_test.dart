@@ -5169,6 +5169,177 @@ void main() {
     });
   });
 
+  group("a group's mentions of the user, as on WhatsApp", () {
+    const me = '+94771234567';
+    const team = User(id: 'gm', name: 'Weekend Team');
+    const kasun = User(id: '+94770000051', name: 'Kasun Silva');
+    // [count] messages from Kasun, the last [unread] of them unread; those
+    // in [naming] name the user with "@".
+    DummyChatRepository serving(
+      int count, {
+      required int unread,
+      Set<int> naming = const {},
+    }) => DummyChatRepository(DummyChatSource(), myId: me)
+      ..serve(
+        Chat(
+          id: team.id,
+          user: team,
+          isGroup: true,
+          unreadCount: unread,
+          members: const [ChatMember(kasun)],
+        ),
+        [
+          for (var i = 1; i <= count; i++)
+            Message(
+              id: 'm$i',
+              text: naming.contains(i) ? 'Message $i @Demo User' : 'Message $i',
+              time: DateTime.now().subtract(Duration(minutes: count - i + 1)),
+              isMe: false,
+              senderId: kasun.id,
+              senderName: kasun.name,
+              cursor: i,
+              mentions: [
+                if (naming.contains(i)) const Mention(me, 'Demo User'),
+              ],
+            ),
+        ],
+      );
+
+    final toMention = find.byKey(const ValueKey('to-mention'));
+    String mentionCount(WidgetTester tester) => tester
+        .widget<Text>(
+          find.descendant(
+            of: find.byKey(const ValueKey('mention-count')),
+            matching: find.byType(Text),
+          ),
+        )
+        .data!;
+    Finder said(int i) =>
+        find.textContaining('Message $i', findRichText: true).hitTestable();
+
+    Finder at(String name) => find.descendant(
+      of: find.widgetWithText(ChatTile, name),
+      matching: find.byKey(const ValueKey('mentioned')),
+    );
+
+    testWidgets('the chat list shows @ for an unread one before the last', (
+      tester,
+    ) async {
+      final chats = serving(10, unread: 3, naming: {8});
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.pumpAndSettle();
+      expect(at(team.name), findsOneWidget);
+      expect(chats.mentionsAsked, contains(team.id));
+    });
+
+    testWidgets('but not for one already read', (tester) async {
+      await _pumpApp(tester, chats: serving(10, unread: 2, naming: {7}));
+      await _login(tester);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChatTile, team.name), findsOneWidget);
+      expect(at(team.name), findsNothing);
+    });
+
+    testWidgets('in the chat, "@" goes to each one in turn, with how many', (
+      tester,
+    ) async {
+      // Message 5 was read before; 16 to 60 are unread, and the chat
+      // opens at 16.
+      await _pumpApp(
+        tester,
+        chats: serving(60, unread: 45, naming: {5, 40, 58}),
+      );
+      await _login(tester);
+      await tester.tap(find.text(team.name));
+      await tester.pumpAndSettle();
+      expect(said(16), findsWidgets);
+      expect(said(40), findsNothing);
+      expect(said(58), findsNothing);
+      expect(toMention, findsOneWidget);
+      expect(mentionCount(tester), '2');
+
+      await tester.tap(toMention);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(said(40), findsWidgets);
+      expect(mentionCount(tester), '1');
+
+      await tester.tap(toMention);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(said(58), findsWidgets);
+      expect(toMention, findsNothing);
+    });
+
+    testWidgets('scrolling to one sees it, and the count goes down', (
+      tester,
+    ) async {
+      await _pumpApp(tester, chats: serving(40, unread: 25, naming: {39}));
+      await _login(tester);
+      await tester.tap(find.text(team.name));
+      await tester.pumpAndSettle();
+      expect(mentionCount(tester), '1');
+      // Going to the newest passes it by without seeing it...
+      await tester.tap(find.byTooltip('Go to the newest message'));
+      await tester.pumpAndSettle();
+      // ...but there it's on screen.
+      expect(said(39), findsWidgets);
+      expect(toMention, findsNothing);
+    });
+
+    testWidgets('one that comes while up among older messages joins "@"', (
+      tester,
+    ) async {
+      final chats = serving(40, unread: 0);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(find.text(team.name));
+      await tester.pumpAndSettle();
+      Message naming(int i) => Message(
+        id: 'm$i',
+        text: 'Message $i @Demo User',
+        time: DateTime.now(),
+        isMe: false,
+        senderId: kasun.id,
+        senderName: kasun.name,
+        cursor: i,
+        mentions: const [Mention(me, 'Demo User')],
+      );
+
+      // At the newest, it's seen as it comes.
+      chats.receive(team.id, naming(41));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(said(41), findsWidgets);
+      expect(toMention, findsNothing);
+
+      await tester.drag(said(41).first, const Offset(0, 1500));
+      await tester.pumpAndSettle();
+      chats.receive(team.id, naming(42));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(mentionCount(tester), '1');
+      await tester.tap(toMention);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(said(42), findsWidgets);
+      expect(toMention, findsNothing);
+    });
+
+    testWidgets('one on screen when the chat opens needs no "@"', (
+      tester,
+    ) async {
+      await _pumpApp(tester, chats: serving(40, unread: 25, naming: {17}));
+      await _login(tester);
+      await tester.tap(find.text(team.name));
+      await tester.pumpAndSettle();
+      expect(said(17), findsWidgets);
+      expect(toMention, findsNothing);
+    });
+  });
+
   group(
     "a one-to-one chat's header opens the contact's info, as on WhatsApp",
     () {

@@ -10,6 +10,7 @@ import '../../conversation/widgets/formatted_text.dart';
 import '../../conversation/widgets/view_once.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
+import '../providers/chats_provider.dart';
 
 class ChatTile extends ConsumerWidget {
   final Chat chat;
@@ -108,8 +109,14 @@ class ChatTile extends ConsumerWidget {
     final unreadColor = muted
         ? context.subtext
         : Theme.of(context).colorScheme.primary;
+    // Any unread message naming the user, as on WhatsApp: the last one
+    // says so itself; the server tells of those before it.
     final mentioned =
-        hasUnread && chat.isGroup && (last?.mentionsUser(myId) ?? false);
+        hasUnread &&
+        chat.isGroup &&
+        !chat.isSystem &&
+        ((last != null && !last.isMe && last.mentionsUser(myId)) ||
+            (ref.watch(unreadMentionProvider(chat.id)).value ?? false));
     final preview = reaction != null
         ? _reactionLine(reaction)
         : last == null

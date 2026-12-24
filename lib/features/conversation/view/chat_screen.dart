@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -120,6 +121,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Most older pages loaded to find [_firstUnread].
   static const _unreadPages = 10;
 
+  /// WhatsApp's "@" button in a group: the messages naming the user that
+  /// came unread and haven't been on screen yet, oldest first. Each tap
+  /// goes to the next one.
+  var _mentions = <String>[];
+
+  /// Every message [_mentions] has had, so one already seen doesn't come
+  /// back when messages load again.
+  final _mentionsHad = <String>{};
+
+  /// The unread messages' mentions are known: new ones join as they come.
+  bool _mentionsFound = false;
+  bool _mentionCheckDue = false;
+
+  /// Scrolling by itself, e.g. to a pinned message: what goes by on the
+  /// way hasn't been seen.
+  int _travelling = 0;
+
+  /// Where the messages are, to tell which ones are on screen.
+  final _messagesArea = GlobalKey();
+
   /// Most older pages loaded to find a message to go to, e.g. a pinned one.
   static const _findPages = 40;
 
@@ -171,8 +192,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (lookedForUnread || !next.hasValue) return;
       lookedForUnread = true;
       final openAt = widget.openAt;
-      unawaited(openAt == null ? _showUnread() : _goTo(openAt));
+      unawaited(
+        (openAt == null ? _showUnread() : _goTo(openAt)).whenComplete(
+          _findMentions,
+        ),
+      );
     }, fireImmediately: true);
+    ref.listenManual(conversationProvider(widget.chatId), (previous, next) {
+      if (_mentionsFound) _mentionsCame(previous?.value, next.value);
+    });
     // The pinned messages that aren't loaded, for the bar above the chat.
     ref.listenManual(messageMarksProvider(widget.chatId), (_, next) {
       final pinned = next.value?.pinned ?? const [];
@@ -217,6 +245,141 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       alignment: 1,
       duration: Duration.zero,
     );
+  }
+
+  String? get _myId => ref.read(authProvider).value?.user.id;
+
+  /// The unread messages naming the user, for the "@" button, once the
+  /// chat has opened at them: those on screen there are seen already.
+  void _findMentions() {
+    if (!mounted || _mentionsFound) return;
+    _mentionsFound = true;
+    final messages =
+        ref.read(conversationProvider(widget.chatId)).value?.messages ??
+        const [];
+    final found = unreadMentions(messages, _conversation.unreadAtOpen, _myId);
+    if (found.isEmpty) return;
+    _mentionsHad.addAll(found);
+    setState(() => _mentions = found);
+    _checkMentionsSoon();
+  }
+
+  /// Messages naming the user that came while the chat is open join the
+  /// "@" button, unless they're on screen; one deleted, or no longer
+  /// naming the user after an edit, leaves it.
+  void _mentionsCame(ConversationState? before, ConversationState? now) {
+    if (before == null || now == null || !mounted) return;
+    final myId = _myId;
+    final had = {for (final m in before.messages) m.id};
+    // Not older pages loading: those were read before.
+    final oldest = before.messages.firstOrNull?.time;
+    final added = [
+      for (final m in now.messages)
+        if (!had.contains(m.id) &&
+            !_mentionsHad.contains(m.id) &&
+            (oldest == null || !m.time.isBefore(oldest)) &&
+            namesUser(m, myId))
+          m.id,
+    ];
+    final byId = {for (final m in now.messages) m.id: m};
+    // One not loaded now stays: it can be gone to still.
+    final kept = [
+      for (final id in _mentions)
+        if (byId[id] == null || namesUser(byId[id]!, myId)) id,
+    ];
+    if (added.isEmpty && kept.length == _mentions.length) return;
+    _mentionsHad.addAll(added);
+    setState(() => _mentions = [...kept, ...added]);
+    _checkMentionsSoon();
+  }
+
+  /// After the next frame, takes the mentions on screen off the "@"
+  /// button: they've been seen.
+  void _checkMentionsSoon() {
+    if (_mentions.isEmpty || _mentionCheckDue) return;
+    _mentionCheckDue = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _mentionCheckDue = false;
+        _dropSeenMentions();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _dropSeenMentions() {
+    if (!mounted || _mentions.isEmpty || _travelling > 0) return;
+    // Not under another screen, e.g. the group's info.
+    if (!(ModalRoute.isCurrentOf(context) ?? true)) return;
+    final area = _messagesArea.currentContext?.findRenderObject();
+    if (area is! RenderBox || !area.attached || !area.hasSize) return;
+    final screen = area.localToGlobal(Offset.zero) & area.size;
+    final seen = {
+      for (final id in _mentions)
+        if (_isOnScreen(id, screen)) id,
+    };
+    if (seen.isEmpty) return;
+    setState(
+      () => _mentions = [
+        for (final id in _mentions)
+          if (!seen.contains(id)) id,
+      ],
+    );
+  }
+
+  /// At least 40 points of [messageId], or all of a shorter one, are
+  /// within [screen].
+  bool _isOnScreen(String messageId, Rect screen) {
+    final box = _keys[_albumOf[messageId] ?? messageId]?.currentContext
+        ?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    final shown = rect.intersect(screen);
+    return shown.height > 0 && shown.height >= math.min(rect.height, 40) - 1;
+  }
+
+  /// The "@" button: to the oldest mention not seen yet, lit up.
+  Future<void> _toNextMention() async {
+    if (_mentions.isEmpty) return;
+    final id = _mentions.first;
+    setState(() => _mentions = _mentions.sublist(1));
+    final loaded =
+        ref
+            .read(conversationProvider(widget.chatId))
+            .value
+            ?.messages
+            .any((m) => m.id == id) ??
+        false;
+    if (!loaded) return _goTo(id);
+    if (await _scrollTo(id, older: _isAboveShown(id))) {
+      _highlight(id);
+    } else {
+      _tell("This message couldn't be found in the chat.");
+    }
+  }
+
+  /// Whether [messageId] is further up (older) than the messages built
+  /// now, so scrolling to it goes up rather than down.
+  bool _isAboveShown(String messageId) {
+    int? target, shown;
+    for (
+      var i = 0;
+      i < _rows.length && (target == null || shown == null);
+      i++
+    ) {
+      final row = _rows[i];
+      if (target == null && row.any((m) => m.id == messageId)) target = i;
+      if (shown == null && (_keys[row.first.id]?.currentContext != null)) {
+        shown = i;
+      }
+    }
+    return target == null || shown == null || target >= shown;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Back from another screen: what's on screen now has been seen.
+    if (ModalRoute.isCurrentOf(context) ?? true) _checkMentionsSoon();
   }
 
   @override
@@ -672,7 +835,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required bool older,
     double alignment = 0.5,
     Duration duration = const Duration(milliseconds: 300),
-  }) async {
+  }) => _travel(() async {
     var towardOlder = older;
     var turned = false;
     for (var i = 0; i < 120 && mounted; i++) {
@@ -707,6 +870,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       await WidgetsBinding.instance.endOfFrame;
     }
     return false;
+  });
+
+  /// Scrolls with [move]: the mentions it goes by aren't seen, only those
+  /// on screen where it stops.
+  Future<T> _travel<T>(Future<T> Function() move) async {
+    _travelling++;
+    try {
+      return await move();
+    } finally {
+      _travelling--;
+      if (mounted) _checkMentionsSoon();
+    }
   }
 
   /// Scrolls down to the newest message, taking a little longer from
@@ -715,12 +890,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     final screens = position.extentBefore / position.viewportDimension;
-    await _scroll.animateTo(
-      position.minScrollExtent,
-      duration: Duration(
-        milliseconds: (250 + 60 * screens).clamp(250, 800).round(),
+    await _travel(
+      () => _scroll.animateTo(
+        position.minScrollExtent,
+        duration: Duration(
+          milliseconds: (250 + 60 * screens).clamp(250, 800).round(),
+        ),
+        curve: Curves.easeOutCubic,
       ),
-      curve: Curves.easeOutCubic,
     );
   }
 
@@ -1742,6 +1919,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         if (notification.metrics.extentAfter < 400) {
           _conversation.loadOlder();
         }
+        if (notification.depth == 0) _checkMentionsSoon();
         return false;
       },
       child: ListView.builder(
@@ -1875,6 +2053,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
     );
     return Stack(
+      key: _messagesArea,
       fit: StackFit.expand,
       children: [
         // Also when it isn't scrolled, e.g. when messages go.
@@ -1882,6 +2061,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           onNotification: (notification) {
             if (notification.depth == 0) {
               _farUp.value = notification.metrics.extentBefore > 200;
+              _checkMentionsSoon();
             }
             return false;
           },
@@ -1890,22 +2070,55 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         Positioned(
           right: 12,
           bottom: 12,
-          child: ValueListenableBuilder(
-            valueListenable: _farUp,
-            builder: (_, farUp, _) => AnimatedSwitcher(
-              duration: const Duration(milliseconds: 150),
-              transitionBuilder: (child, animation) =>
-                  ScaleTransition(scale: animation, child: child),
-              child: farUp
-                  ? _ToNewestButton(onPressed: _toNewest)
-                  : const SizedBox.shrink(),
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              // Above the arrow, as on WhatsApp.
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 150),
+                transitionBuilder: (child, animation) =>
+                    ScaleTransition(scale: animation, child: child),
+                child: _mentions.isEmpty
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _ToMentionButton(
+                          count: _mentions.length,
+                          onPressed: _toNextMention,
+                        ),
+                      ),
+              ),
+              ValueListenableBuilder(
+                valueListenable: _farUp,
+                builder: (_, farUp, _) => AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 150),
+                  transitionBuilder: (child, animation) =>
+                      ScaleTransition(scale: animation, child: child),
+                  child: farUp
+                      ? _ToNewestButton(onPressed: _toNewest)
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ],
           ),
         ),
       ],
     );
   }
 }
+
+/// The round buttons over the messages, at the bottom on the right.
+ButtonStyle _floatingButtonStyle(BuildContext context) => IconButton.styleFrom(
+  // Lighter than a dark wallpaper, to stand out on it.
+  backgroundColor: context.isDark
+      ? Color.lerp(context.surface, Colors.white, 0.14)
+      : context.surface,
+  foregroundColor: context.isDark ? Colors.white70 : context.subtext,
+  fixedSize: const Size.square(42),
+  elevation: 2,
+  shadowColor: Colors.black,
+);
 
 /// Back down to the newest message, as on WhatsApp.
 class _ToNewestButton extends StatelessWidget {
@@ -1917,18 +2130,69 @@ class _ToNewestButton extends StatelessWidget {
   Widget build(BuildContext context) => IconButton(
     tooltip: 'Go to the newest message',
     onPressed: onPressed,
-    style: IconButton.styleFrom(
-      // Lighter than a dark wallpaper, to stand out on it.
-      backgroundColor: context.isDark
-          ? Color.lerp(context.surface, Colors.white, 0.14)
-          : context.surface,
-      foregroundColor: context.isDark ? Colors.white70 : context.subtext,
-      fixedSize: const Size.square(42),
-      elevation: 2,
-      shadowColor: Colors.black,
-    ),
+    style: _floatingButtonStyle(context),
     icon: const Icon(Icons.keyboard_double_arrow_down_rounded, size: 24),
   );
+}
+
+/// WhatsApp's "@" in a group: to the next message naming the user, with
+/// how many of those are still to be seen.
+class _ToMentionButton extends StatelessWidget {
+  final int count;
+  final VoidCallback onPressed;
+
+  const _ToMentionButton({required this.count, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        IconButton(
+          key: const ValueKey('to-mention'),
+          tooltip: count == 1
+              ? 'Go to the mention of you'
+              : 'Go to the next mention of you ($count)',
+          onPressed: onPressed,
+          style: _floatingButtonStyle(context),
+          icon: Text(
+            '@',
+            style: TextStyle(
+              color: primary,
+              fontSize: 21,
+              fontWeight: FontWeight.w700,
+              height: 1,
+            ),
+          ),
+        ),
+        Positioned(
+          top: -5,
+          right: -5,
+          child: IgnorePointer(
+            child: Container(
+              key: const ValueKey('mention-count'),
+              constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: primary,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                count > 99 ? '99+' : '$count',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// A group call is on in this chat and the user isn't in it: join it

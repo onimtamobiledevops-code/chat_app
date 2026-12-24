@@ -85,6 +85,12 @@ abstract class ChatRepository {
   /// deleted for good or hidden.
   Future<Message?> fetchMessage(String chatId, String messageId);
 
+  /// Whether one of the [unread] newest messages from others in [chatId]
+  /// names the user with "@", for the "@" on the chat list. Nothing is
+  /// decrypted: the server keeps whom a message mentions in the clear
+  /// (MOBILE_INTEGRATION §5.4, "Message object").
+  Future<bool> mentionsInUnread(String chatId, int unread);
+
   /// Encrypts the file of [attachment] and uploads it to [chatId].
   Future<MessageAttachment> upload(String chatId, MessageAttachment attachment);
 
@@ -576,6 +582,41 @@ class ChatWBeeChatRepository implements ChatRepository {
         if (message case {'messageId': final String id})
           id: _statusOf(message.cast()),
     };
+  }
+
+  @override
+  Future<bool> mentionsInUnread(String chatId, int unread) async {
+    if (unread <= 0) return false;
+    final me = _account.user.id;
+    // The user's own messages come between the unread ones.
+    final body = await _api.get(
+      '/chats/${pathSegment(chatId)}/messages'
+      '?limit=${(unread + 20).clamp(20, 100)}',
+    );
+    final messages = body['messages'] as List? ?? const [];
+    var counted = 0;
+    // Oldest first: from the newest back, as the chat list counts them.
+    for (final json in messages.reversed) {
+      if (json is! Map || json['senderId'] == me) continue;
+      // The app's own lines in a group aren't counted, the team's are
+      // ([Message.isFromTeam]).
+      if (json['isSystem'] == true &&
+          !const {
+            'announcement',
+            'welcome',
+            'admin_message',
+          }.contains(json['systemEvent'])) {
+        continue;
+      }
+      final mentions = json['mentions'];
+      if (json['isDeleted'] != true &&
+          mentions is List &&
+          mentions.contains(me)) {
+        return true;
+      }
+      if (++counted >= unread) break;
+    }
+    return false;
   }
 
   Future<List<Message>> _messages(

@@ -150,6 +150,28 @@ class ConversationState {
 bool _isIncoming(Message m) =>
     !m.isMe && (m.kind != MessageKind.system || m.isFromTeam);
 
+/// [m] is from someone else and names [userId] with "@": a mention for
+/// WhatsApp's "@" button to go to. Not once it's deleted.
+bool namesUser(Message m, String? userId) =>
+    _isIncoming(m) && m.kind != MessageKind.deleted && m.mentionsUser(userId);
+
+/// The messages that were unread when the chat was opened (from
+/// [firstUnread] on) and name [userId] with "@", oldest first: where
+/// WhatsApp's "@" button goes, one after the other.
+List<String> unreadMentions(
+  List<Message> messages,
+  int unread,
+  String? userId,
+) {
+  final first = firstUnread(messages, unread)?.id;
+  if (first == null) return const [];
+  final from = messages.indexWhere((m) => m.id == first);
+  return [
+    for (final m in messages.skip(from))
+      if (namesUser(m, userId)) m.id,
+  ];
+}
+
 /// A file kept on this device for [messageId], to send with [caption].
 typedef OutgoingAttachment = ({
   String messageId,

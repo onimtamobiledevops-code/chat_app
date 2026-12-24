@@ -295,6 +295,21 @@ class DummyChatRepository implements ChatRepository {
       if ((message.cursor ?? 0) > after) message,
   ];
 
+  /// The chats [mentionsInUnread] was asked about, for tests.
+  final mentionsAsked = <String>[];
+
+  @override
+  Future<bool> mentionsInUnread(String chatId, int unread) async {
+    mentionsAsked.add(chatId);
+    var counted = 0;
+    for (final m in (_messages[chatId] ?? const <Message>[]).reversed) {
+      if (m.isMe || (m.kind == MessageKind.system && !m.isFromTeam)) continue;
+      if (m.kind != MessageKind.deleted && m.mentionsUser(myId)) return true;
+      if (++counted >= unread) break;
+    }
+    return false;
+  }
+
   /// What [fetchStatuses] was asked for, for tests.
   final statusesAsked = <(String, int)>[];
 
