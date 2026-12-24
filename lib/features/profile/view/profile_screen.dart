@@ -1,13 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../data/repositories/profile_repository.dart';
 import '../../../shared/widgets/avatar.dart';
-import '../../../shared/widgets/crop_photo_screen.dart';
 import '../../auth/providers/auth_provider.dart';
+import 'pick_photo.dart';
 
 /// The user's name, about text and photo (MOBILE_INTEGRATION §6). Profile
 /// photos aren't end-to-end encrypted.
@@ -65,46 +63,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   /// As on WhatsApp: a new photo from the camera or the phone's photos,
   /// cropped to the round window, then uploaded.
   Future<void> _changePhoto() async {
-    final source = await choosePhotoSource(context);
-    if (source == null || !mounted) return;
-    final notifier = ref.read(authProvider.notifier);
-    // The camera and the photo picker take the app to the background:
-    // don't lock.
-    final XFile? picked;
-    try {
-      picked = await notifier.keepUnlockedWhile(
-        () => ImagePicker().pickImage(
-          source: source == PhotoSource.camera
-              ? ImageSource.camera
-              : ImageSource.gallery,
-          preferredCameraDevice: CameraDevice.front,
-          // Room to zoom in on, before it's cropped down.
-          maxWidth: 2048,
-          maxHeight: 2048,
-          imageQuality: 95,
-        ),
-      );
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      return _show(
-        e.code == 'camera_access_denied'
-            ? 'Allow ChatWBee to use the camera in your phone\'s Settings.'
-            : e.code == 'photo_access_denied'
-            ? 'Allow ChatWBee to see your photos in your phone\'s Settings.'
-            : e.message ?? "The photo couldn't be taken.",
-      );
-    }
-    if (picked == null || !mounted) return;
-    final Uint8List bytes;
-    try {
-      bytes = await picked.readAsBytes();
-    } on Object catch (e) {
-      if (mounted) _show(e.toString());
-      return;
-    }
-    if (!mounted) return;
-    final cropped = await CropPhotoScreen.open(context, bytes);
+    final cropped = await pickCroppedPhoto(
+      context,
+      ref,
+      title: 'Profile photo',
+    );
     if (cropped == null || !mounted) return;
+    final notifier = ref.read(authProvider.notifier);
     setState(() => _uploading = true);
     try {
       final url = await ref

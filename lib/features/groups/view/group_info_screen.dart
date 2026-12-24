@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/models.dart';
@@ -11,6 +10,7 @@ import '../../contacts/view/contacts_screen.dart';
 import '../../conversation/view/chat_media_screen.dart';
 import '../../conversation/view/starred_messages_screen.dart';
 import '../../presence/presence.dart';
+import '../../profile/view/pick_photo.dart';
 import '../providers/groups_provider.dart';
 import 'member_picker_screen.dart';
 
@@ -61,28 +61,12 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
     await _run(() => _actions.rename(group.id, name));
   }
 
+  /// As on WhatsApp: from the camera or the phone's photos, cropped to
+  /// the round window.
   Future<void> _changePhoto(GroupInfo group) async {
-    final file = await ref
-        .read(authProvider.notifier)
-        .keepUnlockedWhile(
-          () => ImagePicker().pickImage(
-            source: ImageSource.gallery,
-            imageQuality: 85,
-            maxWidth: 1024,
-            maxHeight: 1024,
-          ),
-        );
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
-    if (bytes.length > 5 * 1024 * 1024) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Group photos can be up to 5 MB.')),
-        );
-      }
-      return;
-    }
-    await _run(() => _actions.setAvatar(group.id, bytes, name: file.name));
+    final cropped = await pickCroppedPhoto(context, ref, title: 'Group photo');
+    if (cropped == null || !mounted) return;
+    await _run(() => _actions.setAvatar(group.id, cropped, name: 'group.jpg'));
   }
 
   Future<void> _addMembers(GroupInfo group) async {

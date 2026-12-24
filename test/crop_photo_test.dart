@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/data/repositories/profile_repository.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
+import 'package:chat_app/features/groups/view/new_group_screen.dart';
 import 'package:chat_app/features/profile/view/profile_screen.dart';
 import 'package:chat_app/shared/widgets/crop_photo_screen.dart';
 import 'package:flutter/material.dart';
@@ -219,5 +220,48 @@ void main() {
     expect((sent.width, sent.height), (640, 640));
     expect(find.byType(CropPhotoScreen), findsNothing);
     expect(find.byType(ProfileScreen), findsOneWidget);
+  });
+
+  testWidgets("a new group's photo comes from the gallery, cropped", (
+    tester,
+  ) async {
+    final picker = _FakePicker();
+    ImagePickerPlatform.instance = picker;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [authProvider.overrideWith(_StubAuthNotifier.new)],
+        child: const MaterialApp(
+          home: NewGroupScreen(
+            members: [User(id: '+94770000001', name: 'Kasun')],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add_a_photo_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Group photo'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    await tester.tap(find.text('Gallery'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(picker.sources, [ImageSource.gallery]);
+
+    await _until(
+      tester,
+      () => find.byKey(const ValueKey('crop-area')).evaluate().isNotEmpty,
+    );
+    await tester.tap(find.text('Done'));
+    Iterable<MemoryImage> shown() => tester
+        .widgetList<CircleAvatar>(find.byType(CircleAvatar))
+        .map((avatar) => avatar.backgroundImage)
+        .whereType<MemoryImage>();
+    await _until(tester, () => shown().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byType(CropPhotoScreen), findsNothing);
+    final photo = img.decodeJpg(shown().single.bytes)!;
+    expect((photo.width, photo.height), (640, 640));
+    expect(find.byIcon(Icons.add_a_photo_outlined), findsNothing);
   });
 }
