@@ -10,6 +10,9 @@ import '../../core/realtime/realtime_source.dart';
 import '../../data/models/models.dart';
 import '../auth/providers/auth_provider.dart';
 
+/// Someone typing in a chat: their user id (phone number) and name.
+typedef Typist = ({String id, String name});
+
 /// This user's realtime session (MOBILE_INTEGRATION §13): signed in to
 /// Firebase while the app is unlocked and linked, and the server's
 /// documents as the screens need them.
@@ -147,31 +150,32 @@ class Realtime {
     return users.stream;
   }
 
-  /// The names of who's typing in [chatId] now, not counting this user.
+  /// Who's typing in [chatId] now, not counting this user, by name.
   ///
   /// An entry counts for [typingFresh] after it last changed here. Not by
   /// its `updatedAt` alone: the phone's clock may not match the server's.
-  Stream<List<String>> typing(String chatId) {
+  Stream<List<Typist>> typing(String chatId) {
     final changedAt = <String, DateTime>{};
     final updated = <String, Object?>{};
     final names = <String, String>{};
-    var shown = const <String>[];
+    var shown = const <Typist>[];
     var opening = true;
     StreamSubscription<Object?>? listening;
     Timer? tick;
-    late final StreamController<List<String>> typists;
+    late final StreamController<List<Typist>> typists;
     void show() {
       final now = clock.now();
-      final typing = [
+      final typing = <Typist>[
         for (final entry in changedAt.entries)
-          if (now.difference(entry.value) < typingFresh) names[entry.key]!,
-      ]..sort();
+          if (now.difference(entry.value) < typingFresh)
+            (id: entry.key, name: names[entry.key]!),
+      ]..sort((a, b) => a.name.compareTo(b.name));
       if (listEquals(typing, shown)) return;
       shown = typing;
       typists.add(typing);
     }
 
-    typists = StreamController<List<String>>(
+    typists = StreamController<List<Typist>>(
       onListen: () {
         typists.add(shown);
         listening = _watch(() => _source.collection('chats/$chatId/typing'))
@@ -283,7 +287,7 @@ final realtimeProvider = FutureProvider<Realtime?>((ref) async {
 const retryAfter = Duration(minutes: 1);
 
 /// Who's typing in a chat now, besides the user.
-final typingProvider = StreamProvider.autoDispose.family<List<String>, String>((
+final typingProvider = StreamProvider.autoDispose.family<List<Typist>, String>((
   ref,
   chatId,
 ) {
@@ -293,11 +297,11 @@ final typingProvider = StreamProvider.autoDispose.family<List<String>, String>((
 });
 
 /// "typing…" in a 1:1 chat; in a group, who.
-String typingLabel(List<String> names, {required bool isGroup}) {
-  if (!isGroup || names.isEmpty) return 'typing…';
-  return switch (names) {
-    [final one] => '$one is typing…',
-    [final one, final two] => '$one and $two are typing…',
-    _ => '${names.length} people are typing…',
+String typingLabel(List<Typist> typists, {required bool isGroup}) {
+  if (!isGroup || typists.isEmpty) return 'typing…';
+  return switch (typists) {
+    [final one] => '${one.name} is typing…',
+    [final one, final two] => '${one.name} and ${two.name} are typing…',
+    _ => '${typists.length} people are typing…',
   };
 }

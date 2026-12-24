@@ -116,7 +116,7 @@ void main() {
           'updatedAt': clock.now().subtract(const Duration(minutes: 5)),
         },
       ]);
-      final seen = <List<String>>[];
+      final seen = <List<Typist>>[];
       final listening = _realtime(source).typing('c1').listen(seen.add);
       await tester.pump();
       expect(seen.last, isEmpty);
@@ -126,7 +126,7 @@ void main() {
         {'userId': _kasun, 'userName': 'Kasun', 'updatedAt': clock.now()},
       ]);
       await tester.pump();
-      expect(seen.last, ['Kasun']);
+      expect(seen.last, [(id: _kasun, name: 'Kasun')]);
 
       // Still typing: the entry is updated every 3–4 s.
       await tester.pump(const Duration(seconds: 4));
@@ -138,7 +138,7 @@ void main() {
         },
       ]);
       await tester.pump(const Duration(seconds: 4));
-      expect(seen.last, ['Kasun']);
+      expect(seen.last, [(id: _kasun, name: 'Kasun')]);
 
       // Stopped.
       await tester.pump(const Duration(seconds: 3));

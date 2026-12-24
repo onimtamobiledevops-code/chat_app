@@ -1640,7 +1640,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required User? Function(Message) authorOf,
     required String Function(Message) senderOf,
     required bool typing,
-    required List<String> typists,
+    required List<Typist> typists,
   }) {
     Widget withSenderAvatar(
       Message message,
@@ -1667,6 +1667,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ],
       );
     }
+
+    /// Three dots while someone types; in a group, after their photos.
+    Widget typingBubble() => TypingBubble(
+      people: [
+        if (isGroup)
+          for (final typist in typists)
+            people.firstWhere(
+              (person) => person.id == typist.id,
+              orElse: () => User(id: typist.id, name: typist.name),
+            ),
+      ],
+      animate: typists.isNotEmpty,
+    );
 
     /// [child], the bubble of [row], to tick while choosing messages.
     Widget selectable(List<Message> row, Widget child) {
@@ -1715,19 +1728,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ),
       );
       if (!typing) return Center(child: notice);
+      final bubble = typingBubble();
       return Stack(
         children: [
           Center(child: notice),
-          Positioned(
-            left: 14,
-            right: 14,
-            bottom: 12,
-            child: TypingBubble(
-              typists: typists,
-              isGroup: isGroup,
-              animate: typists.isNotEmpty,
-            ),
-          ),
+          Positioned(left: 14, right: 14, bottom: 12, child: bubble),
         ],
       );
     }
@@ -1746,13 +1751,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         itemCount:
             reversed.length + typingOffset + (state.loadingOlder ? 1 : 0),
         itemBuilder: (_, i) {
-          if (typing && i == 0) {
-            return TypingBubble(
-              typists: typists,
-              isGroup: isGroup,
-              animate: typists.isNotEmpty,
-            );
-          }
+          if (typing && i == 0) return typingBubble();
           final index = i - typingOffset;
           if (index == reversed.length) {
             return const Padding(
