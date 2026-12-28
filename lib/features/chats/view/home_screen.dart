@@ -383,22 +383,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                       ),
+                    // The top of the card the chips and chats are on, with
+                    // no empty band above the label.
                     SliverToBoxAdapter(
                       child: Container(
                         margin: const EdgeInsets.only(top: 8),
-                        height: 24,
+                        padding: const EdgeInsets.only(top: 6),
                         decoration: BoxDecoration(
                           color: context.surface,
                           borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(28),
                           ),
                         ),
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: _SectionLabel(
-                        query.isEmpty ? 'MESSAGES' : 'SEARCH RESULTS',
-                        count: chats.value?.length,
+                        child: _SectionLabel(
+                          query.isEmpty ? 'MESSAGES' : 'SEARCH RESULTS',
+                          count: chats.value?.length,
+                        ),
                       ),
                     ),
                     const SliverToBoxAdapter(child: _ChatFilters()),
