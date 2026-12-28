@@ -5,18 +5,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// While a view once message is open (MOBILE_INTEGRATION §8 "View once"):
-/// on Android a secure window, which screenshots and recordings show
-/// black; on iPhone, word of the screen being recorded, mirrored or
-/// shared, to hide it meanwhile. Screenshots can't be fully prevented.
+/// a secure screen, which screenshots and recordings show black; on
+/// iPhone also word of the screen being recorded, mirrored or shared, to
+/// hide it meanwhile.
 class ScreenSecurity {
   static const _channel = MethodChannel('chatwbee/screen_security');
 
   final _changes = StreamController<bool>.broadcast();
   bool _listening = false;
 
-  /// Android: turns the secure window on or off.
+  /// Android and iPhone: turns the secure screen on or off.
   Future<void> secure(bool on) async {
-    if (defaultTargetPlatform != TargetPlatform.android) return;
+    if (defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      return;
+    }
     try {
       await _channel.invokeMethod<void>('secure', on);
     } on Object catch (e) {

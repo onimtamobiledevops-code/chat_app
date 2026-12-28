@@ -16,8 +16,9 @@ import 'video_player_screen.dart';
 /// Someone's view once message, opened: full screen, this one time
 /// (MOBILE_INTEGRATION §8 "View once"). Nothing is kept: a photo is only
 /// in memory, a video or voice message in a temporary file deleted when
-/// this closes. There's nothing to save, forward or copy. On Android the
-/// screen is secured; on iPhone it's hidden while being recorded.
+/// this closes. There's nothing to save, forward or copy. The screen is
+/// secured, so screenshots show it black; on iPhone it's also hidden
+/// while being recorded.
 class ViewOnceViewer extends ConsumerStatefulWidget {
   final Message message;
   final ViewOnceContent content;

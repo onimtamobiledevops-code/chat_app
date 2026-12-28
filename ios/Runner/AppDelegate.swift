@@ -18,6 +18,11 @@ import livekit_client
   /// The observer of screen recording, for view once messages.
   private var screenCapture: NSObjectProtocol?
 
+  /// A password field, with the app's window in its secure layer: while
+  /// it's secure, screenshots and recordings show the app black, as
+  /// Android's secure window does (for view once messages).
+  private var screenGuard: UITextField?
+
   /// Every call on the phone, normal ones too: when the one that put an app
   /// call on hold is over, the app call comes back.
   private let calls = CXCallObserver()
@@ -95,16 +100,17 @@ import livekit_client
   }
 
   /// Tells the app when the screen starts or stops being recorded,
-  /// mirrored or shared, so an open view once message can hide
-  /// (MOBILE_INTEGRATION §8 "View once"). Screenshots can't be stopped.
+  /// mirrored or shared, so an open view once message can hide; and keeps
+  /// it out of screenshots meanwhile (MOBILE_INTEGRATION §8 "View once").
   private func listenForScreenCapture(on messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
       name: "chatwbee/screen_security", binaryMessenger: messenger)
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "isCaptured": result(UIScreen.main.isCaptured)
-      // Android's secure window: iOS has none.
-      case "secure": result(nil)
+      case "secure":
+        self?.secureScreen(call.arguments as? Bool == true)
+        result(nil)
       default: result(FlutterMethodNotImplemented)
       }
     }
@@ -113,6 +119,39 @@ import livekit_client
     ) { _ in
       channel.invokeMethod("capturedChanged", arguments: UIScreen.main.isCaptured)
     }
+  }
+
+  /// Screenshots show the app black (on) or as it is (off).
+  private func secureScreen(_ on: Bool) {
+    if on, screenGuard == nil { setUpScreenGuard() }
+    screenGuard?.isSecureTextEntry = on
+  }
+
+  /// Once, when a view once message first opens: the window's layer goes
+  /// into the secure layer of a password field, the one iOS leaves out of
+  /// screenshots and recordings (as the screen_protector package does).
+  /// While the field isn't secure, nothing is left out.
+  private func setUpScreenGuard() {
+    guard let window = window, let root = window.layer.superlayer else { return }
+    let field = UITextField(frame: .zero)
+    field.isUserInteractionEnabled = false
+    field.isAccessibilityElement = false
+    window.addSubview(field)
+    // The secure one: the last since iOS 17, the first before.
+    let layers = field.layer.sublayers
+    let secure: CALayer?
+    if #available(iOS 17.0, *) {
+      secure = layers?.last
+    } else {
+      secure = layers?.first
+    }
+    guard let secure else {
+      field.removeFromSuperview()
+      return
+    }
+    root.addSublayer(field.layer)
+    secure.addSublayer(window.layer)
+    screenGuard = field
   }
 
   /// Screen sharing on calls: the Broadcast Upload Extension (ios/ScreenShare)
