@@ -4658,6 +4658,156 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a call on hold says so, as on WhatsApp, with End and Resume', (
+    tester,
+  ) async {
+    final rooms = <FakeCallMedia>[];
+    final alerts = FakeCallAlerts();
+    final calls = FakeCallsRepository();
+    await _pumpApp(tester, calls: calls, rooms: rooms, alerts: alerts);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Voice call'));
+    await tester.pumpAndSettle();
+    rooms.single.emit(const RemoteJoined('2'));
+    await tester.pump();
+    await tester.pump();
+
+    String status() =>
+        tester.widget<Text>(find.byKey(const ValueKey('call-status'))).data!;
+    final mute = find.byWidgetPredicate(
+      (widget) => widget is CallBarButton && widget.tooltip == 'Mute',
+    );
+    final resume = find.byKey(const ValueKey('resume-call'));
+    final end = find.byKey(const ValueKey('end-held-call'));
+    Future<void> hold() async {
+      alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    // The user answered a normal call: End and Resume take the buttons'
+    // place.
+    await hold();
+    expect(status(), 'On hold');
+    expect(find.text('Call on hold'), findsOneWidget);
+    expect(resume, findsOneWidget);
+    expect(end, findsOneWidget);
+    expect(mute, findsNothing);
+
+    // Away from the call screen, the bar says so too.
+    await tester.tap(find.byTooltip('Back to chats'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kasun Silva · On hold'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('call-bar')));
+    await tester.pumpAndSettle();
+
+    // Resume: the phone takes it off hold.
+    await tester.tap(resume);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(alerts.log, contains('resume call-1'));
+    expect(status(), isNot('On hold'));
+    expect(resume, findsNothing);
+    expect(tester.widget<CallBarButton>(mute).onPressed, isNotNull);
+
+    // A phone that won't resume it, e.g. while the other call goes on.
+    await hold();
+    alerts.resumes = false;
+    await tester.tap(resume);
+    await tester.pump(CallController.resumeWait);
+    await tester.pump();
+    expect(
+      find.text("Couldn't resume the call. Try again after the other call."),
+      findsOneWidget,
+    );
+    expect(status(), 'On hold');
+    await tester.pump(const Duration(seconds: 3));
+
+    // End hangs up.
+    await tester.tap(end);
+    await tester.pump();
+    expect(calls.log.last, 'end call-1');
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets("the other phone's hold: it says so, and this one's buttons "
+      'stay', (tester) async {
+    final rooms = <FakeCallMedia>[];
+    await _pumpApp(tester, calls: FakeCallsRepository(), rooms: rooms);
+    await _login(tester);
+    await tester.tap(find.text('Kasun Silva').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Voice call'));
+    await tester.pumpAndSettle();
+    rooms.single.emit(const RemoteJoined('2'));
+    await tester.pump();
+    await tester.pump();
+
+    rooms.single.emit(const RemoteSignal('2', HoldSignal(held: true)));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('call-status'))).data,
+      'On hold',
+    );
+    // In the middle too, under their photo.
+    expect(find.byKey(const ValueKey('on-hold')), findsOneWidget);
+    expect(find.bySemanticsLabel('Kasun Silva on hold'), findsOneWidget);
+    expect(find.byKey(const ValueKey('resume-call')), findsNothing);
+    expect(find.byTooltip('Mute'), findsOneWidget);
+
+    rooms.single.emit(const RemoteSignal('2', HoldSignal(held: false)));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('on-hold')), findsNothing);
+    rooms.single.emit(const RemoteSignal('2', HoldSignal(held: true)));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Back to chats'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kasun Silva · On hold'), findsOneWidget);
+
+    await _container(tester).read(callProvider.notifier).hangUp();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets("in a group call, a tile shows who's on hold", (tester) async {
+    Future<void> tile({required bool onHold, bool compact = false}) =>
+        tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: SizedBox(
+                width: compact ? 90 : 220,
+                height: compact ? 120 : 300,
+                child: CallTile(
+                  compact: compact,
+                  person: CallPerson(
+                    id: '2',
+                    user: const User(id: '2', name: 'Kasun Silva'),
+                    onHold: onHold,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tile(onHold: false);
+    expect(find.byKey(const ValueKey('on-hold')), findsNothing);
+    await tile(onHold: true);
+    expect(find.byKey(const ValueKey('on-hold')), findsOneWidget);
+    expect(find.text('On hold'), findsOneWidget);
+    expect(find.bySemanticsLabel('Kasun Silva on hold'), findsOneWidget);
+    // A small tile: the pause sign alone.
+    await tile(onHold: true, compact: true);
+    expect(find.text('On hold'), findsNothing);
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+  });
+
   testWidgets('a call that was not answered, or declined, says "No answer" '
       'to the caller, and only a call to someone is missed', (tester) async {
     CallLogEntry call(String name, CallLogStatus status, {bool out = false}) =>

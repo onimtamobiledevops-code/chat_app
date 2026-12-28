@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:chat_app/core/network/api_client.dart';
@@ -677,6 +678,255 @@ void main() {
     expect(phone.call!.status, 'Call ended');
     expect(phone.calls.log.last, 'end call-1');
     await tester.pump(CallController.showEndedFor);
+  });
+
+  group('a normal call answered during a call puts it on hold, as on '
+      'WhatsApp', () {
+    Future<(_Phone, CallController, FakeCallMedia)> onCall(
+      WidgetTester tester, {
+      bool isGroup = false,
+    }) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      await calls.start(
+        chatId: 'chat-1',
+        peer: _kasun,
+        isGroup: isGroup,
+        type: CallType.video,
+      );
+      final room = phone.media.single;
+      room.emit(const RemoteJoined('+94771234568'));
+      await tester.pump();
+      return (phone, calls, room);
+    }
+
+    List<String> reported(_Phone phone) => [
+      for (final entry in phone.calls.log)
+        if (entry.startsWith('activity ')) entry,
+    ];
+
+    testWidgets('nothing goes out or is heard; then it comes back as it was', (
+      tester,
+    ) async {
+      final (phone, calls, room) = await onCall(tester);
+      await calls.setSpeaker(false); // The earpiece, picked.
+      room.log.clear();
+
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      expect(phone.call!.onHold, isTrue);
+      expect(phone.call!.isHeld, isTrue);
+      expect(phone.call!.status, 'On hold');
+      // The others are told first.
+      expect(room.log, ['signal {"type":"hold","held":true}', 'hold true']);
+
+      // The microphone and camera wait for the call to come back.
+      await calls.setMicrophone(false);
+      await calls.setCamera(false);
+      await calls.switchCamera();
+      expect(room.log, hasLength(2));
+      expect(phone.call!.micOn, isTrue);
+      expect(phone.call!.cameraOn, isTrue);
+      // Held twice, e.g. a second event: nothing more.
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      expect(room.log, hasLength(2));
+
+      // Answered calls aren't given up on while held.
+      await tester.pump(const Duration(seconds: 65));
+      expect(phone.call!.phase, CallPhase.connected);
+
+      // iOS gives the id in capitals.
+      phone.alerts.act(const CallHeld('CALL-1', false));
+      await tester.pump();
+      expect(phone.call!.onHold, isFalse);
+      expect(phone.call!.status, 'Connected');
+      expect(room.log, [
+        'signal {"type":"hold","held":true}',
+        'hold true',
+        'signal {"type":"hold","held":false}',
+        'hold false',
+        // Back where the audio played before the other call took it.
+        'speaker false',
+      ]);
+      // A hold isn't a mute: the call log isn't told.
+      expect(reported(phone), isEmpty);
+
+      await calls.setMicrophone(false);
+      expect(room.log.last, 'mic false');
+    });
+
+    testWidgets('"Resume" asks the phone, which takes it off hold', (
+      tester,
+    ) async {
+      final (phone, calls, room) = await onCall(tester);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+
+      var resumed = false;
+      unawaited(calls.resume().then((done) => resumed = done));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(phone.alerts.log, contains('resume call-1'));
+      expect(resumed, isTrue);
+      expect(phone.call!.onHold, isFalse);
+      expect(room.log, contains('hold false'));
+      // Not on hold: nothing to ask.
+      phone.alerts.log.clear();
+      expect(await calls.resume(), isTrue);
+      expect(phone.alerts.log, isEmpty);
+    });
+
+    testWidgets("a phone that won't resume it: still on hold, and says so", (
+      tester,
+    ) async {
+      final (phone, calls, _) = await onCall(tester);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      phone.alerts.resumes = false;
+
+      bool? resumed;
+      unawaited(calls.resume().then((done) => resumed = done));
+      await tester.pump(CallController.resumeWait);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(resumed, isFalse);
+      expect(phone.call!.onHold, isTrue);
+    });
+
+    testWidgets('no system call holds it: the app resumes it itself', (
+      tester,
+    ) async {
+      final (phone, calls, room) = await onCall(tester);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      phone.alerts.hostsCalls = false;
+      expect(await calls.resume(), isTrue);
+      expect(phone.call!.onHold, isFalse);
+      expect(room.log.where((entry) => entry.startsWith('hold')), [
+        'hold true',
+        'hold false',
+      ]);
+    });
+
+    testWidgets("someone who joins while it's held is told", (tester) async {
+      final (phone, _, room) = await onCall(tester, isGroup: true);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      room.emit(const RemoteJoined('+94771234569'));
+      await tester.pump();
+      expect(room.log.last, 'signal {"type":"hold","held":true}');
+    });
+
+    testWidgets('held while it connects: who is in the room already is told', (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.ring();
+      await tester.pump();
+      unawaited(calls.answer());
+      phone.alerts.act(const CallHeld('c2', true));
+      await tester.pump();
+      await tester.pump();
+      expect(phone.call!.onHold, isTrue);
+      final log = phone.media.single.log;
+      expect(log.skip(log.length - 2), [
+        'signal {"type":"hold","held":true}',
+        'hold true',
+      ]);
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets('held while it still rings the other phone: the ringback '
+        'stops, and starts again', (tester) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      await calls.start(
+        chatId: 'chat-1',
+        peer: _kasun,
+        isGroup: false,
+        type: CallType.audio,
+      );
+      expect(phone.ringback.playing, isTrue);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      expect(phone.ringback.playing, isFalse);
+      expect(phone.call!.status, 'On hold');
+      phone.alerts.act(const CallHeld('call-1', false));
+      await tester.pump();
+      expect(phone.ringback.playing, isTrue);
+      expect(phone.call!.status, 'Calling…');
+      await calls.hangUp();
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    testWidgets("another call's hold, or one ringing here, changes nothing", (
+      tester,
+    ) async {
+      final phone = _Phone();
+      final calls = await phone.ready();
+      phone.ring();
+      await tester.pump();
+      phone.alerts.act(const CallHeld('c2', true));
+      phone.alerts.act(const CallHeld('other', true));
+      await tester.pump();
+      expect(phone.call!.onHold, isFalse);
+      expect(phone.call!.phase, CallPhase.incoming);
+      await calls.decline();
+    });
+
+    testWidgets('the other phone holds the call: it says so, and goes on '
+        'after', (tester) async {
+      final (phone, _, room) = await onCall(tester);
+      room.emit(const RemoteSignal('+94771234568', HoldSignal(held: true)));
+      await tester.pump();
+      expect(phone.call!.onHold, isFalse);
+      expect(phone.call!.isHeld, isTrue);
+      expect(phone.call!.status, 'On hold');
+      room.emit(const RemoteSignal('+94771234568', HoldSignal(held: false)));
+      await tester.pump();
+      expect(phone.call!.isHeld, isFalse);
+      expect(phone.call!.status, 'Connected');
+    });
+
+    testWidgets('in a group, whose hold it is: forgotten when they leave', (
+      tester,
+    ) async {
+      final (phone, _, room) = await onCall(tester, isGroup: true);
+      room.emit(const RemoteJoined('+94771234569'));
+      room.emit(const RemoteSignal('+94771234569', HoldSignal(held: true)));
+      await tester.pump();
+      expect(phone.call!.othersOnHold, {'+94771234569'});
+      // The group call goes on: the time, not "on hold".
+      expect(phone.call!.isHeld, isFalse);
+      room.emit(const RemoteLeft('+94771234569'));
+      await tester.pump();
+      expect(phone.call!.othersOnHold, isEmpty);
+    });
+
+    testWidgets('hung up while held, the next call starts off hold', (
+      tester,
+    ) async {
+      final (phone, calls, _) = await onCall(tester);
+      phone.alerts.act(const CallHeld('call-1', true));
+      await tester.pump();
+      await calls.hangUp();
+      expect(phone.call!.onHold, isFalse);
+      expect(phone.call!.status, 'Call ended');
+      await tester.pump(CallController.showEndedFor);
+    });
+
+    test('"on hold" goes to the others as call data', () {
+      final signal = CallSignal.decode(
+        utf8.encode('{"type":"hold","held":true}'),
+      );
+      expect(signal, isA<HoldSignal>().having((s) => s.held, 'held', isTrue));
+      expect(
+        CallSignal.decode(const HoldSignal(held: false).encode()),
+        isA<HoldSignal>().having((s) => s.held, 'held', isFalse),
+      );
+    });
   });
 
   testWidgets('calls rung while the app was closed are picked up', (

@@ -1,17 +1,30 @@
+import AVFoundation
+import CallKit
 import Flutter
 import PushKit
 import UIKit
 import UserNotifications
 import flutter_callkit_incoming
+import livekit_client
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, PKPushRegistryDelegate {
+@objc class AppDelegate: FlutterAppDelegate, PKPushRegistryDelegate,
+  CallkitIncomingAppDelegate, CXCallObserverDelegate
+{
   /// Over the app while it's away, so the app switcher shows the logo
   /// instead of the chats (as WhatsApp does).
   private var cover: UIView?
 
   /// The observer of screen recording, for view once messages.
   private var screenCapture: NSObjectProtocol?
+
+  /// Every call on the phone, normal ones too: when the one that put an app
+  /// call on hold is over, the app call comes back.
+  private let calls = CXCallObserver()
+
+  /// CallKit took the call's audio for another call (a hold), so the audio
+  /// engine starts again when it's back.
+  private var audioTaken = false
 
   override func application(
     _ application: UIApplication,
@@ -33,6 +46,7 @@ import flutter_callkit_incoming
     let voipRegistry = PKPushRegistry(queue: DispatchQueue.main)
     voipRegistry.delegate = self
     voipRegistry.desiredPushTypes = [.voIP]
+    calls.setDelegate(self, queue: DispatchQueue.main)
 
     let center = NotificationCenter.default
     center.addObserver(
@@ -168,7 +182,9 @@ import flutter_callkit_incoming
     data.maximumCallGroups = 1
     data.maximumCallsPerCallGroup = 1
     data.supportsDTMF = false
-    data.supportsHolding = false
+    // "Hold & Accept" for a normal call that comes during this one, as in
+    // CallKitAlerts' own params.
+    data.supportsHolding = true
     data.supportsGrouping = false
     data.supportsUngrouping = false
     data.includesCallsInRecents = false
@@ -200,6 +216,69 @@ import flutter_callkit_incoming
     }
     callKit.showCallkitIncoming(data, fromPushKit: true) {
       completion()
+    }
+  }
+
+  // MARK: - CallKit, through flutter_callkit_incoming
+
+  // Answered, declined or ended at once, as the plugin does with no app
+  // delegate: the app does the rest from the plugin's events.
+  func onAccept(_ call: Call, _ action: CXAnswerCallAction) {
+    action.fulfill()
+  }
+
+  func onDecline(_ call: Call, _ action: CXEndCallAction) {
+    audioTaken = false
+    action.fulfill()
+  }
+
+  func onEnd(_ call: Call, _ action: CXEndCallAction) {
+    audioTaken = false
+    action.fulfill()
+  }
+
+  func onTimeOut(_ call: Call) {}
+
+  func providerDidReset() {
+    audioTaken = false
+  }
+
+  /// CallKit took the audio: for another call if this one goes on (it's on
+  /// hold), or because it's over.
+  func didDeactivateAudioSession(_ audioSession: AVAudioSession) {
+    audioTaken = calls.calls.contains { !$0.hasEnded }
+  }
+
+  /// CallKit gave the audio back. After a hold, WebRTC's audio engine can
+  /// stay silent, still set up for the audio it had, so it's made again:
+  /// LiveKit's way, unavailable and then available.
+  func didActivateAudioSession(_ audioSession: AVAudioSession) {
+    guard audioTaken else { return }
+    audioTaken = false
+    LiveKitPlugin.setEngineAvailability(isInputAvailable: false, isOutputAvailable: false)
+    LiveKitPlugin.setEngineAvailability(isInputAvailable: true, isOutputAvailable: true)
+  }
+
+  // MARK: - The phone's other calls
+
+  /// As on WhatsApp: when the normal call is over, the app call it put on
+  /// hold comes back. When iOS resumes it itself, this does nothing.
+  func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    guard call.hasEnded else { return }
+    // A moment for iOS first.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      self?.resumeHeldCalls()
+    }
+  }
+
+  private func resumeHeldCalls() {
+    let live = calls.calls.filter { !$0.hasEnded }
+    // Another call still has the phone.
+    guard !live.isEmpty, live.allSatisfy({ $0.isOnHold }) else { return }
+    for call in live {
+      // The plugin takes only the app's own calls off hold.
+      SwiftFlutterCallkitIncomingPlugin.sharedInstance?.holdCall(
+        call.uuid.uuidString, onHold: false)
     }
   }
 }

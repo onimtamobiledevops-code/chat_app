@@ -104,6 +104,14 @@ class CallState {
   /// The others whose hand is up, by user id.
   final Set<String> raisedHands;
 
+  /// The phone has the call on hold for another one, as WhatsApp's does:
+  /// e.g. the user answered a normal (SIM) call. Nothing goes out and the
+  /// others aren't heard till it's back.
+  final bool onHold;
+
+  /// The others who have the call on hold, by user id.
+  final Set<String> othersOnHold;
+
   const CallState({
     required this.session,
     required this.peer,
@@ -129,6 +137,8 @@ class CallState {
     this.inCall = const [],
     this.handRaised = false,
     this.raisedHands = const {},
+    this.onHold = false,
+    this.othersOnHold = const {},
   });
 
   bool get isLive => phase != CallPhase.ended;
@@ -139,14 +149,21 @@ class CallState {
       isEncrypted &&
       (phase == CallPhase.connected || phase == CallPhase.calling);
 
+  /// On hold here, or on the other phone of a 1:1 call: the call screen
+  /// says so instead of how long the call has been going.
+  bool get isHeld => onHold || (!isGroup && othersOnHold.isNotEmpty);
+
   /// What the call screen says under the name.
   String get status => switch (phase) {
+    CallPhase.calling || CallPhase.connected when onHold => 'On hold',
     CallPhase.calling when callId == null => 'Calling…',
     CallPhase.calling => remoteRinging ? 'Ringing…' : 'Calling…',
     CallPhase.incoming =>
       'Incoming ${isGroup ? 'group ' : ''}${type.isVideo ? 'video' : 'voice'} call',
     CallPhase.connecting => waitingForPin ? 'Enter your PIN' : 'Connecting…',
     CallPhase.connected when reconnecting => 'Reconnecting…',
+    // The other phone's, in a 1:1 call.
+    CallPhase.connected when isHeld => 'On hold',
     CallPhase.connected when isGroup =>
       others == 0 ? 'Waiting for others…' : '${others + 1} people on the call',
     CallPhase.connected => 'Connected',
@@ -172,6 +189,8 @@ class CallState {
     List<User>? inCall,
     bool? handRaised,
     Set<String>? raisedHands,
+    bool? onHold,
+    Set<String>? othersOnHold,
   }) => CallState(
     session: session,
     callId: callId ?? this.callId,
@@ -197,6 +216,8 @@ class CallState {
     inCall: inCall ?? this.inCall,
     handRaised: handRaised ?? this.handRaised,
     raisedHands: raisedHands ?? this.raisedHands,
+    onHold: onHold ?? this.onHold,
+    othersOnHold: othersOnHold ?? this.othersOnHold,
   );
 }
 
@@ -637,6 +658,12 @@ class CallController extends Notifier<CallState?> {
       await media.setMicrophone(false);
       _report(join.callId, CallActivity.micMuted);
     }
+    // Held while it connected. Last, so the hold mutes only what's on; and
+    // those already in the room are told (who joins later is, on joining).
+    if ((state?.onHold ?? false) && _isCurrent(session)) {
+      unawaited(_signal(const HoldSignal(held: true)));
+      await media.setOnHold(true);
+    }
   }
 
   void _onMedia(int session, CallMediaEvent event) {
@@ -646,9 +673,13 @@ class CallController extends Notifier<CallState?> {
         _others.add(userId);
         _update(session, (call) => call.copyWith(others: _others.length));
         _answered(session);
-        // Someone who joins late sees this phone's hand up too.
+        // Someone who joins late sees this phone's hand up too, and that
+        // it has the call on hold.
         if (state?.handRaised ?? false) {
           unawaited(_signal(const HandSignal(raised: true)));
+        }
+        if (state?.onHold ?? false) {
+          unawaited(_signal(const HoldSignal(held: true)));
         }
       case RemoteLeft(:final userId):
         _others.remove(userId);
@@ -657,6 +688,7 @@ class CallController extends Notifier<CallState?> {
           (call) => call.copyWith(
             others: _others.length,
             raisedHands: {...call.raisedHands}..remove(userId),
+            othersOnHold: {...call.othersOnHold}..remove(userId),
           ),
         );
         // A 1:1 call is over when the other person leaves.
@@ -694,6 +726,55 @@ class CallController extends Notifier<CallState?> {
                 : ({...call.raisedHands}..remove(userId)),
           ),
         );
+      case RemoteSignal(:final userId, signal: HoldSignal(:final held)):
+        _update(
+          session,
+          (call) => call.copyWith(
+            othersOnHold: held
+                ? {...call.othersOnHold, userId}
+                : ({...call.othersOnHold}..remove(userId)),
+          ),
+        );
+    }
+  }
+
+  /// The phone held the call for another one, e.g. the user answered a
+  /// normal call, or it's back: as on WhatsApp, nothing goes out and the
+  /// others aren't heard meanwhile, and they're told.
+  Future<void> _hold(bool held) async {
+    final session = _session;
+    final call = state;
+    if (call == null ||
+        !call.isLive ||
+        call.phase == CallPhase.incoming ||
+        call.onHold == held) {
+      return;
+    }
+    state = call.copyWith(onHold: held);
+    if (held) {
+      unawaited(_ringback.stop());
+    } else if (call.phase == CallPhase.calling) {
+      unawaited(_ringback.start());
+    }
+    final media = _media;
+    if (media == null) return; // Held once connected.
+    // The others are told first, before the phone gives the audio away.
+    unawaited(_signal(HoldSignal(held: held)));
+    try {
+      await media.setOnHold(held);
+    } on Object catch (e) {
+      debugPrint('Call hold failed: $e');
+    }
+    if (!_isCurrent(session)) return;
+    final route = _wantedRoute;
+    if (held || route == null) return;
+    // The other call had the audio: back where it played.
+    try {
+      final routed = state?.audioRoutes != null;
+      await _route(media, routed ? call.callId : null, route);
+      await _checkRoutes(session);
+    } on Object catch (e) {
+      debugPrint('Call audio after the hold: $e');
     }
   }
 
@@ -829,7 +910,11 @@ class CallController extends Notifier<CallState?> {
 
   void _onAction(CallAction action) {
     final call = state;
-    final ours = call != null && call.isLive && call.callId == action.callId;
+    // iOS sends some ids in capitals.
+    final ours =
+        call != null &&
+        call.isLive &&
+        call.callId?.toLowerCase() == action.callId.toLowerCase();
     switch (action) {
       case CallAccepted(call: final details):
         if (ours && call.phase == CallPhase.incoming) {
@@ -854,6 +939,8 @@ class CallController extends Notifier<CallState?> {
         }
       case CallMuted(:final muted):
         if (ours && call.micOn == muted) setMicrophone(!muted);
+      case CallHeld(:final held):
+        if (ours) unawaited(_hold(held));
     }
   }
 
@@ -909,6 +996,8 @@ class CallController extends Notifier<CallState?> {
       sharingScreen: false,
       handRaised: false,
       raisedHands: const {},
+      onHold: false,
+      othersOnHold: const {},
     );
     _clear = Timer(showEndedFor, () {
       if (session == _session && state?.phase == CallPhase.ended) {
@@ -931,11 +1020,41 @@ class CallController extends Notifier<CallState?> {
     );
   }
 
-  Future<void> setMicrophone(bool on) => _toggle(
-    (call) => call.copyWith(micOn: on),
-    (media) => media.setMicrophone(on),
-    report: state?.micOn == on ? null : CallActivity.mic(on: on),
-  );
+  /// Not while the call is on hold: it comes back as it was.
+  bool get _held => state?.onHold ?? false;
+
+  /// How long "Resume" waits for the phone to take the call off hold.
+  static const resumeWait = Duration(seconds: 3);
+
+  /// "Resume" on the call screen, as on WhatsApp: the phone takes the call
+  /// off hold, and holds the other call if it's still going. `false` if
+  /// it's still on hold after [resumeWait], e.g. the phone wouldn't.
+  Future<bool> resume() async {
+    final call = state, callId = call?.callId;
+    if (call == null || !call.onHold || callId == null) return true;
+    final session = _session;
+    bool held() => _isCurrent(session) && _held;
+    if (!await _alerts.resume(callId)) {
+      // No system call holds it.
+      await _hold(false);
+      return true;
+    }
+    const step = Duration(milliseconds: 100);
+    for (var waited = Duration.zero; waited < resumeWait && held();) {
+      await Future<void>.delayed(step);
+      waited += step;
+    }
+    return !held();
+  }
+
+  Future<void> setMicrophone(bool on) async {
+    if (_held) return;
+    await _toggle(
+      (call) => call.copyWith(micOn: on),
+      (media) => media.setMicrophone(on),
+      report: state?.micOn == on ? null : CallActivity.mic(on: on),
+    );
+  }
 
   /// The speaker button without a Bluetooth headset: the loudspeaker, or
   /// back to the earpiece (or a wired headset).
@@ -1011,11 +1130,14 @@ class CallController extends Notifier<CallState?> {
 
   /// Turning the camera on in a voice call makes it a video call; the
   /// server logs that from the camera_on.
-  Future<void> setCamera(bool on) => _toggle(
-    (call) => call.copyWith(cameraOn: on),
-    (media) => media.setCamera(on),
-    report: state?.cameraOn == on ? null : CallActivity.camera(on: on),
-  );
+  Future<void> setCamera(bool on) async {
+    if (_held) return;
+    await _toggle(
+      (call) => call.copyWith(cameraOn: on),
+      (media) => media.setCamera(on),
+      report: state?.cameraOn == on ? null : CallActivity.camera(on: on),
+    );
+  }
 
   /// Shows everyone this phone's screen, as WhatsApp does, or stops. The
   /// phone asks the user first; saying no changes nothing. On iOS the
@@ -1044,6 +1166,7 @@ class CallController extends Notifier<CallState?> {
   }
 
   Future<void> switchCamera() async {
+    if (_held) return;
     try {
       await _media?.switchCamera();
     } on Object catch (e) {

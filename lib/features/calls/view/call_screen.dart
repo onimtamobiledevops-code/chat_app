@@ -295,7 +295,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         value: SystemUiOverlayStyle.light,
         child: PopScope(
           // Back closes the ⋯ menu first.
-          canPop: !(_more && call.phase == CallPhase.connected),
+          canPop: !(_more && call.phase == CallPhase.connected && !call.onHold),
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) setState(() => _more = false);
           },
@@ -330,6 +330,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
           camera: _cameraOf(person),
           screen: _screenOf(person),
           handRaised: call.raisedHands.contains(person.identity),
+          onHold: call.othersOnHold.contains(person.identity),
         ),
       CallPerson(
         id: me?.id ?? local?.identity ?? '',
@@ -340,6 +341,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         audioLevel: local?.audioLevel ?? 0,
         camera: local == null ? null : _cameraOf(local),
         handRaised: call.handRaised,
+        onHold: call.onHold,
       ),
     ];
   }
@@ -431,10 +433,14 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     List<CallPerson> people = const [],
   }) {
     final connected = call.phase == CallPhase.connected;
-    final more = _more && connected;
-    final status = connected && !call.reconnecting
+    // On hold, End and Resume take the buttons' place.
+    final more = _more && connected && !call.onHold;
+    final status = connected && !call.reconnecting && !call.isHeld
         ? _elapsed(call)
         : call.status;
+    // The other phone has this 1:1 call on hold: it says so in the middle
+    // too, as on WhatsApp.
+    final theyHold = connected && !call.isGroup && call.othersOnHold.isNotEmpty;
     final others = [
       for (final person in people)
         if (!person.isMe) person,
@@ -481,6 +487,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
           user: call.peer,
           group: call.isGroup,
           encrypted: call.isEncrypted,
+          onHold: theyHold,
           reaction: _lastReaction,
         );
         if (myCamera != null) floating = _Video(myCamera);
@@ -510,7 +517,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
       between = _Grid(people: [for (final person in people) tile(person)]);
     }
 
-    final showControls = fullScreen == null || !_controlsHidden || more;
+    final held = call.onHold && call.isLive;
+    final showControls =
+        fullScreen == null || !_controlsHidden || more || held || theyHold;
     Widget fade(Widget child) => IgnorePointer(
       ignoring: !showControls,
       child: AnimatedOpacity(
@@ -530,6 +539,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             child: fullScreen,
           ),
         if (fullScreen != null) fade(const _Shade()),
+        // Over their picture, which stops while they're away.
+        if (fullScreen != null && theyHold)
+          Center(child: OnHoldPill(label: call.peer.name)),
         // Over 1:1 video, where there are no tiles.
         if (fullScreen != null && !call.isGroup)
           if (_lastReaction case (final emoji, final count))
@@ -565,12 +577,28 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                   ],
                 ),
               ),
-              fade(more ? _morePanel(call) : _buttons(call)),
+              fade(
+                held
+                    ? IncomingCallCard.onHold(
+                        onEnd: _controller.hangUp,
+                        onResume: _resume,
+                      )
+                    : more
+                    ? _morePanel(call)
+                    : _buttons(call),
+              ),
             ],
           ),
         ),
       ],
     );
+  }
+
+  Future<void> _resume() async {
+    final resumed = await _controller.resume();
+    if (!resumed && mounted) {
+      _showToast("Couldn't resume the call. Try again after the other call.");
+    }
   }
 
   Widget _header(
@@ -639,6 +667,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
   Widget _buttons(CallState call) {
     final ended = call.phase == CallPhase.ended;
     VoidCallback? unlessEnded(VoidCallback action) => ended ? null : action;
+    // On hold the microphone and camera wait for the call to come back.
+    VoidCallback? unlessHeld(VoidCallback action) =>
+        call.onHold ? null : unlessEnded(action);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -661,7 +692,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               CallBarButton(
                 icon: Icons.flip_camera_android_rounded,
                 tooltip: 'Flip camera',
-                onPressed: unlessEnded(_controller.switchCamera),
+                onPressed: unlessHeld(_controller.switchCamera),
               )
             else if (call.audioRoutes case final routes?
                 when routes.hasBluetooth)
@@ -686,7 +717,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               icon: Icons.videocam_rounded,
               tooltip: call.cameraOn ? 'Turn camera off' : 'Turn camera on',
               selected: call.cameraOn,
-              onPressed: unlessEnded(
+              onPressed: unlessHeld(
                 () => _controller.setCamera(!call.cameraOn),
               ),
             ),
@@ -694,7 +725,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               icon: Icons.mic_off_rounded,
               tooltip: call.micOn ? 'Mute' : 'Unmute',
               selected: !call.micOn,
-              onPressed: unlessEnded(
+              onPressed: unlessHeld(
                 () => _controller.setMicrophone(!call.micOn),
               ),
             ),
@@ -845,12 +876,16 @@ class _Portrait extends StatelessWidget {
   final User user;
   final bool group;
   final bool encrypted;
+
+  /// [user] has the call on hold.
+  final bool onHold;
   final (String, int)? reaction;
 
   const _Portrait({
     required this.user,
     this.group = false,
     this.encrypted = false,
+    this.onHold = false,
     this.reaction,
   });
 
@@ -883,6 +918,10 @@ class _Portrait extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onHold) ...[
+                const SizedBox(height: 20),
+                OnHoldPill(label: user.name),
+              ],
               if (encrypted) ...[
                 const SizedBox(height: 20),
                 const Row(

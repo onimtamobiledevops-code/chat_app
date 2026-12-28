@@ -79,6 +79,9 @@ class CallPerson {
   final VideoTrack? screen;
   final bool handRaised;
 
+  /// Their phone has the call on hold, e.g. for a normal call.
+  final bool onHold;
+
   const CallPerson({
     required this.id,
     required this.user,
@@ -89,6 +92,7 @@ class CallPerson {
     this.camera,
     this.screen,
     this.handRaised = false,
+    this.onHold = false,
   });
 
   String get label => isMe ? 'You' : user.name;
@@ -411,6 +415,15 @@ class CallTile extends StatelessWidget {
                     ),
                   ),
                 ),
+              if (person.onHold)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: compact ? 6 : 12,
+                  child: Center(
+                    child: OnHoldPill(label: person.label, compact: compact),
+                  ),
+                ),
               if (reaction case (final emoji, final serial))
                 FloatingEmoji(
                   key: ValueKey(serial),
@@ -434,6 +447,52 @@ class CallTile extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// "On hold" over someone's picture; a pause sign on a small tile.
+class OnHoldPill extends StatelessWidget {
+  /// Who has the call on hold, for screen readers.
+  final String label;
+  final bool compact;
+
+  const OnHoldPill({super.key, required this.label, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '$label on hold',
+    excludeSemantics: true,
+    child: Container(
+      key: const ValueKey('on-hold'),
+      padding: compact
+          ? const EdgeInsets.all(4)
+          : const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.pause_rounded,
+            size: compact ? 14 : 16,
+            color: Colors.white,
+          ),
+          if (!compact) ...[
+            const SizedBox(width: 4),
+            const Text(
+              'On hold',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
   );
 }
 
@@ -644,6 +703,13 @@ class IncomingCallCard extends StatelessWidget {
   final VoidCallback onDecline;
   final VoidCallback onAccept;
 
+  /// The bar's grey, unless given: e.g. red for "End".
+  final Color? declineColor;
+  final IconData? declineIcon;
+  final IconData? acceptIcon;
+  final Key declineKey;
+  final Key acceptKey;
+
   const IncomingCallCard({
     super.key,
     required this.text,
@@ -652,7 +718,29 @@ class IncomingCallCard extends StatelessWidget {
     required this.onDecline,
     required this.onAccept,
     this.faces = const [],
+    this.declineColor,
+    this.declineIcon,
+    this.acceptIcon,
+    this.declineKey = const ValueKey('decline-call'),
+    this.acceptKey = const ValueKey('answer-call'),
   });
+
+  /// While the call is on hold, as on WhatsApp: End, or Resume.
+  const IncomingCallCard.onHold({
+    super.key,
+    required VoidCallback onEnd,
+    required VoidCallback onResume,
+  }) : text = 'Call on hold',
+       faces = const [],
+       declineLabel = 'End',
+       acceptLabel = 'Resume',
+       onDecline = onEnd,
+       onAccept = onResume,
+       declineColor = CallColors.red,
+       declineIcon = Icons.call_end_rounded,
+       acceptIcon = Icons.play_arrow_rounded,
+       declineKey = const ValueKey('end-held-call'),
+       acceptKey = const ValueKey('resume-call');
 
   @override
   Widget build(BuildContext context) {
@@ -666,6 +754,26 @@ class IncomingCallCard extends StatelessWidget {
         fontWeight: FontWeight.w700,
       ),
     );
+    Widget button(
+      Key key,
+      Color color,
+      IconData? icon,
+      String label,
+      VoidCallback onPressed,
+    ) => icon == null
+        ? FilledButton(
+            key: key,
+            style: style(color),
+            onPressed: onPressed,
+            child: Text(label),
+          )
+        : FilledButton.icon(
+            key: key,
+            style: style(color),
+            onPressed: onPressed,
+            icon: Icon(icon),
+            label: Text(label),
+          );
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       decoration: BoxDecoration(
@@ -714,20 +822,22 @@ class IncomingCallCard extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('decline-call'),
-                    style: style(CallColors.of(context).button),
-                    onPressed: onDecline,
-                    child: Text(declineLabel),
+                  child: button(
+                    declineKey,
+                    declineColor ?? CallColors.of(context).button,
+                    declineIcon,
+                    declineLabel,
+                    onDecline,
                   ),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('answer-call'),
-                    style: style(CallColors.of(context).primary),
-                    onPressed: onAccept,
-                    child: Text(acceptLabel),
+                  child: button(
+                    acceptKey,
+                    CallColors.of(context).primary,
+                    acceptIcon,
+                    acceptLabel,
+                    onAccept,
                   ),
                 ),
               ],

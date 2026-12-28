@@ -61,8 +61,8 @@ class RemoteSignal extends CallMediaEvent {
 }
 
 /// What one phone on a call tells the others besides its audio and video:
-/// WhatsApp's call reactions and raised hands. Sent as LiveKit data, which
-/// the call's key encrypts like its audio and video.
+/// WhatsApp's call reactions, raised hands and "on hold". Sent as LiveKit
+/// data, which the call's key encrypts like its audio and video.
 sealed class CallSignal {
   const CallSignal();
 
@@ -89,6 +89,7 @@ sealed class CallSignal {
           _ => null,
         },
         'hand' => HandSignal(raised: json['raised'] == true),
+        'hold' => HoldSignal(held: json['held'] == true),
         _ => null,
       };
     } on FormatException {
@@ -115,6 +116,17 @@ class HandSignal extends CallSignal {
 
   @override
   Map<String, Object?> toJson() => {'type': 'hand', 'raised': raised};
+}
+
+/// The call is on hold on the sender's phone, e.g. they answered a normal
+/// call, or it's back.
+class HoldSignal extends CallSignal {
+  final bool held;
+
+  const HoldSignal({required this.held});
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'hold', 'held': held};
 }
 
 /// A call's audio and video, sent and received through LiveKit.
@@ -154,6 +166,13 @@ abstract class CallMedia {
   /// it's shared now. `false` too when the user said no to sharing.
   Future<bool> setScreenShare(bool on);
 
+  /// The phone has the call on hold for another one, or it's back: what
+  /// this phone sends stops, and nothing of the others' is heard, someone
+  /// who joins meanwhile included. The microphone and camera are muted,
+  /// not stopped, so they come back without being asked for again, which
+  /// an app in the background may not be let do.
+  Future<void> setOnHold(bool held);
+
   /// Tells everyone else on the call [signal].
   Future<void> send(CallSignal signal);
 
@@ -178,6 +197,14 @@ class LiveKitCallMedia implements CallMedia {
   EventsListener<RoomEvent>? _listener;
   bool _leaving = false;
   bool _sharing = false;
+  bool _held = false;
+
+  /// What the hold muted, to unmute when it ends.
+  final _heldTracks = <LocalTrackPublication>{};
+
+  /// The last hold or resume: the next waits for it, or a quick resume
+  /// could find the tracks not muted yet, and they'd stay muted.
+  Future<void> _holdChange = Future.value();
   CameraPosition _camera = CameraPosition.front;
 
   @override
@@ -230,9 +257,13 @@ class LiveKitCallMedia implements CallMedia {
         (event) => _add(RemoteLeft(event.participant.identity)),
       )
       ..on<TrackSubscribedEvent>((event) {
-        if (event.publication.encryptionType != EncryptionType.kNone) return;
-        unawaited(event.publication.unsubscribe());
-        _add(const RemoteNotEncrypted());
+        if (event.publication.encryptionType == EncryptionType.kNone) {
+          unawaited(event.publication.unsubscribe());
+          _add(const RemoteNotEncrypted());
+        } else if (_held && event.track is RemoteAudioTrack) {
+          // Came while the call is on hold.
+          unawaited(_play(event.publication, false));
+        }
       })
       ..on<LocalTrackPublishedEvent>((event) {
         if (event.publication.source == TrackSource.screenShareVideo) {
@@ -275,11 +306,14 @@ class LiveKitCallMedia implements CallMedia {
 
   @override
   Future<void> setMicrophone(bool on) async {
+    // Turned off while held: it stays off when the hold ends.
+    if (!on) _unhold(TrackSource.microphone);
     await _room?.localParticipant?.setMicrophoneEnabled(on);
   }
 
   @override
   Future<void> setCamera(bool on) async {
+    if (!on) _unhold(TrackSource.camera);
     await _room?.localParticipant?.setCameraEnabled(
       on,
       cameraCaptureOptions: CameraCaptureOptions(cameraPosition: _camera),
@@ -346,6 +380,60 @@ class LiveKitCallMedia implements CallMedia {
     _sharing = true;
     _screenService.setMethodCallHandler(_onScreenService);
     return true;
+  }
+
+  @override
+  Future<void> setOnHold(bool held) {
+    final change = _holdChange.then((_) => _setOnHold(held));
+    _holdChange = change.catchError((Object _) {});
+    return change;
+  }
+
+  /// Holding again mutes what came on since, e.g. while it connected.
+  Future<void> _setOnHold(bool held) async {
+    _held = held;
+    final room = _room;
+    if (room == null) return;
+    if (held) {
+      final sending = [
+        for (final publication
+            in room.localParticipant?.trackPublications.values ??
+                const <LocalTrackPublication>[])
+          if (!publication.muted) publication,
+      ];
+      _heldTracks.addAll(sending);
+      await Future.wait([
+        for (final publication in sending) publication.mute(stopOnMute: false),
+      ]);
+    } else {
+      final muted = [..._heldTracks];
+      _heldTracks.clear();
+      await Future.wait([
+        for (final publication in muted) publication.unmute(stopOnMute: false),
+      ]);
+    }
+    await Future.wait([
+      for (final person in room.remoteParticipants.values)
+        for (final publication in person.audioTrackPublications)
+          _play(publication, !held),
+    ]);
+  }
+
+  /// The hold's end leaves [source] as it is.
+  void _unhold(TrackSource source) =>
+      _heldTracks.removeWhere((publication) => publication.source == source);
+
+  /// Plays [publication]'s audio, or stops: at once on this phone, and the
+  /// server stops sending it meanwhile.
+  static Future<void> _play(RemoteTrackPublication publication, bool on) async {
+    final track = publication.track;
+    if (on) {
+      await publication.enable();
+      await track?.enable();
+    } else {
+      await track?.disable();
+      await publication.disable();
+    }
   }
 
   @override

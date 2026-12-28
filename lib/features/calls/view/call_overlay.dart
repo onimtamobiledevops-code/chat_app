@@ -169,7 +169,7 @@ class _CallBar extends StatelessWidget {
           : 'Enter your PIN to join the call with $name';
     }
     return switch (call.phase) {
-      CallPhase.connected when call.connectedAt != null =>
+      CallPhase.connected when call.connectedAt != null && !call.isHeld =>
         '$name · ${formatDuration(clock.now().difference(call.connectedAt!))}',
       CallPhase.incoming => '$name is calling · tap to answer',
       _ => '$name · ${call.status}',

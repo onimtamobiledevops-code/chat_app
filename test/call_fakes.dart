@@ -58,6 +58,25 @@ class FakeCallAlerts implements CallAlerts {
     routes = routes?.withCurrent(route);
   }
 
+  /// "Resume": the phone takes the call off hold a moment later, unless
+  /// false, as a phone that won't.
+  bool resumes = true;
+
+  /// No system call holds the call: the app resumes it itself.
+  bool hostsCalls = true;
+
+  @override
+  Future<bool> resume(String callId) async {
+    log.add('resume $callId');
+    if (!hostsCalls) return false;
+    if (resumes) {
+      Timer(const Duration(milliseconds: 200), () {
+        if (!_actions.isClosed) _actions.add(CallHeld(callId, false));
+      });
+    }
+    return true;
+  }
+
   @override
   Future<void> end(String callId, {bool missed = false}) async =>
       log.add('${missed ? 'missed' : 'end'} $callId');
@@ -134,6 +153,9 @@ class FakeCallMedia implements CallMedia {
     if (on && error != null) throw error;
     return on && shareAllowed;
   }
+
+  @override
+  Future<void> setOnHold(bool held) async => log.add('hold $held');
 
   @override
   Future<void> send(CallSignal signal) async =>

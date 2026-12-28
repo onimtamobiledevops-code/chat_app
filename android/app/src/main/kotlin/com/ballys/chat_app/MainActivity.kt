@@ -61,6 +61,7 @@ class MainActivity : FlutterActivity() {
                     call.method == "setAudioRoute" -> result.success(
                         CallAudioRoute.set(callId, call.argument<String>("route") ?: ""),
                     )
+                    call.method == "resume" -> result.success(CallHold.resume(callId))
                     else -> result.notImplemented()
                 }
             }
@@ -114,6 +115,29 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         ScreenShareService.onStopAsked = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+
+/**
+ * "Resume" on the call screen, as on WhatsApp: takes the call's Telecom
+ * connection off hold the way Telecom itself would, so
+ * flutter_callkit_incoming makes it active again and tells Dart
+ * (ACTION_CALL_TOGGLE_HOLD). If the other call is still going, Telecom
+ * holds it, or ends it if it can't be held.
+ */
+object CallHold {
+    private const val TAG = "CallHold"
+
+    /** `false` when Telecom isn't hosting [callId]. */
+    fun resume(callId: String): Boolean {
+        val connection = CallkitConnection.find(callId) ?: return false
+        return try {
+            connection.onUnhold()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Resuming $callId failed: ${e.message}")
+            false
+        }
     }
 }
 

@@ -60,6 +60,16 @@ class CallMuted extends CallAction {
   const CallMuted(super.callId, this.muted);
 }
 
+/// The phone held the call for another one, e.g. a normal (SIM) call the
+/// user answered, or resumed it after: Android's Telecom holds the call
+/// and resumes it once the other call is over; iOS holds it for "Hold &
+/// Accept" and resumes it from its call screen.
+class CallHeld extends CallAction {
+  final bool held;
+
+  const CallHeld(super.callId, this.held);
+}
+
 /// A call the system UI still shows.
 class SystemCall {
   final String callId;
@@ -101,6 +111,12 @@ abstract class CallAlerts {
   /// Android: asks Telecom to play the call's audio on [route]; it puts
   /// back any route set around it. iOS: nothing.
   Future<void> setAudioRoute(String callId, AudioRoute route);
+
+  /// "Resume": takes the call off hold as the phone's own call UI would,
+  /// which then says so ([CallHeld]). If the other call is still going,
+  /// the phone holds that one instead. `false` when no system call holds
+  /// it, so the app takes it off hold itself.
+  Future<bool> resume(String callId);
 
   /// Removes the call from the system UI. [missed] leaves a missed call
   /// notification on Android.
@@ -166,6 +182,8 @@ class CallKitAlerts implements CallAlerts {
         _actions.add(CallTimedOut(id));
       case CallEventActionCallToggleMute(:final id, :final isMuted):
         _actions.add(CallMuted(id, isMuted));
+      case CallEventActionCallToggleHold(:final id, :final isOnHold):
+        _actions.add(CallHeld(id, isOnHold));
       case CallEventActionDidUpdateDevicePushTokenVoip():
         _voipTokens.add(null);
       default:
@@ -203,7 +221,8 @@ class CallKitAlerts implements CallAlerts {
   Future<void> connected(String callId) =>
       _quietly(() => FlutterCallkitIncoming.setCallConnected(callId));
 
-  /// MainActivity.kt: routes the call's Telecom connection.
+  /// MainActivity.kt: routes the call's Telecom connection, and takes it
+  /// off hold.
   static const _audioRoute = MethodChannel('chatwbee/call_audio');
 
   @override
@@ -230,6 +249,24 @@ class CallKitAlerts implements CallAlerts {
         'route': route.name,
       }),
     );
+  }
+
+  @override
+  Future<bool> resume(String callId) async {
+    try {
+      if (Platform.isAndroid) {
+        final resumed = await _audioRoute.invokeMethod<bool>('resume', {
+          'callId': callId,
+        });
+        return resumed ?? false;
+      }
+      // iOS: CallKit's CXSetHeldCallAction.
+      await FlutterCallkitIncoming.holdCall(callId, isOnHold: false);
+      return true;
+    } on Object catch (e) {
+      debugPrint('Resuming the call failed: $e');
+      return false;
+    }
   }
 
   @override
@@ -361,7 +398,8 @@ class CallKitAlerts implements CallAlerts {
       audioSessionMode: video ? 'videoChat' : 'voiceChat',
       audioSessionActive: true,
       supportsDTMF: false,
-      supportsHolding: false,
+      // "Hold & Accept" for a normal call that comes during this one.
+      supportsHolding: true,
       supportsGrouping: false,
       supportsUngrouping: false,
       includesCallsInRecents: false,
