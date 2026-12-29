@@ -5,11 +5,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/notifications/message_notifications.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/sources/favourites_store.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/unlocked_data.dart';
+import 'disappearing_provider.dart';
 
 /// The chat list, with each chat's last message decrypted.
 class ChatsNotifier extends AsyncNotifier<List<Chat>>
@@ -28,8 +30,67 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
       }
       final shown = chats.value;
       if (shown != null) unawaited(_moveFavourites(shown));
+      _waitForExpiry(shown);
+      if (shown != null) _sweepIfTimersChanged(shown);
     });
+    ref.onDispose(() => _expiry?.cancel());
     return super.build();
+  }
+
+  /// When the soonest last message disappears.
+  Timer? _expiry;
+
+  /// The chats' disappearing messages timers, as last listed.
+  Map<String, int> _timers = const {};
+
+  /// What the phone showed itself on iOS disappears after its chat's timer,
+  /// which is only known now, e.g. after the app started.
+  void _sweepIfTimersChanged(List<Chat> chats) {
+    final timers = {
+      for (final chat in chats)
+        if (chat.isDisappearing) chat.id: chat.disappearingSeconds,
+    };
+    if (mapEquals(timers, _timers)) return;
+    _timers = timers;
+    if (timers.isNotEmpty) unawaited(ref.read(disappearingProvider).sweep());
+  }
+
+  void _waitForExpiry(List<Chat>? chats) {
+    _expiry?.cancel();
+    DateTime? next;
+    for (final chat in chats ?? const <Chat>[]) {
+      final at = chat.lastMessage?.expiresAt;
+      if (at != null && (next == null || at.isBefore(next))) next = at;
+    }
+    if (next == null) return;
+    final wait = next.difference(clock.now());
+    _expiry = Timer(wait.isNegative ? Duration.zero : wait, _expire);
+  }
+
+  /// A last message disappeared (MOBILE_INTEGRATION §7 "Disappearing
+  /// messages"): it goes from the list at once, with its notification,
+  /// and the server says what's last now.
+  void _expire() {
+    final chats = shown;
+    if (chats == null) return;
+    final gone = {
+      for (final chat in chats)
+        if (chat.lastMessage?.hasExpired ?? false) chat.id,
+    };
+    if (gone.isEmpty) return _waitForExpiry(chats);
+    show([
+      for (final chat in chats)
+        gone.contains(chat.id) ? chat.copyWith(dropLastMessage: true) : chat,
+    ]);
+    final notifications = ref.read(messageNotificationsProvider);
+    for (final chat in chats) {
+      final last = chat.lastMessage;
+      if (last != null && gone.contains(chat.id)) {
+        unawaited(notifications.forget(chat.id, [last.id]));
+      }
+    }
+    unawaited(ref.read(disappearingProvider).sweep());
+    unawaited(refresh());
   }
 
   /// The session in which the favourites an earlier version kept on this
@@ -228,6 +289,17 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
     }
   }
 
+  /// Turns the chat's disappearing messages on or off, for everyone in it
+  /// (MOBILE_INTEGRATION §7). Shown once the server agrees, with its line
+  /// in the chat; a hidden chat's too.
+  Future<void> setDisappearing(String chatId, Disappearing timer) async {
+    final seconds = await _repository.setDisappearing(chatId, timer);
+    Chat timed(Chat chat) => chat.copyWith(disappearingSeconds: seconds);
+    _updateChat(chatId, timed);
+    _hidden?.updateChat(chatId, timed);
+    await refreshFor(chatId);
+  }
+
   /// Deletes the user's copy of a one-to-one chat, or of the ChatWBee
   /// chat, on all their devices. It leaves the list, pinned or not, and
   /// comes back only with newer messages if someone writes again.
@@ -297,10 +369,14 @@ final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
 class ChatNotice {
   ChatNotice(Chat chat)
     : name = chat.user.name,
+      disappearingSeconds = chat.disappearingSeconds,
       _muted = chat.muted,
       _mutedUntil = chat.mutedUntil;
 
   final String name;
+
+  /// See [Chat.disappearingSeconds].
+  final int disappearingSeconds;
   final bool _muted;
   final DateTime? _mutedUntil;
 

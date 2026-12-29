@@ -31,6 +31,7 @@ import '../../calls/providers/call_history_provider.dart';
 import '../../calls/providers/call_provider.dart';
 import '../../calls/view/call_overlay.dart';
 import '../../chats/widgets/chat_actions.dart';
+import '../../chats/widgets/disappearing_icon.dart';
 import '../../chats/widgets/mute_dialog.dart';
 import '../../connection/connection_notice.dart';
 import '../../connection/connection_provider.dart';
@@ -1471,10 +1472,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            header.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleMedium,
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  header.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                              ),
+                              if (chat?.isDisappearing ?? false)
+                                const DisappearingIcon(),
+                            ],
                           ),
                           Row(
                             children: [

@@ -17,6 +17,7 @@ import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/e2ee_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chats/providers/chats_provider.dart';
+import '../../chats/providers/disappearing_provider.dart';
 import 'message_marks_provider.dart';
 
 /// One chat from the chat list, or from Hidden chats, for the chat screen.
@@ -213,6 +214,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   @override
   Future<ConversationState> build() async {
     listenSelf((_, _) => _findQuoted());
+    listenSelf((_, _) => _waitForExpiry());
     final repository = ref.watch(chatRepositoryProvider);
     final page = await repository.fetchMessages(chatId);
     final timer = Timer.periodic(_catchUpEvery, (_) => catchUp());
@@ -220,11 +222,16 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
     ref.onDispose(() {
       timer.cancel();
       lifecycle.dispose();
+      _expiry?.cancel();
     });
     _unreadAtOpen = _unreadInList();
-    _markRead(page.messages);
+    final messages = [
+      for (final message in page.messages)
+        if (!message.hasExpired) message,
+    ];
+    _markRead(messages);
     return ConversationState(
-      messages: page.messages,
+      messages: messages,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
       deleteForEveryoneMinutes: page.deleteForEveryoneMinutes,
@@ -232,6 +239,51 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }
 
   List<Message> get _messages => state.value?.messages ?? const [];
+
+  /// When the soonest message here disappears.
+  Timer? _expiry;
+
+  void _waitForExpiry() {
+    _expiry?.cancel();
+    DateTime? next;
+    for (final message in _messages) {
+      final at = message.expiresAt;
+      if (at != null && (next == null || at.isBefore(next))) next = at;
+    }
+    if (next == null || !ref.mounted) return;
+    final wait = next.difference(clock.now());
+    _expiry = Timer(wait.isNegative ? Duration.zero : wait, _expire);
+  }
+
+  /// Messages disappeared (MOBILE_INTEGRATION §7 "Disappearing messages"):
+  /// they go from the screen at once, without waiting for the server, and
+  /// from this phone, with their stars and pins.
+  void _expire() {
+    if (!ref.mounted) return;
+    final gone = [
+      for (final message in _messages)
+        if (message.hasExpired) message,
+    ];
+    if (gone.isEmpty) return _waitForExpiry();
+    final ids = {for (final message in gone) message.id};
+    _removeWhere((m) => ids.contains(m.id));
+    for (final message in gone) {
+      _forgetMarks(message.id);
+      _repository
+          .forgetLocally(message.id)
+          .catchError((Object e) => debugPrint('${message.id} stayed: $e'));
+    }
+    unawaited(ref.read(disappearingProvider).sweep());
+    unawaited(ref.read(chatsProvider.notifier).refreshFor(chatId));
+  }
+
+  /// When a message sent now disappears, if the chat's timer is on.
+  DateTime? _expiresAt(DateTime sent) {
+    final seconds = ref.read(chatByIdProvider(chatId))?.disappearingSeconds;
+    return seconds == null || seconds <= 0
+        ? null
+        : sent.add(Duration(seconds: seconds));
+  }
 
   /// The app is in front again without having been locked, e.g. after a PDF
   /// in another app: what came meanwhile, and the ticks.
@@ -513,6 +565,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
       mentions: Mention.stillIn(text, mentions),
       link: link,
       viewOnce: viewOnce ? const ViewOnce() : null,
+      expiresAt: _expiresAt(clock.now()),
     );
     _put(pending);
     await _send(pending);
@@ -546,6 +599,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
   }) async {
     // View once goes alone, never in an album.
     final albumId = items.length > 1 && !viewOnce ? newUuid() : null;
+    final expiresAt = _expiresAt(clock.now());
     final pending = [
       for (final (i, item) in items.indexed)
         Message(
@@ -561,6 +615,7 @@ class ConversationNotifier extends AsyncNotifier<ConversationState> {
           viewOnce: viewOnce && ViewOnce.allows(item.attachment.kind)
               ? ViewOnce(kind: item.attachment.kind)
               : null,
+          expiresAt: expiresAt,
         ),
     ];
     pending.forEach(_put);

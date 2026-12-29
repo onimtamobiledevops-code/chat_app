@@ -7,7 +7,9 @@ import '../../../data/repositories/groups_repository.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../contacts/view/contacts_screen.dart';
+import '../../conversation/providers/conversation_provider.dart';
 import '../../conversation/view/chat_media_screen.dart';
+import '../../conversation/view/disappearing_messages_screen.dart';
 import '../../conversation/view/starred_messages_screen.dart';
 import '../../presence/presence.dart';
 import '../../profile/view/pick_photo.dart';
@@ -252,6 +254,8 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
         return a.user.name.toLowerCase().compareTo(b.user.name.toLowerCase());
       });
     final error = Theme.of(context).colorScheme.error;
+    // A group's chat is its id (MOBILE_INTEGRATION §10).
+    final chat = ref.watch(chatByIdProvider(group.id));
 
     return RefreshIndicator(
       onRefresh: () => ref.refresh(groupProvider(widget.groupId).future),
@@ -330,6 +334,8 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
               leading: Icon(Icons.campaign_outlined),
               title: Text('Only admins can send messages'),
             ),
+          if (chat != null && !chat.isSystem)
+            DisappearingMessagesTile(chat: chat),
           const Divider(),
           // A group's chat is its id (MOBILE_INTEGRATION §10).
           ChatMediaSection(

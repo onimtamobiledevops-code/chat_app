@@ -1,4 +1,5 @@
 import 'package:chat_app/core/network/api_client.dart';
+import 'package:clock/clock.dart';
 import 'package:chat_app/core/utils/ids.dart';
 import 'package:chat_app/data/models/call_key.dart';
 import 'package:chat_app/data/models/models.dart';
@@ -243,10 +244,17 @@ class DummyChatRepository implements ChatRepository {
     await Future.delayed(_latency);
     return [
       for (final chat in _chats.values)
-        chat.copyWith(
-          isBlocked: !chat.isGroup && blocked.contains(chat.user.id),
-        ),
+        _withoutExpired(
+          chat,
+        ).copyWith(isBlocked: !chat.isGroup && blocked.contains(chat.user.id)),
     ];
+  }
+
+  /// A last message that disappeared is the last no more.
+  Chat _withoutExpired(Chat chat) {
+    if (!(chat.lastMessage?.hasExpired ?? false)) return chat;
+    final left = _live(chat.id).lastOrNull;
+    return chat.copyWith(lastMessage: left, dropLastMessage: left == null);
   }
 
   /// Who the user blocked, by id: see [FakeBlocks].
@@ -267,10 +275,17 @@ class DummyChatRepository implements ChatRepository {
   /// How many messages a page has; `null` for all of them in one.
   int? pageSize;
 
+  /// The messages of [chatId] the server still gives: not those that
+  /// disappeared.
+  List<Message> _live(String chatId) => [
+    for (final m in _messages[chatId] ?? const <Message>[])
+      if (!m.hasExpired) m,
+  ];
+
   @override
   Future<MessagePage> fetchMessages(String chatId, {int? before}) async {
     final all = [
-      for (final m in _messages[chatId] ?? const <Message>[])
+      for (final m in _live(chatId))
         if (before == null || (m.cursor ?? 0) < before) m,
     ];
     final size = pageSize;
@@ -291,7 +306,7 @@ class DummyChatRepository implements ChatRepository {
 
   @override
   Future<List<Message>> fetchNewer(String chatId, int after) async => [
-    for (final message in _messages[chatId] ?? const <Message>[])
+    for (final message in _live(chatId))
       if ((message.cursor ?? 0) > after) message,
   ];
 
@@ -343,7 +358,7 @@ class DummyChatRepository implements ChatRepository {
       _find(chatId, messageId);
 
   Message? _find(String chatId, String messageId) {
-    for (final message in _messages[chatId] ?? const <Message>[]) {
+    for (final message in _live(chatId)) {
       if (message.id == messageId) return message;
     }
     return null;
@@ -387,10 +402,14 @@ class DummyChatRepository implements ChatRepository {
     final cursor = [
       for (final m in _messages[chatId] ?? const <Message>[]) m.cursor ?? 0,
     ].fold(0, (a, b) => a > b ? a : b);
+    final timer = _chats[chatId]?.disappearingSeconds ?? 0;
     final done = message.copyWith(
       status: MessageStatus.sent,
       time: DateTime.now(),
       cursor: cursor + 1,
+      // As the server sets it.
+      expiresAt: clock.now().add(Duration(seconds: timer)),
+      dropExpiry: timer == 0,
     );
     final sent = message.viewOnce == null ? done : done.sealed();
     _messages.putIfAbsent(chatId, () => []).add(sent);
@@ -739,6 +758,54 @@ class DummyChatRepository implements ChatRepository {
     starred[chatId]?.remove(messageId);
     pinned[chatId]?.remove(messageId);
   }
+
+  /// Each disappearing messages timer set, by chat.
+  final timersSet = <(String, Disappearing)>[];
+
+  /// Thrown by [setDisappearing], e.g. a 403 for a group's member.
+  ApiException? refuseTimer;
+
+  @override
+  Future<int> setDisappearing(String chatId, Disappearing timer) async {
+    timersSet.add((chatId, timer));
+    await Future.delayed(_latency);
+    if (refuseTimer case final refused?) throw refused;
+    final seconds = timer.duration.inSeconds;
+    for (final chats in [_chats, _hidden]) {
+      final chat = chats[chatId];
+      if (chat == null || chat.disappearingSeconds == seconds) continue;
+      final line = Message(
+        id: newUuid(),
+        text: timer.isOn
+            ? 'You turned on disappearing messages. New messages will '
+                  'disappear from this chat after ${timer.label}.'
+            : 'You turned off disappearing messages.',
+        time: DateTime.now(),
+        isMe: true,
+        kind: MessageKind.system,
+        systemEvent: 'disappearing_changed',
+        cursor:
+            [
+              for (final m in _messages[chatId] ?? const <Message>[])
+                m.cursor ?? 0,
+            ].fold(0, (a, b) => a > b ? a : b) +
+            1,
+      );
+      _messages.putIfAbsent(chatId, () => []).add(line);
+      chats[chatId] = chat.copyWith(
+        disappearingSeconds: seconds,
+        lastMessage: line,
+      );
+    }
+    return seconds;
+  }
+
+  /// The messages [forgetLocally] forgot, in order.
+  final forgotten = <String>[];
+
+  @override
+  Future<void> forgetLocally(String messageId) async =>
+      forgotten.add(messageId);
 
   /// Each mute asked for, by chat, and each unmute (`null`).
   final mutes = <(String, MuteFor?)>[];

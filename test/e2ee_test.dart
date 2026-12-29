@@ -12,6 +12,7 @@ import 'package:chat_app/data/repositories/devices_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/conversation/providers/conversation_provider.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -26,6 +27,10 @@ class FakeServer {
 
   /// The next send answers `409 device_mismatch` once.
   bool mismatchOnce = false;
+
+  /// The chat's disappearing messages timer: messages sent get an
+  /// `expiresAt`.
+  int disappearingSeconds = 0;
   int sendAttempts = 0;
 
   static const chatId = '6f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e';
@@ -193,6 +198,12 @@ class FakeServer {
         for (final user in [alice, bob]) {
           expect(sealedFor[user]!['keyVersion'], history[user]!.current);
         }
+        final expiresAt = disappearingSeconds > 0
+            ? DateTime.now()
+                  .add(Duration(seconds: disappearingSeconds))
+                  .toUtc()
+                  .toIso8601String()
+            : null;
         messages.add({
           'messageId': json['messageId'],
           'senderId': userId,
@@ -203,6 +214,7 @@ class FakeServer {
           'mentions': ?json['mentions'],
           'replyToMessageId': ?json['replyToMessageId'],
           if (json['viewOnce'] == true) 'viewOnce': true,
+          'expiresAt': expiresAt,
         });
         return (
           200,
@@ -211,6 +223,7 @@ class FakeServer {
             'messageId': json['messageId'],
             'id': messages.length,
             'timestamp': DateTime.now().toIso8601String(),
+            'expiresAt': expiresAt,
           },
         );
     }
@@ -936,6 +949,96 @@ void main() {
     final last = server.messages.length - 1;
     expect(last, 1);
     expect(await _read(bobPhone, server, last, bob), {'text': 'So lovely!'});
+  });
+
+  test('a disappearing message is forgotten on each phone when its time '
+      'comes, edited or not, even if its chat is never opened again', () async {
+    final server = FakeServer()..disappearingSeconds = 3600;
+    final alicePhone = _phone(server, alice);
+    final bobPhone = _phone(server, bob);
+    for (final (phone, user, code) in [
+      (alicePhone, alice, aliceCode),
+      (bobPhone, bob, bobCode),
+    ]) {
+      await phone.bootstrap(_account(user));
+      await phone.setUpHistory(_account(user), code);
+    }
+    ChatWBeeChatRepository chatsOf(String user, E2eeRepository phone) {
+      final api = server.clientFor(user);
+      return ChatWBeeChatRepository(
+        api: api,
+        e2ee: phone,
+        attachments: AttachmentRepository(api),
+        account: () => _account(user),
+      );
+    }
+
+    final alices = chatsOf(alice, alicePhone);
+    final bobs = chatsOf(bob, bobPhone);
+    const soon = 'a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d';
+    final sent = await alices.send(
+      FakeServer.chatId,
+      Message(
+        id: soon,
+        text: 'Gone in an hour',
+        time: DateTime.now(),
+        isMe: true,
+      ),
+    );
+    // As the server says.
+    final expiresAt = sent.expiresAt!;
+    expect(
+      expiresAt.difference(DateTime.now()).inMinutes,
+      inInclusiveRange(59, 60),
+    );
+    final received = await bobs.fetchMessage(FakeServer.chatId, soon);
+    expect(received?.text, 'Gone in an hour');
+    expect(received?.expiresAt?.isAtSameMomentAs(expiresAt), isTrue);
+    for (final phone in [alicePhone, bobPhone]) {
+      expect((await phone.nextExpiry())?.isAtSameMomentAs(expiresAt), isTrue);
+      expect(await phone.forgetExpired(), isEmpty);
+    }
+
+    // An edit doesn't make it stay; the time is kept out of the payload.
+    await alices.edit(FakeServer.chatId, sent, 'Gone soon');
+    expect(await alicePhone.payloadOf(soon), {'text': 'Gone soon'});
+    expect(
+      (await alicePhone.nextExpiry())?.isAtSameMomentAs(expiresAt),
+      isTrue,
+    );
+
+    // Sent before the timer: it stays.
+    server.disappearingSeconds = 0;
+    const stays = 'b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e';
+    final kept = await alices.send(
+      FakeServer.chatId,
+      Message(
+        id: stays,
+        text: 'Here to stay',
+        time: DateTime.now(),
+        isMe: true,
+      ),
+    );
+    expect(kept.expiresAt, isNull);
+    await bobs.fetchMessage(FakeServer.chatId, stays);
+
+    final later = DateTime.now().add(const Duration(hours: 2));
+    for (final phone in [alicePhone, bobPhone]) {
+      await withClock(Clock.fixed(later), () async {
+        expect(await phone.forgetExpired(), [
+          (messageId: soon, chatId: FakeServer.chatId),
+        ]);
+      });
+      expect(await phone.payloadOf(soon), isNull);
+      expect(await phone.payloadOf(stays), isNotNull);
+      expect(await phone.nextExpiry(), isNull);
+    }
+
+    // A guess from a push is put right when the message is read.
+    await bobPhone.noteExpiry(stays, DateTime.now());
+    expect(await bobPhone.nextExpiry(), isNotNull);
+    await bobs.fetchMessage(FakeServer.chatId, stays);
+    expect(await bobPhone.nextExpiry(), isNull);
   });
 
   test("each phone remembers which chat a message is in, to forget a "

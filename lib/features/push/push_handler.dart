@@ -293,6 +293,14 @@ Future<void> _notify(Ref ref, PushEvent event) async {
       return;
     }
     await ref.read(messageNotificationsProvider).show(notice);
+    // Its text and notification go when it disappears, even if the chat
+    // isn't opened (MOBILE_INTEGRATION §7 "Disappearing messages").
+    final expiresAt = push.expiresAfter(chat?.disappearingSeconds ?? 0);
+    if (expiresAt != null) {
+      await ref
+          .read(e2eeRepositoryProvider)
+          .noteExpiry(push.messageId, expiresAt);
+    }
   } on Object catch (e) {
     debugPrint('Message notification not shown: $e');
   }

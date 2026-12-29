@@ -1048,6 +1048,11 @@ class Message {
   /// once sent, it's [MessageKind.viewOnce] like any other.
   final ViewOnce? viewOnce;
 
+  /// Sent while the chat's disappearing messages were on: it goes for
+  /// everyone at this time (MOBILE_INTEGRATION §7 "Disappearing
+  /// messages"). `null` stays.
+  final DateTime? expiresAt;
+
   const Message({
     required this.id,
     required this.text,
@@ -1070,7 +1075,14 @@ class Message {
     this.systemEvent,
     this.callKey,
     this.viewOnce,
+    this.expiresAt,
   });
+
+  /// Its disappearing time has come: shown no more, and forgotten.
+  bool get hasExpired {
+    final at = expiresAt;
+    return at != null && !at.isAfter(clock.now());
+  }
 
   /// Whether [userId] is named with "@".
   bool mentionsUser(String? userId) =>
@@ -1114,6 +1126,7 @@ class Message {
     isForwarded: isForwarded,
     reactions: reactions,
     viewOnce: viewOnce ?? const ViewOnce(),
+    expiresAt: expiresAt,
   );
 
   /// The server has it, but it hasn't reached anyone's device yet.
@@ -1184,6 +1197,8 @@ class Message {
     MessageLink? link,
     bool dropLink = false,
     ViewOnce? viewOnce,
+    DateTime? expiresAt,
+    bool dropExpiry = false,
   }) => Message(
     id: id,
     text: text ?? this.text,
@@ -1206,6 +1221,7 @@ class Message {
     systemEvent: systemEvent,
     callKey: callKey,
     viewOnce: viewOnce ?? this.viewOnce,
+    expiresAt: dropExpiry ? null : expiresAt ?? this.expiresAt,
   );
 }
 
@@ -1266,6 +1282,40 @@ enum MuteFor {
   DateTime? endsAfter(DateTime now) {
     final duration = this.duration;
     return duration == null ? null : now.add(duration);
+  }
+}
+
+/// How long a chat's new messages last before they go for everyone
+/// (`POST /chats/{chatId}/disappearing`, MOBILE_INTEGRATION §7
+/// "Disappearing messages").
+enum Disappearing {
+  off('off', 'Off', Duration.zero),
+  day('24h', '24 hours', Duration(hours: 24)),
+  week('7d', '7 days', Duration(days: 7)),
+  ninetyDays('90d', '90 days', Duration(days: 90));
+
+  const Disappearing(this.id, this.label, this.duration);
+
+  /// As the API takes it.
+  final String id;
+  final String label;
+  final Duration duration;
+
+  bool get isOn => this != off;
+
+  /// A chat's `disappearingSeconds`. A time the app doesn't offer is
+  /// still on, shown as the nearest it does.
+  static Disappearing ofSeconds(int seconds) {
+    if (seconds <= 0) return off;
+    return values
+        .where((timer) => timer.isOn)
+        .reduce(
+          (best, timer) =>
+              (timer.duration.inSeconds - seconds).abs() <
+                  (best.duration.inSeconds - seconds).abs()
+              ? timer
+              : best,
+        );
   }
 }
 
@@ -1370,6 +1420,11 @@ class Chat {
   /// calls. It doesn't say when the other person blocked the user.
   final bool isBlocked;
 
+  /// How long new messages last, in seconds; 0 when they stay
+  /// (MOBILE_INTEGRATION §7 "Disappearing messages"). Shown as a timer by
+  /// the chat's name.
+  final int disappearingSeconds;
+
   const Chat({
     required this.id,
     required this.user,
@@ -1388,7 +1443,14 @@ class Chat {
     this.mutedUntil,
     this.isSystem = false,
     this.isBlocked = false,
+    this.disappearingSeconds = 0,
   });
+
+  /// New messages in it disappear after a while.
+  bool get isDisappearing => disappearingSeconds > 0;
+
+  /// The timer, as the info screen offers it.
+  Disappearing get disappearing => Disappearing.ofSeconds(disappearingSeconds);
 
   /// "Delete chat" clears the user's copy: one-to-one chats and the
   /// ChatWBee chat only. A group is left with "Exit group" instead.
@@ -1414,19 +1476,22 @@ class Chat {
   bool get canSend => !isSystem && (!isGroup || !adminOnlyMessaging || isAdmin);
 
   /// Another [lastMessage] is newer than the [lastReaction], which goes.
+  /// With [dropLastMessage] it shows none, e.g. as it disappeared.
   Chat copyWith({
     Message? lastMessage,
+    bool dropLastMessage = false,
     LastReaction? lastReaction,
     int? unreadCount,
     bool? isPinned,
     bool? isFavourite,
     bool? isTyping,
     bool? isBlocked,
+    int? disappearingSeconds,
   }) => Chat(
     id: id,
     user: user,
     isGroup: isGroup,
-    lastMessage: lastMessage ?? this.lastMessage,
+    lastMessage: dropLastMessage ? null : lastMessage ?? this.lastMessage,
     lastReaction:
         lastReaction ??
         (lastMessage == null || lastMessage.id == this.lastMessage?.id
@@ -1444,6 +1509,7 @@ class Chat {
     mutedUntil: mutedUntil,
     isSystem: isSystem,
     isBlocked: isBlocked ?? this.isBlocked,
+    disappearingSeconds: disappearingSeconds ?? this.disappearingSeconds,
   );
 
   /// Muted [until] a time, or until unmuted; or not muted.
@@ -1465,6 +1531,7 @@ class Chat {
     mutedUntil: muted ? until : null,
     isSystem: isSystem,
     isBlocked: isBlocked,
+    disappearingSeconds: disappearingSeconds,
   );
 }
 

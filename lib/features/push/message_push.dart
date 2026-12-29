@@ -33,6 +33,10 @@ class MessagePush {
   /// what it is (MOBILE_INTEGRATION §8 "View once").
   final bool viewOnce;
 
+  /// When it disappears, if the push says (MOBILE_INTEGRATION §7
+  /// "Disappearing messages").
+  final DateTime? expiresAt;
+
   const MessagePush({
     required this.chatId,
     required this.messageId,
@@ -44,7 +48,16 @@ class MessagePush {
     this.isGroup = false,
     this.envelope,
     this.viewOnce = false,
+    this.expiresAt,
   });
+
+  /// When it disappears: as the push says, else as long after it was sent
+  /// as its chat's timer says, if the chat has one.
+  DateTime? expiresAfter(int disappearingSeconds) =>
+      expiresAt ??
+      (disappearingSeconds > 0
+          ? time.add(Duration(seconds: disappearingSeconds))
+          : null);
 
   static MessagePush? from(PushEvent event) {
     final data = event.data;
@@ -74,6 +87,7 @@ class MessagePush {
           ? null
           : {'type': type, 'content': content},
       viewOnce: data['viewOnce'] == 'true',
+      expiresAt: DateTime.tryParse(data['expiresAt'] ?? '')?.toLocal(),
     );
   }
 
@@ -194,6 +208,8 @@ Future<void> handleBackgroundMessagePush(PushEvent event) async {
     // The server takes no requests from a locked app, so nothing is
     // fetched: what the push carries is all there is.
     final notice = await push.notice(e2ee, account);
+    final expiresAt = push.expiresAt;
+    if (expiresAt != null) await e2ee.noteExpiry(push.messageId, expiresAt);
     await e2ee.flush();
     return notice;
   });

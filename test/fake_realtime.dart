@@ -125,7 +125,15 @@ class FakeMessageNotifications extends MessageNotifications {
   }) async => announced.add((chatId: chatId, title: title, body: body));
 
   @override
-  Future<void> cancel(String chatId) async => cancelled.add(chatId);
+  Future<void> cancel(String chatId, {bool announcements = true}) async =>
+      cancelled.add(chatId);
+
+  /// Chats whose messages disappeared, with them: "chat message,message".
+  final forgotten = <String>[];
+
+  @override
+  Future<void> forget(String chatId, Iterable<String> messageIds) async =>
+      forgotten.add('$chatId ${(messageIds.toList()..sort()).join(',')}');
 
   @override
   Future<String?> launchedFrom() async {

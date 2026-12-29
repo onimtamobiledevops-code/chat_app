@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
@@ -173,7 +174,20 @@ class SentMessage {
   final int? cursor;
   final DateTime time;
 
-  const SentMessage(this.messageId, this.cursor, this.time);
+  /// When it disappears, if the server said: see [saysExpiry].
+  final DateTime? expiresAt;
+
+  /// The server's answer had `expiresAt`, even `null`: it knows best
+  /// whether the chat's disappearing messages are on.
+  final bool saysExpiry;
+
+  const SentMessage(
+    this.messageId,
+    this.cursor,
+    this.time, {
+    this.expiresAt,
+    this.saysExpiry = false,
+  });
 }
 
 /// End-to-end encryption (MOBILE_INTEGRATION §5): this device's Signal keys,
@@ -866,11 +880,18 @@ class E2eeRepository {
     if (!viewOnce) {
       (await _openCache())[messageId] = {...payload, _chatKey: chatId};
     }
+    final said = body['message'] is Map
+        ? (body['message'] as Map).cast<String, dynamic>()
+        : body;
     return SentMessage(
       body['messageId'] as String? ?? messageId,
       (body['id'] as num?)?.toInt(),
       DateTime.tryParse(body['timestamp'] as String? ?? '')?.toLocal() ??
           DateTime.now(),
+      expiresAt: DateTime.tryParse(
+        said['expiresAt'] as String? ?? '',
+      )?.toLocal(),
+      saysExpiry: said.containsKey('expiresAt'),
     );
   });
 
@@ -893,11 +914,13 @@ class E2eeRepository {
       ),
     );
     // The server's copy has a new `editedAt`: until it's read back, this
-    // is the newest text.
-    (await _openCache())[messageId] = {
+    // is the newest text. It still disappears when it would have.
+    final cache = await _openCache();
+    cache[messageId] = {
       ...payload,
       _editedAtKey: _editedHere,
       _chatKey: chatId,
+      _expiresKey: ?cache[messageId]?[_expiresKey],
     };
   });
 
@@ -1362,6 +1385,7 @@ class E2eeRepository {
               ...json,
               _editedAtKey: ?editedAt,
               _chatKey: chatId,
+              _expiresKey: ?cached?[_expiresKey],
             };
           }
         }
@@ -1421,6 +1445,58 @@ class E2eeRepository {
     );
   });
 
+  /// Notes when a remembered message disappears (MOBILE_INTEGRATION §7
+  /// "Disappearing messages"), for [forgetExpired] to forget it then, even
+  /// if its chat is never opened again; `null` if it stays after all.
+  /// Nothing for one this device doesn't remember.
+  Future<void> noteExpiry(String messageId, DateTime? at) =>
+      _queue.run(() async {
+        final cache = await _openCache();
+        final cached = cache[messageId];
+        final when = at?.toUtc().toIso8601String();
+        if (cached == null || cached[_expiresKey] == when) return;
+        cache[messageId] = {...cached}
+          ..remove(_expiresKey)
+          ..addAll({_expiresKey: ?when});
+        if (at != null) _expiriesNoted.add(at);
+      });
+
+  /// The times [noteExpiry] notes, for whoever forgets them then.
+  Stream<DateTime> get expiriesNoted => _expiriesNoted.stream;
+  final _expiriesNoted = StreamController<DateTime>.broadcast();
+
+  /// Forgets the remembered messages whose time to disappear has come.
+  /// Returns them with their chats, for their files and notifications to
+  /// go as well.
+  Future<List<({String messageId, String? chatId})>> forgetExpired() =>
+      _queue.run(() async {
+        final now = clock.now();
+        final chats = <String, String?>{};
+        final gone = (await _openCache()).removeWhere((id, payload) {
+          final at = _expiryOf(payload);
+          if (at == null || at.isAfter(now)) return false;
+          chats[id] = payload[_chatKey] as String?;
+          return true;
+        });
+        return [for (final id in gone) (messageId: id, chatId: chats[id])];
+      });
+
+  /// When the next remembered message disappears, if any does.
+  Future<DateTime?> nextExpiry() => _queue.run(() async {
+    DateTime? next;
+    for (final payload in (await _openCache()).payloads) {
+      final at = _expiryOf(payload);
+      if (at != null && (next == null || at.isBefore(next))) next = at;
+    }
+    return next;
+  });
+
+  static DateTime? _expiryOf(Map<String, dynamic> cached) =>
+      DateTime.tryParse(cached[_expiresKey] as String? ?? '');
+
+  /// When a remembered message disappears.
+  static const _expiresKey = r'$expires';
+
   /// Which edit a remembered payload is from.
   static const _editedAtKey = r'$editedAt';
 
@@ -1433,7 +1509,8 @@ class E2eeRepository {
   static Map<String, dynamic> _withoutVersion(Map<String, dynamic> cached) =>
       {...cached}
         ..remove(_editedAtKey)
-        ..remove(_chatKey);
+        ..remove(_chatKey)
+        ..remove(_expiresKey);
 
   static Future<Uint8List?> _openEnvelope(
     E2eeStore store,

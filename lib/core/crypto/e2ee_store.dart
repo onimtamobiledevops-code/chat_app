@@ -460,6 +460,9 @@ class MessageCache {
 
   Map<String, dynamic>? operator [](String messageId) => _payloads[messageId];
 
+  /// Everything remembered, e.g. to find what disappears next.
+  Iterable<Map<String, dynamic>> get payloads => _payloads.values;
+
   void operator []=(String messageId, Map<String, dynamic> payload) {
     _payloads[messageId] = payload;
     _scheduleSave();

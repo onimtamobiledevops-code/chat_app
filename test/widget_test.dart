@@ -39,6 +39,7 @@ import 'package:chat_app/features/conversation/providers/message_marks_provider.
 import 'package:chat_app/features/conversation/view/chat_media_screen.dart';
 import 'package:chat_app/features/conversation/view/chat_screen.dart';
 import 'package:chat_app/features/conversation/view/contact_info_screen.dart';
+import 'package:chat_app/features/conversation/view/disappearing_messages_screen.dart';
 import 'package:chat_app/features/conversation/view/forward_screen.dart';
 import 'package:chat_app/features/conversation/view/media_preview_screen.dart';
 import 'package:chat_app/features/conversation/view/photo_gallery_screen.dart';
@@ -68,6 +69,7 @@ import 'package:chat_app/features/status/providers/statuses_provider.dart';
 import 'package:chat_app/features/status/view/status_screen.dart';
 import 'package:chat_app/features/status/view/status_style.dart';
 import 'package:chat_app/features/status/view/status_viewer_screen.dart';
+import 'package:chat_app/core/notifications/delivered_notifications.dart';
 import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/features/push/push_handler.dart';
@@ -502,6 +504,24 @@ ApiClient _realtimeApi() => ApiClient(
     ),
   ),
 );
+
+/// The notifications iOS showed itself, for the app to remove.
+class _ShownByPhone extends DeliveredNotifications {
+  _ShownByPhone(this.notices);
+
+  final List<DeliveredNotice> notices;
+  final removed = <String>[];
+
+  @override
+  Future<List<DeliveredNotice>> list() async => [...notices];
+
+  @override
+  Future<void> remove(Iterable<String> ids) async {
+    final gone = ids.toSet();
+    removed.addAll(gone);
+    notices.removeWhere((notice) => gone.contains(notice.id));
+  }
+}
 
 /// Chats that can't be sent to the first [failing] times.
 class _FlakyChats extends DummyChatRepository {
@@ -7045,6 +7065,314 @@ void main() {
       expect(auth.locks, 0);
       expect(find.text('Message d'), findsOneWidget);
       expect(chats.read['k'], ['c', 'd']);
+    });
+  });
+
+  group('disappearing messages (MOBILE_INTEGRATION §7)', () {
+    const amali = User(id: '+94770000061', name: 'Amali Fernando');
+    final timer = find.byKey(const ValueKey('disappearing-timer'));
+    Finder tileOf(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
+    Finder said(String text) => find.textContaining(text, findRichText: true);
+
+    testWidgets('a message goes when its time comes, without waiting for '
+        'the server: from the chat, from the list, and from this phone', (
+      tester,
+    ) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali, disappearingSeconds: 86400), [
+          Message(
+            id: 'old',
+            text: 'From before the timer',
+            time: DateTime.now().subtract(const Duration(hours: 3)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 1,
+          ),
+          Message(
+            id: 'soon',
+            text: 'Gone in ten minutes',
+            time: DateTime.now().subtract(const Duration(hours: 1)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 2,
+            expiresAt: clock.now().add(const Duration(minutes: 10)),
+          ),
+        ]);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      // The timer by its name, and no other chat's.
+      expect(timer, findsOneWidget);
+      expect(
+        find.descendant(of: tileOf(amali.name), matching: timer),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: tileOf(amali.name),
+          matching: said('Gone in ten minutes'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: timer),
+        findsOneWidget,
+      );
+      expect(said('Gone in ten minutes'), findsOneWidget);
+      expect(said('From before the timer'), findsOneWidget);
+
+      await tester.pump(const Duration(minutes: 10));
+      await tester.pump();
+      expect(said('Gone in ten minutes'), findsNothing);
+      expect(said('From before the timer'), findsOneWidget);
+      expect(chats.forgotten, ['soon']);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: tileOf(amali.name),
+          matching: said('Gone in ten minutes'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: tileOf(amali.name),
+          matching: said('From before the timer'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets("on the chat list, a last message goes at once, with its "
+        'notification', (tester) async {
+      final expiresAt = clock.now().add(const Duration(minutes: 1));
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali, disappearingSeconds: 86400), [
+          Message(
+            id: 'soon',
+            text: 'Gone in a minute',
+            time: DateTime.now(),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 1,
+            expiresAt: expiresAt,
+          ),
+        ]);
+      final notifications = FakeMessageNotifications();
+      await _pumpApp(tester, chats: chats, notifications: notifications);
+      await _login(tester);
+      expect(said('Gone in a minute'), findsOneWidget);
+      final asked = chats.listsAsked;
+
+      // Just then: before the server could answer.
+      await tester.pump(expiresAt.difference(clock.now()));
+      expect(said('Gone in a minute'), findsNothing);
+      expect(notifications.forgotten, ['a soon']);
+      // And the server says what's last now.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(chats.listsAsked, greaterThan(asked));
+      expect(find.text(amali.name), findsOneWidget);
+    });
+
+    testWidgets('turned on from Contact info: the server is asked, its line '
+        'shows, and messages sent then disappear too', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now().subtract(const Duration(minutes: 9)),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 1,
+          ),
+        ]);
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      expect(timer, findsNothing);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text(amali.name),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const ValueKey('disappearing-messages'));
+      await tester.scrollUntilVisible(
+        tile.hitTestable(),
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(
+        find.descendant(of: tile, matching: find.text('Off')),
+        findsOneWidget,
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byType(DisappearingMessagesScreen), findsOneWidget);
+      expect(said('Anyone in the chat can change this.'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('timer-24h')));
+      await tester.pump();
+      // Busy until the server agrees.
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(chats.timersSet, [('a', Disappearing.day)]);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        tester
+            .widget<RadioGroup<Disappearing>>(
+              find.byType(RadioGroup<Disappearing>),
+            )
+            .groupValue,
+        Disappearing.day,
+      );
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: tile, matching: find.text('24 hours')),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(said('You turned on disappearing messages.'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: timer),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.byType(TextField), 'Timed');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      final sent = chats.given.last;
+      expect(sent.text, 'Timed');
+      expect(
+        sent.expiresAt!.difference(clock.now()).inMinutes,
+        inInclusiveRange(24 * 60 - 1, 24 * 60),
+      );
+      expect(said('Timed'), findsOneWidget);
+    });
+
+    testWidgets('iOS: what the phone showed itself while the app was away '
+        "goes after its chat's timer, once the chats are listed", (
+      tester,
+    ) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali, disappearingSeconds: 86400), [
+          Message(
+            id: 'hi',
+            text: 'Hi',
+            time: DateTime.now(),
+            isMe: false,
+            senderId: amali.id,
+            cursor: 1,
+          ),
+        ]);
+      DeliveredNotice shownAt(String id, String chatId, Duration ago) =>
+          DeliveredNotice(
+            id: id,
+            action: 'new_message',
+            chatId: chatId,
+            messageId: id,
+            sentAt: clock.now().subtract(ago),
+          );
+      final shown = _ShownByPhone([
+        shownAt('late', 'a', const Duration(hours: 25)),
+        shownAt('soon', 'a', const Duration(hours: 1)),
+        // Kasun's chat has no timer.
+        shownAt('stays', 'c2', const Duration(days: 3)),
+      ]);
+      await _pumpApp(
+        tester,
+        chats: chats,
+        overrides: [deliveredNotificationsProvider.overrideWithValue(shown)],
+      );
+      // Before the chats are listed, the timers aren't known.
+      expect(shown.removed, isEmpty);
+      await _login(tester);
+      expect(shown.removed, ['late']);
+      expect([for (final n in shown.notices) n.id], ['soon', 'stays']);
+    });
+
+    testWidgets("in a group, an admin is told the server's no; a member "
+        'only sees it', (tester) async {
+      final chats = DummyChatRepository(DummyChatSource())
+        ..serve(
+          const Chat(
+            id: 'm',
+            user: User(id: 'm', name: 'Kandy trip'),
+            isGroup: true,
+            disappearingSeconds: 604800,
+          ),
+          [
+            Message(
+              id: 'g1',
+              text: 'Leaving at six',
+              time: DateTime.now(),
+              isMe: false,
+              senderId: amali.id,
+              cursor: 1,
+            ),
+          ],
+        );
+      await _pumpApp(tester, chats: chats, groups: _FakeGroups(chats));
+      await _login(tester);
+      // Team Ballys: the user is its admin.
+      await tester.tap(find.text('Team Ballys').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Team Ballys').last); // the header
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const ValueKey('disappearing-messages'));
+      expect(tile, findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(said('Only group admins can change this.'), findsOneWidget);
+      chats.refuseTimer = const ApiException('Forbidden', statusCode: 403);
+      await tester.tap(find.byKey(const ValueKey('timer-7d')));
+      await tester.pumpAndSettle();
+      expect(chats.timersSet, [('c6', Disappearing.week)]);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('Only group admins can change this.'),
+        ),
+        findsOneWidget,
+      );
+      RadioGroup<Disappearing> radios() =>
+          tester.widget(find.byType(RadioGroup<Disappearing>));
+      expect(radios().groupValue, Disappearing.off);
+
+      // A member of Kandy trip.
+      Navigator.of(
+        tester.element(find.byType(DisappearingMessagesScreen)),
+      ).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const DisappearingMessagesScreen(chatId: 'm'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(radios().groupValue, Disappearing.week);
+      await tester.tap(find.byKey(const ValueKey('timer-off')));
+      await tester.pumpAndSettle();
+      expect(chats.timersSet, hasLength(1));
+      expect(
+        tester
+            .widget<RadioListTile<Disappearing>>(
+              find.byKey(const ValueKey('timer-off')),
+            )
+            .enabled,
+        isFalse,
+      );
     });
   });
 

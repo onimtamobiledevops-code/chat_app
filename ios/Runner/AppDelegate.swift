@@ -45,6 +45,9 @@ import livekit_client
     if let registrar = registrar(forPlugin: "ChatWBeeScreenSecurity") {
       listenForScreenCapture(on: registrar.messenger())
     }
+    if let registrar = registrar(forPlugin: "ChatWBeeDeliveredNotifications") {
+      Self.listenForDeliveredNotifications(on: registrar.messenger())
+    }
 
     // Incoming calls ring through CallKit from PushKit (VoIP) pushes, even
     // when the app is closed (MOBILE_INTEGRATION §11–12).
@@ -152,6 +155,63 @@ import livekit_client
     root.addSublayer(field.layer)
     secure.addSublayer(window.layer)
     screenGuard = field
+  }
+
+  /// The notifications iOS showed itself for pushes while the app was away
+  /// (NotificationService opened the messages), which the app's own
+  /// plugin can't see: so they go when their chat is opened, or their
+  /// message disappears (MOBILE_INTEGRATION §7 "Disappearing messages").
+  private static func listenForDeliveredNotifications(on messenger: FlutterBinaryMessenger) {
+    FlutterMethodChannel(name: "chatwbee/delivered_notifications", binaryMessenger: messenger)
+      .setMethodCallHandler { call, result in
+        let center = UNUserNotificationCenter.current()
+        switch call.method {
+        case "list":
+          center.getDeliveredNotifications { delivered in
+            let pushes = delivered.compactMap(Self.describe)
+            DispatchQueue.main.async { result(pushes) }
+          }
+        case "remove":
+          center.removeDeliveredNotifications(withIdentifiers: call.arguments as? [String] ?? [])
+          result(nil)
+        default: result(FlutterMethodNotImplemented)
+        }
+      }
+  }
+
+  /// A push's notification, as the app needs it: `nil` for the app's own,
+  /// which aren't pushes. A push's fields are in `Details`, a JSON string,
+  /// and some at the top level too (MOBILE_INTEGRATION §12).
+  private static func describe(_ notification: UNNotification) -> [String: Any]? {
+    let request = notification.request
+    let info = request.content.userInfo
+    var details: [String: Any] = [:]
+    if let json = info["Details"] as? String, let data = json.data(using: .utf8),
+      let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    {
+      details = parsed
+    }
+    func field(_ key: String) -> String? {
+      guard let value = details[key] ?? info[key] else { return nil }
+      let text = "\(value)".trimmingCharacters(in: .whitespacesAndNewlines)
+      return text.isEmpty || text == "<null>" ? nil : text
+    }
+    func orNull(_ value: String?) -> Any {
+      if let value { return value }
+      return NSNull()
+    }
+    guard let action = field("action") else { return nil }
+    let sent = field("timestamp").flatMap { Double($0) }
+    let thread = request.content.threadIdentifier
+    return [
+      "id": request.identifier,
+      "action": action,
+      "chatId": orNull(field("chatId") ?? (thread.isEmpty ? nil : thread)),
+      "messageId": orNull(field("messageId")),
+      // Milliseconds, as the push's `timestamp`.
+      "sentAt": sent ?? notification.date.timeIntervalSince1970 * 1000,
+      "expiresAt": orNull(field("expiresAt")),
+    ]
   }
 
   /// Screen sharing on calls: the Broadcast Upload Extension (ios/ScreenShare)

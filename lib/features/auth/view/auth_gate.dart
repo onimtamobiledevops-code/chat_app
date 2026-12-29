@@ -8,6 +8,7 @@ import '../../../data/models/models.dart';
 import '../../blocks/providers/blocks_provider.dart';
 import '../../calls/providers/call_history_provider.dart';
 import '../../chats/providers/chats_provider.dart';
+import '../../chats/providers/disappearing_provider.dart';
 import '../../contacts/providers/contacts_provider.dart';
 import '../../encryption/view/e2ee_gate.dart';
 import '../../encryption/view/recovery_code_entry_screen.dart';
@@ -68,6 +69,8 @@ class _AuthGateState extends ConsumerState<AuthGate> {
         open ? heartbeat.start() : heartbeat.cancel();
         // Started once the chats show (E2eeGate).
         if (!open) ref.read(contactsSyncProvider).stop();
+        // What disappeared while the app was closed or locked.
+        if (open) unawaited(ref.read(disappearingProvider).sweep());
       },
       fireImmediately: true,
     );
@@ -80,6 +83,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     // Riverpod refuses.
     ref.listenManual(pushHandlerProvider, (_, _) {});
     ref.listenManual(callSignalsProvider, (_, _) {});
+    ref.listenManual(disappearingProvider, (_, _) {});
   }
 
   /// Forgets what the app was told before it was locked or unlocked

@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'delivered_notifications.dart';
+
 /// A new message, as its notification shows it.
 class MessageNotice {
   final String chatId;
@@ -30,12 +32,16 @@ class MessageNotice {
 /// The app's own notifications for new messages (MOBILE_INTEGRATION §12).
 /// On Android message pushes carry no alert: the app decrypts them and
 /// shows them here, one notification per chat with its latest messages.
-/// On iOS the app shows them here while it's open.
+/// On iOS the app shows them here while it's open; while it's away the
+/// phone shows them itself ([DeliveredNotifications]).
 class MessageNotifications {
-  MessageNotifications([FlutterLocalNotificationsPlugin? plugin])
-    : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+  MessageNotifications([
+    FlutterLocalNotificationsPlugin? plugin,
+    this._delivered = const DeliveredNotifications(),
+  ]) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   final FlutterLocalNotificationsPlugin _plugin;
+  final DeliveredNotifications _delivered;
   Future<void>? _ready;
   bool _launchTaken = false;
 
@@ -163,15 +169,37 @@ class MessageNotifications {
     }
   }
 
-  /// The chat was opened: its notifications go.
-  Future<void> cancel(String chatId) async {
+  /// The chat was opened: its notifications go, those the phone showed
+  /// itself on iOS too. Without [announcements], only its messages', e.g.
+  /// as they disappeared.
+  Future<void> cancel(String chatId, {bool announcements = true}) async {
     try {
       await init();
       await _plugin.cancel(id: idFor(chatId));
-      await _plugin.cancel(id: announcementIdFor(chatId));
+      if (announcements) await _plugin.cancel(id: announcementIdFor(chatId));
     } on Object catch (e) {
       debugPrint('Notification not cancelled: $e');
     }
+    await _delivered.removeWhere(
+      (notice) =>
+          notice.chatId == chatId && (announcements || notice.isMessage),
+    );
+  }
+
+  /// [messageIds] of [chatId] disappeared (MOBILE_INTEGRATION §7): the
+  /// chat's notification goes, as it lists them. Of those the phone showed
+  /// itself on iOS, one for each message, only theirs.
+  Future<void> forget(String chatId, Iterable<String> messageIds) async {
+    try {
+      await init();
+      await _plugin.cancel(id: idFor(chatId));
+    } on Object catch (e) {
+      debugPrint('Notification not cancelled: $e');
+    }
+    final gone = messageIds.toSet();
+    await _delivered.removeWhere(
+      (notice) => notice.isMessage && gone.contains(notice.messageId),
+    );
   }
 
   /// The chat whose notification started the app, if one did. Only asked
@@ -198,5 +226,6 @@ class MessageNotifications {
 }
 
 final messageNotificationsProvider = Provider<MessageNotifications>(
-  (ref) => MessageNotifications(),
+  (ref) =>
+      MessageNotifications(null, ref.watch(deliveredNotificationsProvider)),
 );

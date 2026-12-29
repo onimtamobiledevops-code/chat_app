@@ -177,6 +177,16 @@ abstract class ChatRepository {
   /// (`null`: until unmuted).
   Future<DateTime?> mute(String chatId, MuteFor duration);
 
+  /// Turns the chat's disappearing messages on or off, for everyone in it
+  /// (MOBILE_INTEGRATION §7 "Disappearing messages"): only messages sent
+  /// from now on. A group's admins only. Returns the chat's
+  /// `disappearingSeconds` now.
+  Future<int> setDisappearing(String chatId, Disappearing timer);
+
+  /// Forgets what this device kept of a message that disappeared: its text
+  /// and its files.
+  Future<void> forgetLocally(String messageId);
+
   Future<void> unmute(String chatId);
 
   /// Takes the chat off the list until it's unhidden. New messages in it
@@ -280,6 +290,7 @@ class ChatWBeeChatRepository implements ChatRepository {
       mutedUntil: _time(json['mutedUntil']),
       isSystem: isGroup && json['createdBy'] == 'system',
       isBlocked: !isGroup && json['isBlocked'] == true,
+      disappearingSeconds: (json['disappearingSeconds'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -368,6 +379,7 @@ class ChatWBeeChatRepository implements ChatRepository {
     final type = json['type'] as String?;
     final isEdited = json['isEdited'] == true;
     final replyToId = json['replyToMessageId'] as String?;
+    final expiresAt = _time(json['expiresAt']);
     final servedFiles = [
       for (final file in json['attachments'] as List? ?? const [])
         (file as Map).cast<String, dynamic>(),
@@ -423,6 +435,7 @@ class ChatWBeeChatRepository implements ChatRepository {
           ? CallKey.fromPayload(payload)
           : null,
       viewOnce: viewOnce,
+      expiresAt: expiresAt,
     );
 
     // First, as an admin can delete a system message: an announcement.
@@ -471,6 +484,9 @@ class ChatWBeeChatRepository implements ChatRepository {
           ? build(fallback, MessageKind.text)
           : build(Message.lockedText, MessageKind.locked);
     }
+    // To be forgotten then, even if the chat isn't open; a guess made
+    // from a push is put right.
+    if (json.containsKey('expiresAt')) await _e2ee.noteExpiry(id, expiresAt);
     if (CallKey.isIn(payload)) {
       return build(CallKey.text, MessageKind.callKey, payload: payload);
     }
@@ -722,11 +738,24 @@ class ChatWBeeChatRepository implements ChatRepository {
       mentions: [for (final mention in message.mentions) mention.userId],
       viewOnce: viewOnce,
     );
+    // Disappearing: when the server says, else as long after it was sent
+    // as the chat's timer.
+    final lasts = message.expiresAt?.difference(message.time);
+    final expiresAt = sent.saysExpiry
+        ? sent.expiresAt
+        : lasts == null
+        ? null
+        : sent.time.add(lasts);
     final done = message.copyWith(
       status: MessageStatus.sent,
       cursor: sent.cursor,
       time: sent.time,
+      expiresAt: expiresAt,
+      dropExpiry: expiresAt == null,
     );
+    if (expiresAt != null && !viewOnce) {
+      await _e2ee.noteExpiry(message.id, expiresAt);
+    }
     if (!viewOnce) return done;
     // The sender never sees it again (MOBILE_INTEGRATION §8 "View once").
     try {
@@ -869,6 +898,9 @@ class ChatWBeeChatRepository implements ChatRepository {
   }
 
   @override
+  Future<void> forgetLocally(String messageId) => _forgetLocally(messageId);
+
+  @override
   Future<bool> react(String chatId, String messageId, String emoji) async {
     final body = await _api.post(
       '${_messagePath(chatId, messageId)}/react',
@@ -983,6 +1015,18 @@ class ChatWBeeChatRepository implements ChatRepository {
         '/chats/${pathSegment(chatId)}/messages/${pathSegment(messageId)}/'
         '${pinned ? 'pin' : 'unpin'}',
       );
+
+  @override
+  Future<int> setDisappearing(String chatId, Disappearing timer) async {
+    final body = await _api.post(
+      '/chats/${pathSegment(chatId)}/disappearing',
+      body: {'duration': timer.id},
+    );
+    final chat = body['chat'];
+    final said = chat is Map ? chat.cast<String, dynamic>() : body;
+    return (said['disappearingSeconds'] as num?)?.toInt() ??
+        timer.duration.inSeconds;
+  }
 
   @override
   Future<DateTime?> mute(String chatId, MuteFor duration) async {

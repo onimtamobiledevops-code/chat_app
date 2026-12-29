@@ -189,10 +189,29 @@ class MessageBubble extends StatelessWidget {
         color: context.surface.withValues(alpha: 0.9),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Text(
-        message.isCallLine
-            ? '${message.text} · ${formatClock(message.time)}'
-            : message.text,
+      child: Text.rich(
+        TextSpan(
+          children: [
+            // The chat's timer changed (MOBILE_INTEGRATION §7).
+            if (message.systemEvent == 'disappearing_changed')
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 4),
+                  child: Icon(
+                    Icons.timer_outlined,
+                    size: 14,
+                    color: context.subtext,
+                  ),
+                ),
+              ),
+            TextSpan(
+              text: message.isCallLine
+                  ? '${message.text} · ${formatClock(message.time)}'
+                  : message.text,
+            ),
+          ],
+        ),
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12, color: context.subtext),
       ),

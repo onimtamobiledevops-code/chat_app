@@ -11,6 +11,7 @@ import '../../conversation/widgets/view_once.dart';
 import '../../presence/presence.dart';
 import '../../realtime/realtime.dart';
 import '../providers/chats_provider.dart';
+import 'disappearing_icon.dart';
 
 class ChatTile extends ConsumerWidget {
   final Chat chat;
@@ -154,11 +155,18 @@ class ChatTile extends ConsumerWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          chat.user.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                chat.user.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                            if (chat.isDisappearing) const DisappearingIcon(),
+                          ],
                         ),
                       ),
                       Text(
