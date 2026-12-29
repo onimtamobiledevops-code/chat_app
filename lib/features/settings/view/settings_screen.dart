@@ -13,6 +13,7 @@ import '../../auth/widgets/auth_layout.dart';
 import '../../blocks/view/blocked_users_screen.dart';
 import '../../devices/view/linked_devices_screen.dart';
 import '../../encryption/view/recovery_code_setup_screen.dart';
+import '../../privacy/view/privacy_screen.dart';
 import '../../profile/view/profile_screen.dart';
 import 'theme_screen.dart';
 
@@ -90,6 +91,16 @@ class SettingsScreen extends ConsumerWidget {
           _SettingsCard(
             child: Column(
               children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.lock_outline_rounded,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: const Text('Privacy'),
+                  subtitle: const Text('Last seen, typing and read receipts'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => open(const PrivacyScreen()),
+                ),
                 ListTile(
                   leading: Icon(
                     Icons.devices_rounded,

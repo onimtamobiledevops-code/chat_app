@@ -8,7 +8,9 @@ import '../../core/network/api_client.dart';
 import '../../core/notifications/push_notification_service.dart';
 import '../../core/realtime/realtime_source.dart';
 import '../../data/models/models.dart';
+import '../../data/repositories/privacy_repository.dart';
 import '../auth/providers/auth_provider.dart';
+import '../privacy/providers/privacy_provider.dart';
 
 /// Someone typing in a chat: their user id (phone number) and name.
 typedef Typist = ({String id, String name});
@@ -286,13 +288,17 @@ final realtimeProvider = FutureProvider<Realtime?>((ref) async {
 
 const retryAfter = Duration(minutes: 1);
 
-/// Who's typing in a chat now, besides the user.
+/// Who's typing in a chat now, besides the user. Nobody while the user
+/// hides their own typing (MOBILE_INTEGRATION §7 "Privacy settings").
 final typingProvider = StreamProvider.autoDispose.family<List<Typist>, String>((
   ref,
   chatId,
 ) {
+  final hiding = ref.watch(
+    privacyProvider.select(hidden(PrivacySwitch.typing)),
+  );
   final realtime = ref.watch(realtimeProvider).value;
-  if (realtime == null) return Stream.value(const []);
+  if (realtime == null || hiding) return Stream.value(const []);
   return realtime.typing(chatId);
 });
 

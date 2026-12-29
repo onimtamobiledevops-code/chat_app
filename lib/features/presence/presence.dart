@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/format.dart';
 import '../../data/models/models.dart';
+import '../../data/repositories/privacy_repository.dart';
 import '../../data/repositories/profile_repository.dart';
 import '../../shared/widgets/avatar.dart';
+import '../privacy/providers/privacy_provider.dart';
 import '../realtime/realtime.dart';
 
 /// How often to ask the API whether someone on screen is online, while
@@ -22,6 +24,11 @@ final presenceProvider = StreamProvider.autoDispose.family<User, String>((
   ref,
   userId,
 ) {
+  // Hiding their own, the user sees nobody's: not even Firestore's
+  // documents (MOBILE_INTEGRATION §7 "Privacy settings").
+  if (ref.watch(privacyProvider.select(hidden(PrivacySwitch.lastSeen)))) {
+    return Stream.value(User(id: userId, name: userId));
+  }
   final realtime = ref.watch(realtimeProvider).value;
   final profiles = ref.watch(profileRepositoryProvider);
   if (realtime == null) return _polled(profiles, userId);
@@ -73,19 +80,27 @@ Stream<User> _polled(ProfileRepository profiles, String userId) {
   return users.stream;
 }
 
+/// Whether the user hides their last seen, and so sees nobody's.
+bool _hidden(WidgetRef ref) =>
+    ref.watch(privacyProvider.select(hidden(PrivacySwitch.lastSeen)));
+
 /// Whether [user] is online: the latest check, or what came with them.
 bool isOnlineNow(WidgetRef ref, User user) =>
-    ref.watch(presenceProvider(user.id)).value?.isOnline ?? user.isOnline;
+    !_hidden(ref) &&
+    (ref.watch(presenceProvider(user.id)).value?.isOnline ?? user.isOnline);
 
 /// What [user] is online on now. Empty when they aren't, or the server
 /// doesn't say.
 List<OnlineOn> onlineOnNow(WidgetRef ref, User user) {
+  if (_hidden(ref)) return const [];
   final live = ref.watch(presenceProvider(user.id)).value ?? user;
   return live.isOnline ? live.onlineOn : const [];
 }
 
-/// "online", "last seen today at 9:41 AM", or `null` if not known.
+/// "online", "last seen today at 9:41 AM", or `null` if not known: also
+/// when either of them hides it, as WhatsApp shows nothing then.
 String? presenceLabel(WidgetRef ref, User user) {
+  if (_hidden(ref)) return null;
   final live = ref.watch(presenceProvider(user.id)).value ?? user;
   if (live.isOnline) return 'online';
   final seen = live.lastSeen;

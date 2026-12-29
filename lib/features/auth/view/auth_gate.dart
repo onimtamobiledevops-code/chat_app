@@ -73,6 +73,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     );
     // Once the others listening to it know as well.
     ref.listenManual(appSessionProvider, (_, _) => scheduleMicrotask(_forget));
+    // For as long as the app runs. Listened to, not watched: a watch is
+    // paused while another screen covers this one (Settings, Blocked
+    // users...), so a change meanwhile, e.g. realtime stopping on locking,
+    // waited and came in the middle of the build that uncovers it, which
+    // Riverpod refuses.
+    ref.listenManual(pushHandlerProvider, (_, _) {});
+    ref.listenManual(callSignalsProvider, (_, _) {});
   }
 
   /// Forgets what the app was told before it was locked or unlocked
@@ -119,18 +126,20 @@ class _AuthGateState extends ConsumerState<AuthGate> {
   @override
   Widget build(BuildContext context) {
     // Leaving the app (locked, logged out, suspended...) also closes the
-    // chats, settings and dialogs opened on top of it.
+    // chats, settings and dialogs opened on top of it, and what they said
+    // at the bottom.
     ref.listen(authProvider.select((auth) => auth.value?.canUseApp ?? false), (
       wasOpen,
       isOpen,
     ) {
       if (wasOpen == true && !isOpen) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..removeCurrentSnackBar();
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
 
-    ref.watch(pushHandlerProvider);
-    ref.watch(callSignalsProvider);
     final auth = ref.watch(authProvider);
     final choice = ref.watch(pendingChoiceProvider);
 

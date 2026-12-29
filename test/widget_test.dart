@@ -19,6 +19,7 @@ import 'package:chat_app/core/utils/screen_security.dart';
 import 'package:chat_app/data/repositories/chat_repository.dart';
 import 'package:chat_app/data/repositories/e2ee_repository.dart';
 import 'package:chat_app/data/repositories/groups_repository.dart';
+import 'package:chat_app/data/repositories/privacy_repository.dart';
 import 'package:chat_app/data/sources/favourites_store.dart';
 import 'package:chat_app/data/sources/session_storage.dart';
 import 'package:chat_app/features/auth/providers/auth_provider.dart';
@@ -3425,6 +3426,24 @@ void main() {
     expect(find.text('Welcome back 👋'), findsOneWidget);
   });
 
+  testWidgets('locked while a screen from Settings is open: back at the PIN, '
+      'with no error', (tester) async {
+    final source = FakeRealtimeSource();
+    await _pumpApp(tester, api: _realtimeApi(), realtime: source);
+    await _login(tester);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Blocked users'));
+    await tester.pumpAndSettle();
+    expect(source.signedInAs, '+94771234567');
+
+    // Locked on the way: realtime stops while the screen covers the app.
+    await _leaveAndComeBack(tester);
+    expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+    await _enterCode(tester, '4821');
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
   testWidgets('"Log out and erase this phone" keeps nothing', (tester) async {
     final e2ee = FakeE2eeRepository();
     await _pumpApp(tester, e2ee: e2ee);
@@ -3432,7 +3451,12 @@ void main() {
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
     final erase = find.text('Log out and erase this phone');
-    await tester.ensureVisible(erase);
+    // Far down Settings: built once it's scrolled to.
+    await tester.scrollUntilVisible(
+      erase,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.pumpAndSettle();
     await tester.tap(erase);
     await tester.pumpAndSettle();
@@ -7024,6 +7048,94 @@ void main() {
     });
   });
 
+  group('privacy settings (MOBILE_INTEGRATION §7)', () {
+    testWidgets('each switch goes to the server alone, shows at once, and '
+        'is put back if that fails', (tester) async {
+      final privacy = <String, Object?>{
+        'hideLastSeen': false,
+        'hideTyping': false,
+        'hideReadReceipts': false,
+      };
+      final changes = <Map<String, dynamic>>[];
+      var failing = false;
+      // While set, a change waits for it.
+      Completer<void>? hold;
+      final api = ApiClient(
+        httpClient: MockClient((request) async {
+          if (!request.url.path.endsWith('/users/me/privacy')) {
+            return http.Response(jsonEncode({'success': true}), 200);
+          }
+          if (request.method == 'PUT') {
+            final change = jsonDecode(request.body) as Map<String, dynamic>;
+            changes.add(change);
+            await hold?.future;
+            if (failing) {
+              return http.Response(
+                jsonEncode({'success': false, 'error': 'Try again later'}),
+                400,
+              );
+            }
+            privacy.addAll(change);
+          }
+          return http.Response(
+            jsonEncode({'success': true, 'privacy': privacy}),
+            200,
+          );
+        }),
+      );
+      await _pumpApp(tester, api: api);
+      await _login(tester);
+      await tester.tap(find.byIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Privacy'));
+      await tester.pumpAndSettle();
+      bool shared(PrivacySwitch which) => tester
+          .widget<SwitchListTile>(find.byKey(ValueKey('privacy-${which.name}')))
+          .value;
+      expect(PrivacySwitch.values.map(shared), everyElement(isTrue));
+
+      // Typing off: at once, and only that one goes.
+      hold = Completer();
+      await tester.tap(find.text('Typing'));
+      await tester.pump();
+      expect(shared(PrivacySwitch.typing), isFalse);
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(changes, [
+        {'hideTyping': true},
+      ]);
+      expect(shared(PrivacySwitch.typing), isFalse);
+      expect(shared(PrivacySwitch.lastSeen), isTrue);
+
+      // Refused: on again, and why.
+      failing = true;
+      hold = Completer();
+      await tester.tap(find.text('Read receipts'));
+      await tester.pump();
+      expect(shared(PrivacySwitch.readReceipts), isFalse);
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(changes.last, {'hideReadReceipts': true});
+      expect(shared(PrivacySwitch.readReceipts), isTrue);
+      expect(find.text('Try again later'), findsOneWidget);
+      expect(shared(PrivacySwitch.typing), isFalse);
+
+      // As the server has them, the next time the app is unlocked too.
+      privacy['hideLastSeen'] = true;
+      await _leaveAndComeBack(tester);
+      // Locked: nothing the private screens said stays.
+      expect(find.text('Try again later'), findsNothing);
+      await _enterCode(tester, '4821');
+      await tester.tap(find.byIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Privacy'));
+      await tester.pumpAndSettle();
+      expect(shared(PrivacySwitch.lastSeen), isFalse);
+      expect(shared(PrivacySwitch.typing), isFalse);
+      expect(shared(PrivacySwitch.readReceipts), isTrue);
+    });
+  });
+
   group('favourite chats', () {
     Finder tile(String name) =>
         find.ancestor(of: find.text(name), matching: find.byType(ChatTile));
@@ -9961,6 +10073,65 @@ void main() {
       });
       await settle(Realtime.typingFresh + const Duration(seconds: 1));
       expect(find.textContaining('last seen today'), findsOneWidget);
+    });
+
+    testWidgets('hiding last seen and typing: nobody shows online or typing, '
+        "not even from Firestore's documents", (tester) async {
+      final source = FakeRealtimeSource();
+      Future<void> settle([Duration after = Duration.zero]) async {
+        await tester.pump(after);
+        await tester.pump();
+      }
+
+      final api = ApiClient(
+        httpClient: MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'success': true,
+              if (request.url.path.endsWith('/auth/firebase-token'))
+                'token': 'custom-token',
+              if (request.url.path.endsWith('/users/me/privacy'))
+                'privacy': {
+                  'hideLastSeen': true,
+                  'hideTyping': true,
+                  'hideReadReceipts': false,
+                },
+            }),
+            200,
+          ),
+        ),
+      );
+      await _pumpApp(tester, api: api, realtime: source);
+      await _login(tester);
+      expect(source.signedInAs, '+94771234567');
+
+      source.setCollection('chats/c2/typing', [
+        {'userId': '2', 'userName': 'Kasun Silva', 'updatedAt': clock.now()},
+      ]);
+      source.setDocument('users/2', {
+        'name': 'Kasun Silva',
+        'isOnline': true,
+        'onlineOn': ['mobile'],
+        'lastSeen': clock.now(),
+      });
+      await settle();
+      final kasunsTile = find.ancestor(
+        of: find.text('Kasun Silva'),
+        matching: find.byType(ChatTile),
+      );
+      expect(kasunsTile, findsOneWidget);
+      expect(
+        find.descendant(of: kasunsTile, matching: find.text('typing…')),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('Kasun Silva').last);
+      await tester.pumpAndSettle();
+      expect(find.text('typing…'), findsNothing);
+      expect(find.text('online'), findsNothing);
+      expect(find.byIcon(Icons.smartphone_rounded), findsNothing);
+      // Nothing instead, as WhatsApp shows.
+      expect(find.textContaining('last seen'), findsNothing);
     });
 
     testWidgets("an admin's notices come and go in the app bar, also while "

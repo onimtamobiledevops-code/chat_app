@@ -30,7 +30,7 @@ import 'push_relay.dart';
 /// arrive while the app is open (§12), shows new messages as
 /// notifications, and opens the chat of one the user taps.
 ///
-/// Watched by AuthGate, so it lives as long as the app. Sends the token
+/// Listened to by AuthGate, so it lives as long as the app. Sends the token
 /// again after each unlock, in case the server refused it while locked.
 final pushHandlerProvider = Provider<void>((ref) {
   final (userId, _) = ref.watch(
@@ -111,7 +111,7 @@ final pushHandlerProvider = Provider<void>((ref) {
 });
 
 /// Call events from Firestore while the app is open: sooner than FCM's
-/// (MOBILE_INTEGRATION §13). Watched by AuthGate.
+/// (MOBILE_INTEGRATION §13). Listened to by AuthGate.
 final callSignalsProvider = Provider<void>((ref) {
   final realtime = ref.watch(realtimeProvider).value;
   if (realtime == null) return;
