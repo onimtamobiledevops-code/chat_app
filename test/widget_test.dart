@@ -9687,6 +9687,29 @@ void main() {
       expect(find.byType(StatusViewerScreen), findsNothing);
     });
 
+    testWidgets('leaving the app while one plays: back at the PIN, not a '
+        'black screen', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Morning run', userId: '2'),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      expect(find.text('Morning run'), findsOneWidget);
+
+      // Locked on the way, which closes it; its time runs out meanwhile.
+      await _leaveAndComeBack(tester, away: shown);
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
+      await _enterCode(tester, '4821');
+      expect(find.text('Chats'), findsWidgets);
+    });
+
     testWidgets("answering a status pauses it and goes to its poster's chat, "
         'which quotes it', (tester) async {
       final server = FakeStatusServer(

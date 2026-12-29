@@ -280,7 +280,15 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
     if (_closing) return;
     _closing = true;
     _progress.stop();
-    Navigator.of(context).pop();
+    // Closed already, e.g. by the app locking while away, which closes all
+    // over the chats: a pop now would close the chats too, and the screen
+    // would be left black.
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    final navigator = Navigator.of(context);
+    // With what's open over it, e.g. its viewers when it's deleted.
+    navigator.popUntil((open) => open == route);
+    navigator.pop();
   }
 
   /// Not timed while [action] runs, e.g. a sheet is open.
