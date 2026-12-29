@@ -33,6 +33,18 @@
 				<string>app-1-1002709156763-ios-6e4bf1451b8e153e84573e</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.ballys.chatApp.share</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<!-- The share extension opens the app with what another app
+				     shared (ShareExtension/ShareViewController.swift). -->
+				<string>chatwbee-share</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>

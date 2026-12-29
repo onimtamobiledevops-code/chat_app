@@ -74,6 +74,8 @@ import 'package:chat_app/core/notifications/message_notifications.dart';
 import 'package:chat_app/core/notifications/push_notification_service.dart';
 import 'package:chat_app/features/push/push_handler.dart';
 import 'package:chat_app/features/settings/view/settings_screen.dart';
+import 'package:chat_app/features/share_in/share_to_screen.dart';
+import 'package:chat_app/features/share_in/shared_in.dart';
 import 'package:chat_app/main.dart';
 import 'package:chat_app/shared/widgets/app_logo.dart';
 import 'package:chat_app/shared/widgets/avatar.dart';
@@ -82,6 +84,7 @@ import 'package:clock/clock.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_face_liveness/flutter_face_liveness.dart'
     show DetectionStatus, LivenessAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1113,6 +1116,19 @@ class _FakeAttachments extends AttachmentRepository {
 
   final opened = <String>[];
 
+  /// The files kept to send, by name.
+  final kept = <String>[];
+
+  @override
+  Future<String> keep(
+    String messageId,
+    String fileName,
+    Uint8List bytes,
+  ) async {
+    kept.add(fileName);
+    return '/attachments/$messageId/$fileName';
+  }
+
   @override
   Future<File?> existing(String messageId) async => null;
 
@@ -1130,6 +1146,60 @@ class _FakeAttachments extends AttachmentRepository {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
     );
   }
+}
+
+/// Other apps' shares, without the phone: what the test shares.
+class _FakeSharedInbox extends SharedInbox {
+  _FakeSharedInbox([this._waiting])
+    : super(const MethodChannel('test/shared_in'));
+
+  SharedInBatch? _waiting;
+  final _came = StreamController<void>.broadcast();
+
+  /// Let go of, sent or not.
+  final discarded = <SharedInBatch>[];
+
+  /// Shares [batch] while the app runs, as the phone says so.
+  void arrive(SharedInBatch batch) {
+    _waiting = batch;
+    _came.add(null);
+  }
+
+  @override
+  Stream<void> get arrivals => _came.stream;
+
+  @override
+  Future<SharedInBatch?> take() async {
+    final batch = _waiting;
+    _waiting = null;
+    return batch;
+  }
+
+  /// Photos are real one-pixel PNGs; other files, their path's bytes.
+  @override
+  Future<SharedPick> pick(SharedInFile file) async {
+    final mime = file.mime ?? mimeTypeOf(file.name);
+    final kind = attachmentKindOf(mime);
+    final bytes = kind == AttachmentKind.image
+        ? base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          )
+        : Uint8List.fromList(utf8.encode(file.path));
+    return (
+      picked: PickedAttachment(
+        name: file.name,
+        kind: kind,
+        size: bytes.length,
+        bytes: bytes,
+        width: kind == AttachmentKind.image ? 1 : null,
+        height: kind == AttachmentKind.image ? 1 : null,
+      ),
+      mime: mime,
+    );
+  }
+
+  @override
+  Future<void> discard(SharedInBatch batch) async => discarded.add(batch);
 }
 
 /// The phone's share sheet, without the phone: what was shared.
@@ -7081,6 +7151,186 @@ void main() {
       expect(auth.locks, 0);
       expect(find.text('Message d'), findsOneWidget);
       expect(chats.read['k'], ['c', 'd']);
+    });
+  });
+
+  group('shared from other apps, as on WhatsApp', () {
+    SharedInBatch shared({
+      List<SharedInFile> files = const [],
+      String text = '',
+      int tooBig = 0,
+    }) => SharedInBatch(
+      files: files,
+      text: text,
+      tooBig: tooBig,
+      at: clock.now(),
+    );
+
+    final previews = PagePreviews(
+      client: MockClient(
+        (request) async => http.Response(
+          '<html><head>'
+          '<meta property="og:title" content="Ballys menu">'
+          '</head></html>',
+          200,
+          headers: {'content-type': 'text/html'},
+        ),
+      ),
+    );
+
+    Future<(_FakeSharedInbox, DummyChatRepository, _FakeAttachments)> open(
+      WidgetTester tester, {
+      SharedInBatch? waiting,
+    }) async {
+      final inbox = _FakeSharedInbox(waiting);
+      final chats = DummyChatRepository(DummyChatSource());
+      final files = _FakeAttachments();
+      await _pumpApp(
+        tester,
+        chats: chats,
+        attachments: files,
+        overrides: [
+          sharedInboxProvider.overrideWithValue(inbox),
+          pagePreviewsProvider.overrideWithValue(previews),
+        ],
+      );
+      await _login(tester);
+      return (inbox, chats, files);
+    }
+
+    Future<void> tap(WidgetTester tester, Finder what) async {
+      await tester.tap(what);
+      await tester.pumpAndSettle();
+    }
+
+    final picker = find.byType(ShareToScreen);
+    final send = find.byKey(const ValueKey('share-send'));
+
+    testWidgets('a link shared before signing in asks "Send to…" once in; '
+        'one chat opens with it sent, with its preview', (tester) async {
+      const link = 'Our menu https://www.ballys.lk/menu';
+      final batch = shared(text: link);
+      final (inbox, chats, _) = await open(tester, waiting: batch);
+      expect(picker, findsOneWidget);
+      expect(find.text('Send to…'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('shared-summary')),
+          matching: find.text(link),
+        ),
+        findsOneWidget,
+      );
+      // Nothing to send to yet.
+      expect(send, findsNothing);
+      await tap(tester, find.byKey(const ValueKey('share-to-c3')));
+      expect(find.text('1 selected'), findsOneWidget);
+      await tap(tester, send);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(picker, findsNothing);
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(tester.widget<ChatScreen>(find.byType(ChatScreen)).chatId, 'c3');
+      final sent = chats.serverMessages('c3').last;
+      expect(sent.text, link);
+      expect(sent.link?.title, 'Ballys menu');
+      expect(inbox.discarded, [batch]);
+      // Back to the chats, as from any chat.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatTile), findsWidgets);
+    });
+
+    testWidgets('photos and a file to two chats: captioned first, sent '
+        "without opening them, so they aren't read", (tester) async {
+      final batch = shared(
+        files: [
+          (path: '/s/a.jpg', name: 'a.jpg', mime: 'image/jpeg', size: 10),
+          (path: '/s/b.png', name: 'b.png', mime: 'image/png', size: 10),
+          (
+            path: '/s/Invoice.pdf',
+            name: 'Invoice.pdf',
+            mime: 'application/pdf',
+            size: 10,
+          ),
+        ],
+        tooBig: 1,
+      );
+      final (inbox, chats, files) = await open(tester, waiting: batch);
+      expect(
+        find.text("Files can be up to 25 MB. 1 wasn't added."),
+        findsOneWidget,
+      );
+      expect(find.text('2 photos, 1 file'), findsOneWidget);
+      await tap(tester, find.byKey(const ValueKey('share-to-c1')));
+      await tap(tester, find.byKey(const ValueKey('share-to-c2')));
+      expect(find.text('Nimali Perera, Kasun Silva'), findsOneWidget);
+      await tap(tester, send);
+
+      final preview = find.byType(MediaPreviewScreen);
+      expect(preview, findsOneWidget);
+      expect(find.text('To Nimali Perera, Kasun Silva'), findsOneWidget);
+      await tester.enterText(
+        find.descendant(of: preview, matching: find.byType(TextField)),
+        'From the beach',
+      );
+      await tap(
+        tester,
+        find.descendant(of: preview, matching: find.byTooltip('Send')),
+      );
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      expect(picker, findsNothing);
+      expect(find.byType(ChatScreen), findsNothing);
+      expect(find.text('Sent to 2 chats.'), findsOneWidget);
+      final albums = <String?>{};
+      for (final chatId in ['c1', 'c2']) {
+        final [photoA, photoB, pdf] = chats
+            .serverMessages(chatId)
+            .reversed
+            .take(3)
+            .toList()
+            .reversed
+            .toList();
+        albums.add(photoA.albumId);
+        expect(photoA.attachment?.fileName, 'a.jpg');
+        expect(photoA.text, 'From the beach');
+        expect(photoB.attachment?.fileName, 'b.png');
+        expect(photoA.albumId, isNotNull);
+        expect(photoB.albumId, photoA.albumId);
+        expect(pdf.attachment?.fileName, 'Invoice.pdf');
+        expect(pdf.attachment?.mime, 'application/pdf');
+        expect(pdf.albumId, isNull);
+      }
+      // Each chat's own album.
+      expect(albums, hasLength(2));
+      expect(files.kept, hasLength(6));
+      // Not opened, so their unread messages stay unread.
+      expect(chats.read['c1'], isNull);
+      expect(chats.read['c2'], isNull);
+      expect(inbox.discarded, [batch]);
+    });
+
+    testWidgets('a share while in a chat asks over it; going back sends '
+        'nothing and lets go of it', (tester) async {
+      final (inbox, chats, _) = await open(tester);
+      expect(picker, findsNothing);
+      await tap(tester, find.text('Dilini Fernando'));
+      expect(find.byType(ChatScreen), findsOneWidget);
+      final before = chats.given.length;
+
+      final batch = shared(text: 'Hello there');
+      inbox.arrive(batch);
+      await tester.pumpAndSettle();
+      expect(picker, findsOneWidget);
+      expect(find.byType(ChatScreen), findsNothing);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+      expect(chats.given, hasLength(before));
+      expect(inbox.discarded, [batch]);
     });
   });
 

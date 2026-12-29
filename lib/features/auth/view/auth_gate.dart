@@ -14,6 +14,7 @@ import '../../encryption/view/e2ee_gate.dart';
 import '../../encryption/view/recovery_code_entry_screen.dart';
 import '../../presence/presence_heartbeat.dart';
 import '../../push/push_handler.dart';
+import '../../share_in/shared_in.dart';
 import '../../status/providers/statuses_provider.dart';
 import '../providers/auth_provider.dart';
 import 'account_status_screen.dart';
@@ -84,6 +85,8 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     ref.listenManual(pushHandlerProvider, (_, _) {});
     ref.listenManual(callSignalsProvider, (_, _) {});
     ref.listenManual(disappearingProvider, (_, _) {});
+    // What other apps share, for the chat list to send (HomeScreen).
+    ref.listenManual(shareIntakeProvider, (_, _) {});
   }
 
   /// Forgets what the app was told before it was locked or unlocked

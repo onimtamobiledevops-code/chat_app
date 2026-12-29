@@ -23,6 +23,8 @@ import '../../groups/view/new_group_screen.dart';
 import '../../notices/notice_button.dart';
 import '../../push/open_chat.dart';
 import '../../settings/view/settings_screen.dart';
+import '../../share_in/share_to_screen.dart';
+import '../../share_in/shared_in.dart';
 import '../../status/providers/statuses_provider.dart';
 import '../../status/view/status_screen.dart';
 import '../providers/chats_provider.dart';
@@ -80,6 +82,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
       ref.read(statusesProvider.notifier).refresh();
       _openRequested();
+      _shareRequested();
     });
     // Back from a picker or another app without locking: new statuses and
     // ticks only show when asked for (MOBILE_INTEGRATION §6, §8).
@@ -126,6 +129,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.read(chatsProvider.notifier).refresh();
     }
     _push(ChatScreen(chatId: chatId, peer: chat?.user));
+  }
+
+  /// What another app shared, maybe before unlocking: "Send to…", from
+  /// wherever the user was, as on WhatsApp.
+  void _shareRequested() {
+    if (!mounted) return;
+    final batch = ref.read(shareRequestProvider.notifier).take();
+    if (batch == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _push(ShareToScreen(batch: batch));
   }
 
   @override
@@ -343,6 +357,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.listen(openChatRequestProvider, (_, chatId) {
       if (chatId != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _openRequested());
+      }
+    });
+    ref.listen(shareRequestProvider, (_, batch) {
+      if (batch != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _shareRequested());
       }
     });
     final chats = ref.watch(filteredChatsProvider);

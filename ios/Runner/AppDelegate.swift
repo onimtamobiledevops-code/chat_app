@@ -31,6 +31,9 @@ import livekit_client
   /// engine starts again when it's back.
   private var audioTaken = false
 
+  /// Says to Dart that another app shared something (SharedInbox).
+  private var sharedIn: FlutterMethodChannel?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -47,6 +50,9 @@ import livekit_client
     }
     if let registrar = registrar(forPlugin: "ChatWBeeDeliveredNotifications") {
       Self.listenForDeliveredNotifications(on: registrar.messenger())
+    }
+    if let registrar = registrar(forPlugin: "ChatWBeeSharedIn") {
+      sharedIn = SharedInbox.listen(on: registrar.messenger())
     }
 
     // Incoming calls ring through CallKit from PushKit (VoIP) pushes, even
@@ -65,6 +71,19 @@ import livekit_client
       name: UIApplication.didBecomeActiveNotification, object: nil)
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// The share extension opened the app with what another app shared. Dart
+  /// also asks when it starts, as it isn't listening yet on a cold start.
+  override func application(
+    _ app: UIApplication, open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if url.scheme == SharedInbox.scheme {
+      sharedIn?.invokeMethod("pending", arguments: nil)
+      return true
+    }
+    return super.application(app, open: url, options: options)
   }
 
   /// iOS keeps a picture of the app for the app switcher when it goes

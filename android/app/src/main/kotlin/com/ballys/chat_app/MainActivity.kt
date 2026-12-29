@@ -94,6 +94,16 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // What other apps share with this one: see ShareInActivity.
+        val sharedIn = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chatwbee/shared_in")
+        sharedIn.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "take" -> result.success(SharedInbox.take())
+                else -> result.notImplemented()
+            }
+        }
+        SharedInbox.onArrived = { sharedIn.invokeMethod("pending", null) }
     }
 
     private fun secureWindow(on: Boolean) {
@@ -114,6 +124,7 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         ScreenShareService.onStopAsked = null
+        SharedInbox.onArrived = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }
