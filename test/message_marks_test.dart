@@ -144,6 +144,7 @@ void main() {
         MessageAction.reply,
         MessageAction.copy,
         MessageAction.forward,
+        MessageAction.share,
         MessageAction.star,
         MessageAction.pin,
         MessageAction.edit,

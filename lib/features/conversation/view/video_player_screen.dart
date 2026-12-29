@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../../core/media/sharer.dart';
 import '../../../core/utils/format.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../widgets/open_in_app.dart';
 import '../widgets/save_to_gallery.dart';
 
@@ -23,6 +25,30 @@ class VideoPlayerScreen extends ConsumerWidget {
     this.title,
     this.mime,
   });
+
+  /// To another app, as WhatsApp's "Share". The share sheet takes the app
+  /// to the background: no PIN after it.
+  Future<void> _share(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final box = context.findRenderObject();
+    final origin = box is RenderBox && box.hasSize
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+    try {
+      await ref
+          .read(authProvider.notifier)
+          .keepUnlockedWhileAway(
+            () => ref
+                .read(sharerProvider)
+                .shareFile(file.path, mime: mime, origin: origin),
+          );
+    } on Object catch (e) {
+      debugPrint('Sharing the video failed: $e');
+      messenger.showSnackBar(
+        const SnackBar(content: Text("Couldn't share it. Please try again.")),
+      );
+    }
+  }
 
   Future<void> _openElsewhere(BuildContext context, WidgetRef ref) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -41,6 +67,14 @@ class VideoPlayerScreen extends ConsumerWidget {
       title: title == null ? null : Text(title!),
       actions: [
         SaveToGalleryButton(video: true, file: (_) async => file),
+        Builder(
+          builder: (context) => IconButton(
+            key: const ValueKey('share-video'),
+            tooltip: 'Share',
+            onPressed: () => _share(context, ref),
+            icon: const Icon(Icons.share_outlined),
+          ),
+        ),
         IconButton(
           tooltip: 'Open in another app',
           onPressed: () => _openElsewhere(context, ref),

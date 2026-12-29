@@ -1145,6 +1145,22 @@ class _FakeSharer extends Sharer {
     origins.add(origin);
   }
 
+  /// Several at once: "file (mime) + file (mime) + text".
+  @override
+  Future<void> shareAll(
+    List<SharedFile> files, {
+    String? text,
+    Rect? origin,
+  }) async {
+    shared.add(
+      [
+        for (final file in files) '${file.path} (${file.mime})',
+        ?text,
+      ].join(' + '),
+    );
+    origins.add(origin);
+  }
+
   @override
   Future<void> shareText(String text, {Rect? origin}) async {
     shared.add(text);
@@ -7065,6 +7081,175 @@ void main() {
       expect(auth.locks, 0);
       expect(find.text('Message d'), findsOneWidget);
       expect(chats.read['k'], ['c', 'd']);
+    });
+  });
+
+  group('sharing with other apps, as on WhatsApp', () {
+    const amali = User(id: '+94770000071', name: 'Amali Fernando');
+    MessageAttachment file(String id, AttachmentKind kind, String mime) =>
+        MessageAttachment(
+          kind: kind,
+          id: 'a-$id',
+          url: '/uploads/$id',
+          key: 'key',
+          digest: 'digest',
+          fileName: kind == AttachmentKind.video ? '$id.mp4' : '$id.jpg',
+          mime: mime,
+          size: 1000,
+        );
+    DummyChatRepository serving() {
+      var n = 0;
+      Message said(
+        String id, {
+        String text = '',
+        MessageAttachment? attachment,
+        MessageKind kind = MessageKind.text,
+        ViewOnce? viewOnce,
+      }) => Message(
+        id: id,
+        text: text,
+        time: DateTime.now().subtract(Duration(minutes: 30 - ++n)),
+        isMe: false,
+        senderId: amali.id,
+        cursor: n,
+        attachment: attachment,
+        kind: kind,
+        viewOnce: viewOnce,
+      );
+      return DummyChatRepository(DummyChatSource())
+        ..serve(const Chat(id: 'a', user: amali), [
+          said(
+            'p1',
+            text: 'The beach',
+            attachment: file('p1', AttachmentKind.image, 'image/jpeg'),
+          ),
+          said('p2', attachment: file('p2', AttachmentKind.image, 'image/png')),
+          said(
+            'once',
+            text: '📷 Photo',
+            kind: MessageKind.viewOnce,
+            viewOnce: const ViewOnce(kind: AttachmentKind.image),
+          ),
+          said('gone', text: Message.deletedText, kind: MessageKind.deleted),
+          said('t1', text: 'See you at *six*'),
+        ]);
+    }
+
+    Finder said(String text) => find.descendant(
+      of: find.byType(MessageBubble),
+      matching: find.textContaining(text, findRichText: true),
+    );
+    final menuShare = find.descendant(
+      of: find.byType(Material),
+      matching: find.text('Share'),
+    );
+
+    Future<_FakeSharer> open(WidgetTester tester) async {
+      final sharer = _FakeSharer();
+      await _pumpApp(
+        tester,
+        chats: serving(),
+        attachments: _FakeAttachments(),
+        overrides: [sharerProvider.overrideWithValue(sharer)],
+      );
+      await _login(tester);
+      await tester.tap(find.text(amali.name));
+      await tester.pumpAndSettle();
+      return sharer;
+    }
+
+    Future<void> longPress(WidgetTester tester, Finder what) async {
+      await tester.longPress(what);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> away(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('message-menu-dim')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets("a message's menu shares its photo or its words; not a view "
+        'once or a deleted one', (tester) async {
+      final sharer = await open(tester);
+      await longPress(tester, find.byKey(const ValueKey('file-p1')));
+      await tester.tap(menuShare);
+      await tester.pumpAndSettle();
+      // The photo alone, as WhatsApp shares it.
+      expect(sharer.shared, ['/attachments/p1/p1.jpg (image/jpeg)']);
+      expect(sharer.origins.single, isNotNull);
+
+      await longPress(tester, said('See you at'));
+      await tester.tap(menuShare);
+      await tester.pumpAndSettle();
+      expect(sharer.shared.last, 'See you at *six*');
+
+      for (final which in [
+        find.byKey(const ValueKey('view-once-once')),
+        said('This message was deleted'),
+      ]) {
+        await longPress(tester, which);
+        expect(menuShare, findsNothing);
+        await away(tester);
+      }
+      expect(sharer.shared, hasLength(2));
+    });
+
+    testWidgets('chosen together, they go together; not with a deleted one', (
+      tester,
+    ) async {
+      final sharer = await open(tester);
+      await longPress(tester, find.byKey(const ValueKey('file-p1')));
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      final share = find.byKey(const ValueKey('share-selected'));
+      expect(share, findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('tick-p2')));
+      await tester.tap(find.byKey(const ValueKey('tick-t1')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('selected-count'))).data,
+        '3 selected',
+      );
+
+      // A deleted one can't go anywhere: no Share while it's chosen.
+      await tester.tap(find.byKey(const ValueKey('tick-gone')));
+      await tester.pumpAndSettle();
+      expect(share, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('tick-gone')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(share);
+      await tester.pumpAndSettle();
+      expect(sharer.shared, [
+        '/attachments/p1/p1.jpg (image/jpeg) + '
+            '/attachments/p2/p2.jpg (image/png) + See you at *six*',
+      ]);
+      // Done choosing, as on WhatsApp.
+      expect(find.byKey(const ValueKey('selection-bar')), findsNothing);
+    });
+
+    testWidgets('a video playing can be shared', (tester) async {
+      final sharer = _FakeSharer();
+      await _pumpApp(
+        tester,
+        overrides: [sharerProvider.overrideWithValue(sharer)],
+      );
+      await _login(tester);
+      Navigator.of(tester.element(find.byType(ChatTile).first)).push(
+        MaterialPageRoute<void>(
+          builder: (_) => VideoPlayerScreen(
+            file: File('/attachments/v1/v1.mp4'),
+            mime: 'video/mp4',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('share-video')));
+      await tester.pump();
+      expect(sharer.shared, ['/attachments/v1/v1.mp4 (video/mp4)']);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
     });
   });
 

@@ -53,6 +53,7 @@ import '../widgets/message_search.dart';
 import '../widgets/pinned_bar.dart';
 import '../widgets/security_line.dart';
 import '../widgets/select_mode.dart';
+import '../widgets/share_messages.dart';
 import '../widgets/typing_bubble.dart';
 import '../widgets/voice_note_view.dart' show resampleWaveform;
 import 'attachment_preview_screen.dart';
@@ -570,6 +571,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _tell('Copied');
       case MessageAction.forward:
         await _forward([message]);
+      case MessageAction.share:
+        await shareMessages(context, ref, [message]);
       case MessageAction.star || MessageAction.unstar:
         await _run(
           () => _marks.star(message.id, choice.action == MessageAction.star),
@@ -656,6 +659,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       for (final m in state.shown)
         if (selected.contains(m.id)) m,
     ];
+  }
+
+  /// Shares [chosen] with another app, all at once, and stops choosing,
+  /// as WhatsApp does.
+  Future<void> _shareChosen(List<Message> chosen) async {
+    _stopSelecting();
+    await shareMessages(context, ref, chosen);
   }
 
   /// Deletes [chosen] for the user, a call each. They go at once; any that
@@ -1720,6 +1730,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     count: chosen.length,
                     onCancel: _stopSelecting,
                     onDelete: () => _deleteChosen(chosen),
+                    onShare: chosen.isNotEmpty && chosen.every(canShare)
+                        ? () => _shareChosen(chosen)
+                        : null,
                   ),
                 ),
             ],

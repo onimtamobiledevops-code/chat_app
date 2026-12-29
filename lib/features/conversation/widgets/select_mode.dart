@@ -114,11 +114,16 @@ class SelectionBar extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onDelete;
 
+  /// To another app, as on WhatsApp: `null` unless all those chosen can
+  /// go, e.g. photos.
+  final VoidCallback? onShare;
+
   const SelectionBar({
     super.key,
     required this.count,
     required this.onCancel,
     required this.onDelete,
+    this.onShare,
   });
 
   @override
@@ -144,6 +149,13 @@ class SelectionBar extends StatelessWidget {
                 ),
               ),
               TextButton(onPressed: onCancel, child: const Text('Cancel')),
+              if (onShare != null)
+                IconButton(
+                  key: const ValueKey('share-selected'),
+                  tooltip: 'Share',
+                  onPressed: onShare,
+                  icon: const Icon(Icons.share_outlined),
+                ),
               const SizedBox(width: 6),
               FilledButton.icon(
                 key: const ValueKey('delete-selected'),

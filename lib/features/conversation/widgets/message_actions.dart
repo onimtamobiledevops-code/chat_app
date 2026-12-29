@@ -11,6 +11,7 @@ enum MessageAction {
   reply,
   copy,
   forward,
+  share,
   star,
   unstar,
   pin,
@@ -65,6 +66,10 @@ List<MessageAction> actionsFor(
     if (readable || message.isViewOnce) MessageAction.reply,
     if (readable && message.text.isNotEmpty) MessageAction.copy,
     if (readable) MessageAction.forward,
+    // To another app, as on WhatsApp.
+    if (readable &&
+        (message.attachment?.canOpen ?? message.text.trim().isNotEmpty))
+      MessageAction.share,
     if (readable) ...marks,
     if (readable && message.isMe) MessageAction.edit,
     if (message.isMe && !deleted) MessageAction.info,
@@ -431,6 +436,7 @@ IconData _icon(MessageAction action) => switch (action) {
   MessageAction.reply => Icons.reply_rounded,
   MessageAction.copy => Icons.copy_rounded,
   MessageAction.forward => Icons.shortcut_rounded,
+  MessageAction.share => Icons.share_outlined,
   MessageAction.star => Icons.star_outline_rounded,
   MessageAction.unstar => Icons.star_rounded,
   MessageAction.pin => Icons.push_pin_outlined,
@@ -447,6 +453,7 @@ String _label(MessageAction action) => switch (action) {
   MessageAction.reply => 'Reply',
   MessageAction.copy => 'Copy',
   MessageAction.forward => 'Forward',
+  MessageAction.share => 'Share',
   MessageAction.star => 'Star',
   MessageAction.unstar => 'Unstar',
   MessageAction.pin => 'Pin',
