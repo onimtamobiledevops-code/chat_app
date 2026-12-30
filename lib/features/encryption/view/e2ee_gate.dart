@@ -53,8 +53,8 @@ class _E2eeGateState extends ConsumerState<E2eeGate> {
           const SnackBar(
             duration: Duration(seconds: 8),
             content: Text(
-              'Link this phone again from your primary phone to see the '
-              'history of new messages on it.',
+              'Link this phone again from your primary phone to see all your '
+              'message history.',
             ),
           ),
         );

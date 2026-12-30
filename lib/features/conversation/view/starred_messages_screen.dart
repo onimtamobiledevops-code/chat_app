@@ -297,8 +297,7 @@ class _NoneStarred extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Touch and hold a message in any chat, then tap Star, to find it '
-            'here later.',
+            'Touch and hold a message, then tap Star to keep it here.',
             textAlign: TextAlign.center,
             style: TextStyle(color: context.subtext, height: 1.4),
           ),

@@ -122,8 +122,8 @@ class _RecoveryCodeEntryScreenState
       builder: (context) => AlertDialog(
         title: const Text('Start over without the code?'),
         content: const Text(
-          "Your old messages can't be shown on any device after this. Your "
-          'other devices will be signed out.',
+          "You'll lose your old messages, and your other devices will be "
+          'signed out.',
         ),
         actions: [
           TextButton(
@@ -180,10 +180,10 @@ class _RecoveryCodeEntryScreenState
         AuthHeading(
           title: 'Enter your recovery code',
           message: _restoring
-              ? 'This phone becomes your primary phone and your old messages '
-                    'come back. Your other devices will be signed out.'
-              : 'Your messages are end-to-end encrypted. Enter the 30-character '
-                    'recovery code you wrote down to read them on this phone.',
+              ? 'This brings back your old messages and makes this your '
+                    'primary phone. Your other devices will be signed out.'
+              : 'Enter the 30-character code you wrote down to read your '
+                    'messages here.',
         ),
         const SizedBox(height: 28),
         TextField(

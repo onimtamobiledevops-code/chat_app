@@ -148,26 +148,19 @@ Future<void> confirmLogOut(
       title: Text(erase ? 'Log out and erase this phone?' : 'Log out?'),
       content: Text(
         erase
-            ? 'Use this before you sell this phone or give it to someone. '
-                  'Your messages and the key to your message history are '
-                  'removed from this phone, so reading your old messages '
-                  'after logging in again needs your recovery code.'
+            ? "Do this before you sell or give away this phone. You'll need "
+                  'your recovery code to read your old messages again.'
             : !primary
-            ? 'Your messages are removed from this phone. To use ChatWBee '
-                  'here again, verify your mobile number by SMS, then link '
-                  'this phone from your primary phone, or use your recovery '
-                  'code with a new one-time PIN from an admin.'
+            ? 'Your messages are removed from this phone. To come back, link '
+                  'it from your primary phone, or use your recovery code and a '
+                  'one-time PIN from an admin.'
             : linked.isEmpty
-            ? 'Your messages are removed from this phone, but it keeps the '
-                  'key to your message history: log in here again and your '
-                  'messages come back, without your recovery code.'
-            : 'Your messages are removed from this phone. Your linked '
-                  'devices are still signed in '
-                  '(${linked.map((device) => device.label).join(', ')}), so '
-                  "this phone can't come back as your primary phone, and "
-                  "you'd need your recovery code to read your messages here "
-                  'again. Sign them out too? You can link them again '
-                  'afterwards.',
+            ? 'Your messages are removed from this phone. They come back when'
+                  ' you log in here again.'
+            : 'Your messages are removed from this phone. Sign out '
+                  '${linked.map((device) => device.label).join(', ')} too, or '
+                  "you'll need your recovery code to read them here again. "
+                  'You can link them again later.',
       ),
       actions: [
         TextButton(

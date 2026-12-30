@@ -1411,8 +1411,8 @@ Future<bool?> _confirmShareScreen(BuildContext context, CallColors colors) =>
               ),
               const SizedBox(height: 8),
               const Text(
-                'Everyone on the call will see everything on your screen, '
-                'including notifications, until you stop sharing.',
+                'Everyone on the call will see your whole screen, including '
+                'notifications.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white70),
               ),

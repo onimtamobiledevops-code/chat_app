@@ -119,9 +119,8 @@ class _DisappearingMessagesScreenState
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'For more privacy, new messages in this chat disappear '
-                  'for everyone after the time you pick. Messages sent '
-                  'before stay. $whoChanges',
+                  'New messages disappear for everyone after this time. Older'
+                  ' messages stay. $whoChanges',
                   textAlign: TextAlign.center,
                   style: note,
                 ),

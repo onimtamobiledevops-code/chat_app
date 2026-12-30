@@ -68,8 +68,7 @@ class _MuteDialogState extends State<MuteDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            "You won't be notified of new messages in this chat, on any of "
-            'your devices. Calls still ring.',
+            'No message alerts on any of your devices. Calls still ring.',
             style: TextStyle(color: context.subtext, fontSize: 13.5),
           ),
           const SizedBox(height: 8),

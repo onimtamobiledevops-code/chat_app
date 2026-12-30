@@ -16,25 +16,19 @@ class PrivacyScreen extends ConsumerWidget {
       which: PrivacySwitch.lastSeen,
       icon: Icons.access_time_rounded,
       title: 'Last seen and online',
-      subtitle:
-          "If you turn this off, people won't see when you're online or "
-          "were last online, and you won't see theirs.",
+      subtitle: "Others see when you're online",
     ),
     (
       which: PrivacySwitch.typing,
       icon: Icons.keyboard_rounded,
       title: 'Typing',
-      subtitle:
-          "If you turn this off, people won't see when you're typing, and "
-          "you won't see when they are.",
+      subtitle: "Others see when you're typing",
     ),
     (
       which: PrivacySwitch.readReceipts,
       icon: Icons.done_all_rounded,
       title: 'Read receipts',
-      subtitle:
-          "If you turn this off, people won't see blue ticks when you read "
-          "their messages, and you won't see them on yours. Also in groups.",
+      subtitle: 'Blue ticks for read messages, also in groups',
     ),
   ];
 
@@ -85,7 +79,6 @@ class PrivacyScreen extends ConsumerWidget {
                         secondary: Icon(item.icon, color: colors.primary),
                         title: Text(item.title),
                         subtitle: Text(item.subtitle),
-                        isThreeLine: true,
                         value: !(settings?.hides(item.which) ?? false),
                         // Not before they're known.
                         onChanged: settings == null
@@ -99,6 +92,7 @@ class PrivacyScreen extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
+                  "If you turn one off, you won't see it from others either. "
                   'These apply on all your devices.',
                   style: TextStyle(color: context.subtext, fontSize: 13),
                 ),

@@ -103,8 +103,7 @@ class _OneTimePinScreenState extends ConsumerState<OneTimePinScreen> {
     builder: (context) => AlertDialog(
       title: const Text('Need a new PIN?'),
       content: const Text(
-        'A one-time PIN works once and expires after a while. Ask an admin '
-        'to send you a new one, then enter it here.',
+        'Each PIN works once and expires. Ask an admin for a new one.',
       ),
       actions: [
         FilledButton(

@@ -72,9 +72,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                 icon: Icons.contacts_outlined,
                 title: 'Find your friends',
                 message:
-                    'Allow ChatWBee to read your contacts to see who is on '
-                    'ChatWBee. Only phone numbers are checked. You can also '
-                    'type a phone number above.',
+                    "Allow contacts to see who's on ChatWBee. We only check "
+                    'phone numbers. Or type a number above.',
                 action: 'Allow access',
                 onAction: () => ref.invalidate(contactsProvider),
               ),
@@ -83,9 +82,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               _Message(
                 icon: Icons.person_search_outlined,
                 title: 'No contacts on ChatWBee yet',
-                message:
-                    'Invite your friends to ChatWBee to chat with them here, '
-                    'or type a phone number above.',
+                message: 'Invite your friends, or type a phone number above.',
                 action: 'Refresh',
                 onAction: () => ref.invalidate(contactsProvider),
               ),
@@ -193,8 +190,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(32, 24, 32, 0),
             child: Text(
-              'No contacts found. To message someone who isn\'t in your '
-              'contacts, type their whole phone number.',
+              'No contacts found. Try typing the full phone number.',
               textAlign: TextAlign.center,
               style: TextStyle(color: context.subtext, height: 1.4),
             ),
@@ -297,8 +293,8 @@ class _NumberResult extends ConsumerWidget {
         context,
         icon: const Icon(Icons.person_off_outlined),
         text:
-            "This number isn't on ChatWBee. Check it, with the country code "
-            'if it\'s from another country.',
+            "This number isn't on ChatWBee. Check the number and country "
+            'code.',
       ),
       _ => _note(
         context,

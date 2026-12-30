@@ -85,8 +85,8 @@ class _RecoveryCodeSetupScreenState
               ? 'Your new recovery code'
               : 'Write down your recovery code',
           message:
-              "You'll need it to read your messages on a new phone if you "
-              'lose this one. Nobody else has it, not even ChatWBee.',
+              "You'll need it to read your messages on a new phone. Only you "
+              'have it, so keep it safe.',
         ),
         const SizedBox(height: 28),
         _CodeCard(groups: _groups),

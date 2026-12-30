@@ -111,10 +111,8 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
             title: Text(one ? 'Delete this call?' : 'Delete $count calls?'),
             content: Text(
               one
-                  ? "It's removed from your Recents on all your devices. "
-                        'Others keep it in theirs.'
-                  : "They're removed from your Recents on all your devices. "
-                        'Others keep them in theirs.',
+                  ? 'Deleted from all your devices. Others still have it.'
+                  : 'Deleted from all your devices. Others still have them.',
             ),
             actions: [
               TextButton(

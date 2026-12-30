@@ -3466,7 +3466,7 @@ void main() {
     expect(find.text('Demo User'), findsOneWidget);
     await tester.tap(find.text('Logout'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('without your recovery code'), findsOneWidget);
+    expect(find.textContaining('come back when you log in'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
@@ -3524,7 +3524,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Only the iPad is still signed in.
-    expect(find.textContaining('(iPad)'), findsOneWidget);
+    expect(find.textContaining('Sign out iPad too'), findsOneWidget);
     await tester.tap(find.text('Sign them out too'));
     await tester.pumpAndSettle();
     expect(deleted, ['ipad']);
@@ -3567,7 +3567,7 @@ void main() {
     await tester.tap(erase);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Use this before you sell'), findsOneWidget);
+    expect(find.textContaining('Do this before you sell'), findsOneWidget);
     await tester.tap(find.text('Erase and log out'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
@@ -8864,8 +8864,8 @@ void main() {
       expect(find.text('Delete 2 messages?'), findsOneWidget);
       expect(
         find.text(
-          "They're removed from your view only, on all your devices. "
-          'Others in the chat can still see them.',
+          'Deleted only for you, on all your devices. '
+          'Others can still see them.',
         ),
         findsOneWidget,
       );
@@ -8898,8 +8898,8 @@ void main() {
       expect(find.text('Delete 1 message?'), findsOneWidget);
       expect(
         find.text(
-          "It's removed from your view only, on all your devices. "
-          'Others in the chat can still see it.',
+          'Deleted only for you, on all your devices. '
+          'Others can still see it.',
         ),
         findsOneWidget,
       );
@@ -9248,10 +9248,7 @@ void main() {
       await swipe(tester, 'k1');
       expect(find.text('Delete this call?'), findsOneWidget);
       expect(
-        find.text(
-          "It's removed from your Recents on all your devices. "
-          'Others keep it in theirs.',
-        ),
+        find.text('Deleted from all your devices. Others still have it.'),
         findsOneWidget,
       );
       // Not yet: it comes back.
@@ -9361,10 +9358,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Delete 3 calls?'), findsOneWidget);
       expect(
-        find.text(
-          "They're removed from your Recents on all your devices. "
-          'Others keep them in theirs.',
-        ),
+        find.text('Deleted from all your devices. Others still have them.'),
         findsOneWidget,
       );
       await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);

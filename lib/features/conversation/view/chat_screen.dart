@@ -677,10 +677,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (!await _confirm(
           one ? 'Delete 1 message?' : 'Delete $count messages?',
           one
-              ? "It's removed from your view only, on all your devices. "
-                    'Others in the chat can still see it.'
-              : "They're removed from your view only, on all your devices. "
-                    'Others in the chat can still see them.',
+              ? 'Deleted only for you, on all your devices. Others can still '
+                    'see it.'
+              : 'Deleted only for you, on all your devices. Others can still '
+                    'see them.',
         ) ||
         !mounted) {
       return;

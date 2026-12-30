@@ -108,8 +108,8 @@ class _CreatePinScreenState extends ConsumerState<CreatePinScreen> {
             title: confirming ? 'Confirm your PIN' : 'Create your PIN',
             message: confirming
                 ? 'Enter the same PIN again.'
-                : "Choose a $pinLength-digit PIN. You'll enter it every time "
-                      'you open ChatWBee on this phone.',
+                : "Choose $pinLength digits. You'll use them to open "
+                      'ChatWBee.',
           ),
           const SizedBox(height: 36),
           CodeInput(

@@ -19,10 +19,8 @@ Future<bool> deleteChatAsked(
     context,
     title: 'Delete this chat?',
     message: chat.isSystem
-        ? 'Its messages will be removed from this phone and your other '
-              'devices.'
-        : 'Its messages will be removed from this phone and your other '
-              'devices. $name will still have them.',
+        ? 'Its messages are deleted from all your devices.'
+        : 'Deleted from all your devices. $name will still have them.',
     action: 'Delete chat',
   );
   if (!yes) return false;

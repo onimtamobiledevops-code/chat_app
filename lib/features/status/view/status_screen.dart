@@ -515,8 +515,7 @@ Future<void> _reachContacts(BuildContext context, WidgetRef ref) async {
     ..showSnackBar(
       const SnackBar(
         content: Text(
-          'Only your contacts see your status. Allow ChatWBee to read your '
-          'contacts so they can.',
+          'Only your contacts see your status. Allow contacts so they can.',
         ),
       ),
     );

@@ -781,8 +781,7 @@ class _TipsSheet extends StatelessWidget {
             step(3, 'Slowly turn your head left'),
             const SizedBox(height: 4),
             Text(
-              'Use good light, take off sunglasses or a hat, and keep only '
-              'your face in view.',
+              'Use good light. No sunglasses or hat.',
               style: TextStyle(color: context.subtext),
             ),
             const SizedBox(height: 20),

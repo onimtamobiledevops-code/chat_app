@@ -41,8 +41,7 @@ class LinkedDevicesScreen extends ConsumerWidget {
       builder: (context) => AlertDialog(
         title: Text('Log out ${device.label}?'),
         content: const Text(
-          "It won't get new messages. To use ChatWBee on it again, link it "
-          'from this phone.',
+          'To use ChatWBee on it again, link it from this phone.',
         ),
         actions: [
           TextButton(
@@ -118,8 +117,7 @@ class LinkedDevicesScreen extends ConsumerWidget {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
           children: [
             Text(
-              'Use ChatWBee on other devices with the same number. Messages '
-              'stay end-to-end encrypted on every device.',
+              'Use ChatWBee on your other devices, with the same encryption.',
               style: TextStyle(color: context.subtext, height: 1.4),
             ),
             const SizedBox(height: 20),

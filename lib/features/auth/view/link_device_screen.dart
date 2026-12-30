@@ -136,11 +136,9 @@ class _LinkDeviceScreenState extends ConsumerState<LinkDeviceScreen> {
       builder: (context) => AlertDialog(
         title: const Text("Can't use your primary phone?"),
         content: const Text(
-          'You can make this phone your primary phone instead. You will need '
-          'a one-time PIN from an admin, and your other devices will be '
-          'signed out.\n\n'
-          'With your recovery code, your old messages come back. Without it, '
-          "they can't be shown on any device.",
+          'Make this phone your primary phone with a one-time PIN from an '
+          'admin. Your other devices will be signed out.\n\nOld messages only'
+          ' come back with your recovery code.',
         ),
         actions: [
           TextButton(
@@ -173,9 +171,9 @@ class _LinkDeviceScreenState extends ConsumerState<LinkDeviceScreen> {
         AuthHeading(
           title: 'Link this phone',
           message:
-              '${user?.id ?? 'This number'} is already used on another phone. '
-              'Open ChatWBee on your primary phone, go to Linked devices → '
-              'Link a device, and scan this code.',
+              '${user?.id ?? 'This number'} is used on another phone. On that '
+              'phone, open Linked devices → Link a device, then scan this '
+              'code.',
         ),
         const SizedBox(height: 28),
         Center(child: _qrCode()),

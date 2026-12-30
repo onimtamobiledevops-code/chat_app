@@ -83,8 +83,7 @@ class _AccountStatusScreenState extends ConsumerState<AccountStatusScreen> {
         Icons.hourglass_top_rounded,
         scheme.primary,
         'Waiting for approval',
-        'Your request is waiting for approval. '
-            "You can use ChatWBee as soon as it's approved.",
+        "You can use ChatWBee as soon as you're approved.",
       ),
     };
     final reason = account.statusReason?.trim();

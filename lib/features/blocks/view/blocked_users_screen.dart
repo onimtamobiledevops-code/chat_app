@@ -73,8 +73,8 @@ class _BlockedUsersScreenState extends ConsumerState<BlockedUsersScreen> {
                       return Padding(
                         padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
                         child: Text(
-                          "You and the people here can't message or call each "
-                          "other one-to-one. Groups aren't affected.",
+                          "You can't message or call each other. Groups "
+                          "aren't affected.",
                           style: subtext,
                         ),
                       );

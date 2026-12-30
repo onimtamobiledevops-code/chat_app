@@ -21,9 +21,8 @@ Future<bool> blockAsked(
     context,
     title: 'Block ${user.name}?',
     message:
-        "You won't be able to message or call each other one-to-one. Groups "
-        "you're both in aren't affected. The chat leaves your list until you "
-        'unblock them in Settings → Blocked users.',
+        "You can't message or call each other, except in groups. The chat is "
+        'hidden until you unblock them in Settings.',
     action: 'Block',
   );
   if (!yes) return false;

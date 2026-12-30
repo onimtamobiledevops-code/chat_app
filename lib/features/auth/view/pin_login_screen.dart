@@ -66,8 +66,7 @@ class _PinLoginScreenState extends ConsumerState<PinLoginScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Forgot your PIN?'),
         content: const Text(
-          'Ask an admin to reset your PIN. They will text you a one-time PIN, '
-          'and you can then choose a new PIN.',
+          "Ask an admin to reset it. They'll text you a one-time PIN.",
         ),
         actions: [
           TextButton(

@@ -24,8 +24,8 @@ class _StartOverScreenState extends ConsumerState<StartOverScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Start over?'),
         content: const Text(
-          "Your old messages can't be shown on any device after this. Your "
-          'other devices will be signed out.',
+          "You'll lose your old messages, and your other devices will be "
+          'signed out.',
         ),
         actions: [
           TextButton(
@@ -70,9 +70,8 @@ class _StartOverScreenState extends ConsumerState<StartOverScreen> {
         const AuthHeading(
           title: 'Start over on this phone',
           message:
-              'This phone becomes your primary phone. Your other devices will '
-              "be signed out, and your old messages can't be shown on any "
-              'device.',
+              "This phone becomes your primary phone. You'll lose your old "
+              'messages, and your other devices will be signed out.',
         ),
         const SizedBox(height: 32),
         FilledButton(

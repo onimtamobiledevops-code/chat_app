@@ -81,9 +81,8 @@ class _ScanLinkScreenState extends ConsumerState<ScanLinkScreen> {
       icon: Icon(_platformIcon(request.device.platform)),
       title: const Text('Link this device?'),
       content: Text(
-        '${request.device.label} will get your chats and can read your '
-        "message history. Only link devices that are yours and you're "
-        'holding now.',
+        '${request.device.label} will get your chats and message history. '
+        'Only link a device that is yours and with you now.',
       ),
       actions: [
         TextButton(
@@ -150,8 +149,8 @@ class _ScanLinkScreenState extends ConsumerState<ScanLinkScreen> {
               padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
               child: Text(
                 _message ??
-                    'On the other device, open ChatWBee and sign in with your '
-                        'number. Then scan the code it shows.',
+                    'Sign in to ChatWBee on the other device, then scan its '
+                        'code.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _message != null

@@ -57,10 +57,9 @@ class SecurityLine extends StatelessWidget {
     builder: (context) => AlertDialog(
       title: const Text('Security code changed'),
       content: Text(
-        '$name may have reinstalled ChatWBee or changed phones. Your '
-        'messages are still end-to-end encrypted.\n\n'
-        "If you didn't expect this, check with $name in person or by phone "
-        'before you send anything private.',
+        '$name may have reinstalled ChatWBee or changed phones. Your messages'
+        ' are still encrypted.\n\nNot expecting this? Check with them in '
+        'person or by phone before sending anything private.',
       ),
       actions: [
         TextButton(

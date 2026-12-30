@@ -129,9 +129,8 @@ class _HiddenChatsScreenState extends ConsumerState<HiddenChatsScreen> {
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
                       child: Text(
-                        "These chats stay hidden, and don't alert you, when "
-                        'new messages arrive. Touch and hold one to unhide '
-                        'it.',
+                        'Hidden chats are silent. Touch and hold one to '
+                        'unhide it.',
                         style: TextStyle(color: context.subtext, height: 1.4),
                       ),
                     )
@@ -198,8 +197,7 @@ class _NoHiddenChats extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Touch and hold a chat in your list and choose "Hide chat". '
-              'It stays here, without alerts, until you unhide it.',
+              'To hide a chat, touch and hold it, then choose "Hide chat".',
               style: TextStyle(color: context.subtext, height: 1.4),
               textAlign: TextAlign.center,
             ),
