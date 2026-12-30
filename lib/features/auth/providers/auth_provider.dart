@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/theme_mode_provider.dart';
 import '../../../data/models/models.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/attachment_repository.dart';
@@ -161,6 +162,7 @@ class AuthNotifier extends AsyncNotifier<Account?> {
       if (erasePhone) {
         await e2ee.forgetKeptKeyrings();
         await ref.read(favouritesStoreProvider).forget();
+        await resetLook(ref);
       }
       await ref.read(attachmentRepositoryProvider).wipe();
     } on Object catch (e) {

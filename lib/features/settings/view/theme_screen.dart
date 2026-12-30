@@ -1,202 +1,170 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
-import '../../auth/providers/auth_provider.dart';
+import 'chat_theme_screen.dart';
 
+/// How the app and the chats look.
 class ThemeScreen extends ConsumerWidget {
   const ThemeScreen({super.key});
 
+  static const _modes = {
+    ThemeMode.system: 'System default',
+    ThemeMode.light: 'Light',
+    ThemeMode.dark: 'Dark',
+  };
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final selectedPalette = ref.watch(appThemePaletteProvider);
-    final selectedWallpaper = ref.watch(chatWallpaperProvider);
+    final palette = ref.watch(appThemePaletteProvider);
     final fontSize = ref.watch(messageFontSizeProvider);
-    final themeMode = ref.watch(themeModeProvider);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final colorScheme = Theme.of(context).colorScheme;
+    final mode = ref.watch(themeModeProvider);
+    final chatLook = ChatLook.of(
+      ref.watch(chatColorProvider),
+      ref.watch(chatWallpaperProvider),
+    );
+    const sides = EdgeInsets.symmetric(horizontal: 24);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Chat Theme')),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-          children: [
-            Text(
-              'Choose your theme',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 14),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                const spacing = 10.0;
-                final cardWidth = (constraints.maxWidth - spacing * 3) / 4;
-                final customPalette = selectedPalette.id == 'custom'
-                    ? selectedPalette
-                    : AppThemePalette.custom(const Color(0xFF178F9B));
-                final palettes = [...AppThemePalette.values, customPalette];
-
-                return Wrap(
-                  spacing: spacing,
-                  runSpacing: 12,
-                  children: [
-                    for (final palette in palettes)
-                      SizedBox(
-                        width: cardWidth,
-                        child: _PaletteTile(
-                          palette: palette,
-                          selected: selectedPalette.id == palette.id,
-                          onTap: () async {
-                            if (palette.id == 'custom') {
-                              final color = await _chooseCustomColor(context);
-                              if (color != null) {
-                                ref
-                                    .read(appThemePaletteProvider.notifier)
-                                    .setPalette(AppThemePalette.custom(color));
-                              }
-                              return;
-                            }
-                            ref
-                                .read(appThemePaletteProvider.notifier)
-                                .setPalette(palette);
-                          },
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Chat wallpaper',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                Text(
-                  selectedWallpaper.name,
-                  style: TextStyle(color: colorScheme.primary, fontSize: 12),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 92,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: ChatWallpaper.values.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 10),
-                itemBuilder: (context, index) {
-                  if (index == ChatWallpaper.values.length) {
-                    final customWallpaper = selectedWallpaper.id == 'custom'
-                        ? selectedWallpaper
-                        : ChatWallpaper.defaults;
-                    return _WallpaperTile(
-                      wallpaper: customWallpaper,
-                      selected: selectedWallpaper.id == 'custom',
-                      isGalleryPicker: true,
-                      onTap: () => _pickGalleryWallpaper(context, ref),
-                    );
-                  }
-                  final wallpaper = ChatWallpaper.values[index];
-                  return _WallpaperTile(
-                    wallpaper: wallpaper,
-                    selected: selectedWallpaper.id == wallpaper.id,
-                    onTap: () => ref
-                        .read(chatWallpaperProvider.notifier)
-                        .setWallpaper(wallpaper),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 22),
-            _SettingsPanel(
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-                    value: isDark,
-                    onChanged: (enabled) => ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(
-                          enabled ? ThemeMode.dark : ThemeMode.light,
-                        ),
-                    secondary: Icon(
-                      isDark
-                          ? Icons.dark_mode_rounded
-                          : Icons.light_mode_rounded,
-                      color: colorScheme.primary,
-                    ),
-                    title: const Text('Dark mode'),
-                    subtitle: const Text('Change the app appearance'),
-                    activeTrackColor: colorScheme.primary,
-                  ),
-                  const Divider(height: 1, indent: 16, endIndent: 16),
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-                    leading: const Icon(Icons.phone_android_rounded),
-                    title: const Text('Use device theme'),
-                    subtitle: Text(
-                      themeMode == ThemeMode.system
-                          ? 'Following your device settings'
-                          : 'Switch back to automatic appearance',
-                    ),
-                    trailing: themeMode == ThemeMode.system
-                        ? Icon(
-                            Icons.check_circle_rounded,
-                            color: colorScheme.primary,
-                          )
-                        : null,
-                    onTap: () => ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(ThemeMode.system),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Text(
-                  'Font size',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const Spacer(),
-                Text(
-                  '${fontSize.round()} px',
-                  style: TextStyle(color: context.subtext, fontSize: 13),
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                const Icon(Icons.text_fields_rounded, size: 18),
-                Expanded(
-                  child: Slider(
-                    min: 13,
-                    max: 22,
-                    divisions: 9,
-                    value: fontSize,
-                    activeColor: colorScheme.primary,
-                    onChanged: ref
-                        .read(messageFontSizeProvider.notifier)
-                        .setFontSize,
-                  ),
-                ),
-                const Icon(Icons.text_fields_rounded, size: 25),
-              ],
-            ),
-          ],
+      appBar: AppBar(title: const Text('Theme')),
+      body: ListView(
+        padding: EdgeInsets.only(
+          bottom: 24 + MediaQuery.paddingOf(context).bottom,
         ),
+        children: [
+          const LookHeading('App'),
+          ListTile(
+            contentPadding: sides,
+            leading: const Icon(Icons.brightness_6_outlined),
+            title: const Text('App theme'),
+            subtitle: Text(
+              _modes[mode]!,
+              style: TextStyle(color: context.subtext),
+            ),
+            onTap: () async {
+              final chosen = await _chooseMode(context, mode);
+              if (chosen != null) {
+                ref.read(themeModeProvider.notifier).setThemeMode(chosen);
+              }
+            },
+          ),
+          ListTile(
+            contentPadding: sides,
+            leading: const Icon(Icons.palette_outlined),
+            title: const Text('App colour'),
+            subtitle: Text(
+              palette.name,
+              style: TextStyle(color: context.subtext),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: _palettes(ref, palette),
+          ),
+          const LookHeading('Chats'),
+          ListTile(
+            contentPadding: sides,
+            leading: const Icon(Icons.wallpaper_rounded),
+            title: const Text('Default chat theme'),
+            subtitle: Text(
+              chatLook?.name ?? 'Custom',
+              style: TextStyle(color: context.subtext),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const ChatThemeScreen()),
+            ),
+          ),
+          ListTile(
+            contentPadding: sides,
+            leading: const Icon(Icons.text_fields_rounded),
+            title: const Text('Font size'),
+            trailing: Text(
+              '${fontSize.round()} px',
+              style: TextStyle(color: context.subtext, fontSize: 13),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Slider(
+              min: MessageFontSizeNotifier.min,
+              max: MessageFontSizeNotifier.max,
+              divisions: 9,
+              value: fontSize,
+              onChanged: ref.read(messageFontSizeProvider.notifier).setFontSize,
+            ),
+          ),
+        ],
       ),
     );
   }
+
+  Future<ThemeMode?> _chooseMode(BuildContext context, ThemeMode now) =>
+      showDialog<ThemeMode>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('App theme'),
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          content: RadioGroup<ThemeMode>(
+            groupValue: now,
+            onChanged: (mode) => Navigator.of(context).pop(mode),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final MapEntry(key: mode, value: name) in _modes.entries)
+                  RadioListTile<ThemeMode>(value: mode, title: Text(name)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      );
+
+  Widget _palettes(WidgetRef ref, AppThemePalette selected) => LayoutBuilder(
+    builder: (context, constraints) {
+      const spacing = 10.0;
+      final cardWidth = (constraints.maxWidth - spacing * 3) / 4;
+      final customPalette = selected.id == 'custom'
+          ? selected
+          : AppThemePalette.custom(const Color(0xFF178F9B));
+      final palettes = [...AppThemePalette.values, customPalette];
+
+      return Wrap(
+        spacing: spacing,
+        runSpacing: 12,
+        children: [
+          for (final palette in palettes)
+            SizedBox(
+              width: cardWidth,
+              child: _PaletteTile(
+                palette: palette,
+                selected: selected.id == palette.id,
+                onTap: () async {
+                  if (palette.id == 'custom') {
+                    final color = await _chooseCustomColor(context);
+                    if (color != null) {
+                      ref
+                          .read(appThemePaletteProvider.notifier)
+                          .setPalette(AppThemePalette.custom(color));
+                    }
+                    return;
+                  }
+                  ref
+                      .read(appThemePaletteProvider.notifier)
+                      .setPalette(palette);
+                },
+              ),
+            ),
+        ],
+      );
+    },
+  );
 
   Future<Color?> _chooseCustomColor(BuildContext context) {
     const colors = [
@@ -231,40 +199,6 @@ class ThemeScreen extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _pickGalleryWallpaper(
-    BuildContext context,
-    WidgetRef ref,
-  ) async {
-    try {
-      // The gallery takes the app to the background on Android; don't lock
-      // the app (and lose the picked photo) for that.
-      final image = await ref
-          .read(authProvider.notifier)
-          .keepUnlockedWhile(
-            () => ImagePicker().pickImage(
-              source: ImageSource.gallery,
-              maxWidth: 2400,
-              maxHeight: 2400,
-              imageQuality: 88,
-            ),
-          );
-      if (image == null || !context.mounted) return;
-
-      final bytes = await image.readAsBytes();
-      if (!context.mounted) return;
-      ref
-          .read(chatWallpaperProvider.notifier)
-          .setWallpaper(ChatWallpaper.customImage(bytes));
-    } on PlatformException catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.message ?? 'Could not open your photo gallery.'),
-        ),
-      );
-    }
   }
 }
 
@@ -333,119 +267,6 @@ class _PaletteTile extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _WallpaperTile extends StatelessWidget {
-  final ChatWallpaper wallpaper;
-  final bool selected;
-  final VoidCallback onTap;
-  final bool isGalleryPicker;
-
-  const _WallpaperTile({
-    required this.wallpaper,
-    required this.selected,
-    required this.onTap,
-    this.isGalleryPicker = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: isGalleryPicker ? 'Choose from gallery' : wallpaper.name,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          width: 64,
-          decoration: BoxDecoration(
-            gradient: wallpaper.imageBytes == null ? wallpaper.gradient : null,
-            image: wallpaper.imageBytes == null
-                ? null
-                : DecorationImage(
-                    image: MemoryImage(wallpaper.imageBytes!),
-                    fit: BoxFit.cover,
-                  ),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected
-                  ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).colorScheme.outlineVariant,
-              width: selected ? 2 : 1,
-            ),
-          ),
-          child: Stack(
-            children: [
-              if (isGalleryPicker)
-                const Center(
-                  child: Icon(
-                    Icons.add_photo_alternate_outlined,
-                    color: Colors.white,
-                    size: 24,
-                  ),
-                )
-              else
-                const Positioned(
-                  right: 8,
-                  bottom: 22,
-                  child: Icon(
-                    Icons.chat_bubble_rounded,
-                    color: Colors.white70,
-                    size: 22,
-                  ),
-                ),
-              if (selected)
-                const Positioned(
-                  top: 5,
-                  right: 5,
-                  child: Icon(
-                    Icons.check_circle,
-                    color: Colors.white,
-                    size: 17,
-                  ),
-                ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 4,
-                child: Text(
-                  isGalleryPicker
-                      ? wallpaper.id == 'custom'
-                            ? 'My photo'
-                            : 'Gallery'
-                      : wallpaper.name,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w600,
-                    shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsPanel extends StatelessWidget {
-  final Widget child;
-
-  const _SettingsPanel({required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: context.surface,
-      borderRadius: BorderRadius.circular(18),
-      clipBehavior: Clip.antiAlias,
-      child: child,
     );
   }
 }

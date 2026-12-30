@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/media/photo_picker.dart';
 import 'core/notifications/push_notification_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/theme/look_store.dart';
 import 'core/theme/theme_mode_provider.dart';
 import 'data/repositories/attachment_repository.dart';
 import 'features/auth/view/auth_gate.dart';
@@ -48,7 +49,13 @@ Future<void> main() async {
   FirebaseMessaging.onBackgroundMessage(onBackgroundPush);
   // Nothing of a view once message stays (MOBILE_INTEGRATION §8).
   AttachmentRepository.dropBriefLeftovers().ignore();
-  runApp(const ProviderScope(child: ChatApp()));
+  final look = await LookStore.open();
+  runApp(
+    ProviderScope(
+      overrides: [lookStoreProvider.overrideWithValue(look)],
+      child: const ChatApp(),
+    ),
+  );
 }
 
 /// The bundled fonts' licences, for the app's licence page.

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:chat_app/features/settings/view/theme_screen.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/media/sharer.dart';
 import 'package:chat_app/core/network/api_client.dart';
@@ -11377,53 +11378,112 @@ void main() {
     await _pumpApp(tester);
     await _login(tester);
 
+    MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
     await _openSettings(tester);
     await tester.tap(find.text('Theme'));
     await tester.pumpAndSettle();
-    expect(find.text('Chat Theme'), findsOneWidget);
-    expect(find.text('Dark mode'), findsOneWidget);
-    expect(find.text('Use device theme'), findsOneWidget);
-    await tester.ensureVisible(find.text('Chat wallpaper'));
-    await tester.drag(find.byType(ListView).at(1), const Offset(-300, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Gallery'), findsOneWidget);
-    expect(find.byIcon(Icons.add_photo_alternate_outlined), findsOneWidget);
 
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('App theme'));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
-      ThemeMode.dark,
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(app().themeMode, ThemeMode.dark);
+
+    await tester.tap(find.widgetWithText(InkWell, 'Ocean Blue'));
+    await tester.pumpAndSettle();
+    expect(app().theme!.colorScheme.primary, AppThemePalette.ocean.primary);
+
+    await tester.scrollUntilVisible(
+      find.byType(Slider),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(ThemeScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
-
-    await tester.tap(find.text('Ocean Blue'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<MaterialApp>(find.byType(MaterialApp))
-          .theme!
-          .colorScheme
-          .primary,
-      AppThemePalette.ocean.primary,
-    );
-
-    await tester.tap(find.text('Ocean'));
-    await tester.pumpAndSettle();
-    expect(find.text('Ocean'), findsNWidgets(2));
-
-    await tester.ensureVisible(find.text('Font size'));
     await tester.drag(find.byType(Slider), const Offset(120, 0));
     await tester.pumpAndSettle();
     final selectedFontSize = tester.widget<Slider>(find.byType(Slider)).value;
     expect(selectedFontSize, greaterThan(15));
     expect(find.text('${selectedFontSize.round()} px'), findsOneWidget);
 
-    await tester.tap(find.text('Use device theme'));
+    await tester.ensureVisible(find.text('App theme'));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
-      ThemeMode.system,
+    await tester.tap(find.text('App theme'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('System default').last);
+    await tester.pumpAndSettle();
+    expect(app().themeMode, ThemeMode.system);
+  });
+
+  testWidgets("a chat theme is shown first, then set: the chats' colour and "
+      'wallpaper change, not the app\'s', (tester) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.text('Messages')),
     );
+    await _openSettings(tester);
+    await tester.tap(find.text('Theme'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Default chat theme'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Default chat theme'));
+    await tester.pumpAndSettle();
+
+    // Only looked at: nothing changes.
+    await tester.tap(find.text('Rose'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the ones you send'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(container.read(chatColorProvider), isNull);
+
+    await tester.tap(find.text('Rose'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set for all chats'));
+    await tester.pumpAndSettle();
+    expect(container.read(chatWallpaperProvider), ChatWallpaper.rose);
+    const rose = Color(0xFFB54B74);
+    expect(container.read(chatColorProvider), rose);
+
+    // The colour alone, with the wallpaper kept.
+    await tester.ensureVisible(find.text('Chat colour'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chat colour'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Colour 4'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set for all chats'));
+    await tester.pumpAndSettle();
+    const blue = Color(0xFF2169B2);
+    expect(container.read(chatColorProvider), blue);
+    expect(container.read(chatWallpaperProvider), ChatWallpaper.rose);
+
+    // And the wallpaper alone.
+    await tester.tap(find.text('Wallpaper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose from gallery'), findsOneWidget);
+    await tester.tap(find.text('Night'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set for all chats'));
+    await tester.pumpAndSettle();
+    expect(container.read(chatWallpaperProvider), ChatWallpaper.night);
+    expect(container.read(chatColorProvider), blue);
+
+    for (var i = 0; i < 3; i++) {
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Nimali Perera').last);
+    await tester.pumpAndSettle();
+    Color primary(Finder finder) =>
+        Theme.of(tester.element(finder.first)).colorScheme.primary;
+    expect(primary(find.byType(MessageBubble)), blue);
+    expect(primary(find.byType(ChatScreen)), AppThemePalette.green.primary);
   });
 
   group('view once (MOBILE_INTEGRATION §8)', () {
@@ -11766,7 +11826,8 @@ void main() {
 
     expect(wallpaper.id, 'custom');
     expect(wallpaper.imageBytes, same(bytes));
-    expect(wallpaper.decoration.image, isNotNull);
-    expect(wallpaper.decoration.gradient, isNull);
+    final decoration = wallpaper.decorationFor(Brightness.light);
+    expect(decoration.image, isNotNull);
+    expect(decoration.gradient, isNull);
   });
 }

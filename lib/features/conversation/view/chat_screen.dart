@@ -1351,6 +1351,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ref.watch(messageMarksProvider(widget.chatId)).value ??
         const MessageMarks();
     final wallpaper = ref.watch(chatWallpaperProvider);
+    final chatColor = ref.watch(chatColorProvider);
     final messageFontSize = ref.watch(messageFontSizeProvider);
     final myId = ref.watch(authProvider.select((a) => a.value?.user.id));
     final me = ref.watch(authProvider.select((a) => a.value?.user));
@@ -1589,155 +1590,161 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ],
             ),
-      body: Column(
-        children: [
-          if (isGroup && !removed)
-            _RunningCall(chatId: widget.chatId, group: header),
-          const ConnectionNotice(margin: EdgeInsets.fromLTRB(12, 8, 12, 0)),
-          if (_pinned(conversation.value, marks) case final pinned
-              when pinned.isNotEmpty)
-            PinnedBar(
-              pinned: pinned,
-              index: _pinnedAt % pinned.length,
-              senderOf: isGroup ? senderName : null,
-              onTap: () => _openPinned(pinned),
-              onLongPress: () => _pinnedMenu(pinned),
-            ),
-          Expanded(
-            child: DecoratedBox(
-              decoration: wallpaper.decoration,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  const ChatDoodlePattern(),
-                  conversation.when(
-                    data: (state) => _messages(
-                      state,
-                      marks: marks,
-                      fontSize: messageFontSize,
-                      isGroup: isGroup,
-                      official: official,
-                      myId: myId,
-                      people: [
-                        if (isGroup)
-                          for (final member
-                              in chat?.members ?? const <ChatMember>[])
-                            member.user
-                        else if (!official)
-                          header,
-                      ],
-                      nameOf: nameOf,
-                      authorOf: authorOf,
-                      senderOf: senderName,
-                      typing: typing,
-                      typists: typists,
-                    ),
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    // No answer: the notice above says so, and it opens by
-                    // itself.
-                    error: (e, _) => isUnanswered(e)
-                        ? const Center(child: CircularProgressIndicator())
-                        : Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(32),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    e.toString(),
-                                    textAlign: TextAlign.center,
-                                  ),
-                                  TextButton(
-                                    onPressed: () => ref.invalidate(
-                                      conversationProvider(widget.chatId),
+      body: Theme(
+        data: chatThemeData(Theme.of(context), chatColor),
+        child: Column(
+          children: [
+            if (isGroup && !removed)
+              _RunningCall(chatId: widget.chatId, group: header),
+            const ConnectionNotice(margin: EdgeInsets.fromLTRB(12, 8, 12, 0)),
+            if (_pinned(conversation.value, marks) case final pinned
+                when pinned.isNotEmpty)
+              PinnedBar(
+                pinned: pinned,
+                index: _pinnedAt % pinned.length,
+                senderOf: isGroup ? senderName : null,
+                onTap: () => _openPinned(pinned),
+                onLongPress: () => _pinnedMenu(pinned),
+              ),
+            Expanded(
+              child: DecoratedBox(
+                decoration: wallpaper.decorationFor(
+                  Theme.of(context).brightness,
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ChatDoodlePattern(),
+                    conversation.when(
+                      data: (state) => _messages(
+                        state,
+                        marks: marks,
+                        fontSize: messageFontSize,
+                        isGroup: isGroup,
+                        official: official,
+                        myId: myId,
+                        people: [
+                          if (isGroup)
+                            for (final member
+                                in chat?.members ?? const <ChatMember>[])
+                              member.user
+                          else if (!official)
+                            header,
+                        ],
+                        nameOf: nameOf,
+                        authorOf: authorOf,
+                        senderOf: senderName,
+                        typing: typing,
+                        typists: typists,
+                      ),
+                      loading: () =>
+                          const Center(child: CircularProgressIndicator()),
+                      // No answer: the notice above says so, and it opens by
+                      // itself.
+                      error: (e, _) => isUnanswered(e)
+                          ? const Center(child: CircularProgressIndicator())
+                          : Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(32),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      e.toString(),
+                                      textAlign: TextAlign.center,
                                     ),
-                                    child: const Text('Try again'),
-                                  ),
-                                ],
+                                    TextButton(
+                                      onPressed: () => ref.invalidate(
+                                        conversationProvider(widget.chatId),
+                                      ),
+                                      child: const Text('Try again'),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          // While choosing, the bar is over the message box, which stays
-          // (with what's typed) and keeps its size, so the list doesn't move.
-          Stack(
-            key: _bottom,
-            children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: double.infinity,
-                  minHeight: _selected == null
-                      ? 0
-                      : SelectionBar.heightIn(context),
-                ),
-                child: Visibility(
-                  visible: _selected == null,
-                  maintainState: true,
-                  maintainAnimation: true,
-                  maintainSize: true,
-                  child: removed
-                      ? const _Notice("You're no longer in this group.")
-                      : official
-                      ? const _Notice('Only ChatWBee can send messages here.')
-                      : blocked
-                      ? BlockedNotice(header)
-                      : chat != null && !chat.canSend
-                      ? const _Notice('Only admins can send messages.')
-                      : unknown
-                      ? const SizedBox.shrink()
-                      : MessageInput(
-                          focusNode: _inputFocus,
-                          onSend: _send,
-                          onTextChanged: (text) =>
-                              _typing.onTextChanged(widget.chatId, text),
-                          onAttach: _attach,
-                          onVoice: _sendVoice,
-                          editingText: _editing?.text,
-                          mentionable: [
-                            if (isGroup)
-                              for (final member
-                                  in chat?.members ?? const <ChatMember>[])
-                                if (member.user.id != myId) member,
-                          ],
-                          banner: _editing != null
-                              ? InputBanner(
-                                  icon: Icons.edit_outlined,
-                                  title: 'Edit message',
-                                  text: _editing!.text,
-                                  onClose: () =>
-                                      setState(() => _editing = null),
-                                )
-                              : _replyTo != null
-                              ? InputBanner(
-                                  icon: Icons.reply_rounded,
-                                  title: 'Replying to ${senderName(_replyTo!)}',
-                                  text: _replyTo!.preview,
-                                  onClose: () =>
-                                      setState(() => _replyTo = null),
-                                )
-                              : null,
-                        ),
-                ),
-              ),
-              if (_selected != null)
-                Positioned.fill(
-                  child: SelectionBar(
-                    count: chosen.length,
-                    onCancel: _stopSelecting,
-                    onDelete: () => _deleteChosen(chosen),
-                    onShare: chosen.isNotEmpty && chosen.every(canShare)
-                        ? () => _shareChosen(chosen)
-                        : null,
+            // While choosing, the bar is over the message box, which stays
+            // (with what's typed) and keeps its size, so the list doesn't move.
+            Stack(
+              key: _bottom,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: double.infinity,
+                    minHeight: _selected == null
+                        ? 0
+                        : SelectionBar.heightIn(context),
+                  ),
+                  child: Visibility(
+                    visible: _selected == null,
+                    maintainState: true,
+                    maintainAnimation: true,
+                    maintainSize: true,
+                    child: removed
+                        ? const _Notice("You're no longer in this group.")
+                        : official
+                        ? const _Notice('Only ChatWBee can send messages here.')
+                        : blocked
+                        ? BlockedNotice(header)
+                        : chat != null && !chat.canSend
+                        ? const _Notice('Only admins can send messages.')
+                        : unknown
+                        ? const SizedBox.shrink()
+                        : MessageInput(
+                            focusNode: _inputFocus,
+                            onSend: _send,
+                            onTextChanged: (text) =>
+                                _typing.onTextChanged(widget.chatId, text),
+                            onAttach: _attach,
+                            onVoice: _sendVoice,
+                            editingText: _editing?.text,
+                            mentionable: [
+                              if (isGroup)
+                                for (final member
+                                    in chat?.members ?? const <ChatMember>[])
+                                  if (member.user.id != myId) member,
+                            ],
+                            banner: _editing != null
+                                ? InputBanner(
+                                    icon: Icons.edit_outlined,
+                                    title: 'Edit message',
+                                    text: _editing!.text,
+                                    onClose: () =>
+                                        setState(() => _editing = null),
+                                  )
+                                : _replyTo != null
+                                ? InputBanner(
+                                    icon: Icons.reply_rounded,
+                                    title:
+                                        'Replying to ${senderName(_replyTo!)}',
+                                    text: _replyTo!.preview,
+                                    onClose: () =>
+                                        setState(() => _replyTo = null),
+                                  )
+                                : null,
+                          ),
                   ),
                 ),
-            ],
-          ),
-        ],
+                if (_selected != null)
+                  Positioned.fill(
+                    child: SelectionBar(
+                      count: chosen.length,
+                      onCancel: _stopSelecting,
+                      onDelete: () => _deleteChosen(chosen),
+                      onShare: chosen.isNotEmpty && chosen.every(canShare)
+                          ? () => _shareChosen(chosen)
+                          : null,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
     return PopScope(
