@@ -5,7 +5,6 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_mode_provider.dart';
 import '../../../data/models/models.dart';
-import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../../shared/widgets/community_badge.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -44,154 +43,149 @@ class SettingsScreen extends ConsumerWidget {
         (themeMode == ThemeMode.system &&
             MediaQuery.platformBrightnessOf(context) == Brightness.dark);
 
-    return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-        children: [
-          Row(
-            children: [
-              const AppLogo(markSize: 42),
-              const SizedBox(width: 14),
-              Text(
-                'Settings',
-                style: Theme.of(context).textTheme.headlineMedium,
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          if (user != null)
-            _SettingsCard(
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(16),
-                leading: Avatar(user: user, size: 52, showOnline: false),
-                title: Text(
-                  user.name,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(user.id),
-                      if (community != null) ...[
-                        const SizedBox(height: 6),
-                        CommunityBadge(community),
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+          children: [
+            if (user != null)
+              _SettingsCard(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.all(16),
+                  leading: Avatar(user: user, size: 52, showOnline: false),
+                  title: Text(
+                    user.name,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(user.id),
+                        if (community != null) ...[
+                          const SizedBox(height: 6),
+                          CommunityBadge(community),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => open(const ProfileScreen()),
                 ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => open(const ProfileScreen()),
               ),
-            ),
-          const SizedBox(height: 24),
-          const _SectionHeading('PRIVACY'),
-          const SizedBox(height: 10),
-          _SettingsCard(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: Icon(
-                    Icons.lock_outline_rounded,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  title: const Text('Privacy'),
-                  subtitle: const Text('Last seen, typing and read receipts'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => open(const PrivacyScreen()),
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.devices_rounded,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  title: const Text('Linked devices'),
-                  subtitle: const Text('Use ChatWBee on other devices'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => open(const LinkedDevicesScreen()),
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.block_rounded,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  title: const Text('Blocked users'),
-                  subtitle: const Text("People who can't message or call you"),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => open(const BlockedUsersScreen()),
-                ),
-                if (isPrimary)
+            const SizedBox(height: 24),
+            const _SectionHeading('PRIVACY'),
+            const SizedBox(height: 10),
+            _SettingsCard(
+              child: Column(
+                children: [
                   ListTile(
                     leading: Icon(
-                      Icons.key_rounded,
+                      Icons.lock_outline_rounded,
                       color: Theme.of(context).colorScheme.primary,
                     ),
-                    title: const Text('Change recovery code'),
+                    title: const Text('Privacy'),
+                    subtitle: const Text('Last seen, typing and read receipts'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => open(const PrivacyScreen()),
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.devices_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Linked devices'),
+                    subtitle: const Text('Use ChatWBee on other devices'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => open(const LinkedDevicesScreen()),
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.block_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Blocked users'),
                     subtitle: const Text(
-                      'Needed to read your messages on a new phone',
+                      "People who can't message or call you",
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () =>
-                        open(const RecoveryCodeSetupScreen(changing: true)),
+                    onTap: () => open(const BlockedUsersScreen()),
                   ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          const _SectionHeading('THEME'),
-          const SizedBox(height: 10),
-          _SettingsCard(
-            child: ListTile(
-              leading: Icon(
-                Icons.palette_outlined,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              title: const Text('Theme'),
-              subtitle: Text(
-                '${ref.watch(appThemePaletteProvider).name} · '
-                '${followsDarkTheme ? 'Dark' : 'Light'} mode',
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const ThemeScreen()),
+                  if (isPrimary)
+                    ListTile(
+                      leading: Icon(
+                        Icons.key_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      title: const Text('Change recovery code'),
+                      subtitle: const Text(
+                        'Needed to read your messages on a new phone',
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () =>
+                          open(const RecoveryCodeSetupScreen(changing: true)),
+                    ),
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: 24),
-          const _SectionHeading('ACCOUNT'),
-          const SizedBox(height: 10),
-          _SettingsCard(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(
-                    Icons.logout_rounded,
-                    color: Colors.redAccent,
-                  ),
-                  title: const Text(
-                    'Log out',
-                    style: TextStyle(color: Colors.redAccent),
-                  ),
-                  subtitle: const Text('Sign out of this device'),
-                  onTap: () => confirmLogOut(context, ref),
+            const SizedBox(height: 24),
+            const _SectionHeading('THEME'),
+            const SizedBox(height: 10),
+            _SettingsCard(
+              child: ListTile(
+                leading: Icon(
+                  Icons.palette_outlined,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          const _SectionHeading('ABOUT'),
-          const SizedBox(height: 10),
-          _SettingsCard(
-            child: ListTile(
-              leading: const Icon(Icons.info_outline_rounded),
-              title: const Text('ChatWBee'),
-              subtitle: Text(
-                'Version ${ref.watch(appVersionProvider).value ?? ''}',
+                title: const Text('Theme'),
+                subtitle: Text(
+                  '${ref.watch(appThemePaletteProvider).name} · '
+                  '${followsDarkTheme ? 'Dark' : 'Light'} mode',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const ThemeScreen()),
+                ),
               ),
             ),
-          ),
-        ],
+            const SizedBox(height: 24),
+            const _SectionHeading('ACCOUNT'),
+            const SizedBox(height: 10),
+            _SettingsCard(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(
+                      Icons.logout_rounded,
+                      color: Colors.redAccent,
+                    ),
+                    title: const Text(
+                      'Log out',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                    subtitle: const Text('Sign out of this device'),
+                    onTap: () => confirmLogOut(context, ref),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            const _SectionHeading('ABOUT'),
+            const SizedBox(height: 10),
+            _SettingsCard(
+              child: ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('ChatWBee'),
+                subtitle: Text(
+                  'Version ${ref.watch(appVersionProvider).value ?? ''}',
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

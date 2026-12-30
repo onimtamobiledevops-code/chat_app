@@ -13,7 +13,6 @@ import '../../../data/models/status_models.dart';
 import '../../../shared/widgets/app_logo.dart';
 import '../../../shared/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
-import '../../auth/widgets/auth_layout.dart';
 import '../../blocks/widgets/block_actions.dart';
 import '../../calls/view/calls_screen.dart';
 import '../../contacts/view/contacts_screen.dart';
@@ -376,9 +375,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
 
     return Scaffold(
-      body: _tab == 4
-          ? const SettingsScreen()
-          : _tab == 3
+      body: _tab == 3
           ? const ContactsScreen()
           : _tab == 2
           ? const CallsScreen()
@@ -558,11 +555,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             selectedIcon: Icon(Icons.people_rounded),
             label: 'Contacts',
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'Settings',
-          ),
         ],
       ),
     );
@@ -621,7 +613,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         if (v == 'group') startNewGroup(context);
         if (v == 'hidden') _openHidden();
         if (v == 'starred') _push(const StarredMessagesScreen());
-        if (v == 'logout') confirmLogOut(context, ref);
+        if (v == 'settings') _push(const SettingsScreen());
       },
       itemBuilder: (_) => [
         if (me != null)
@@ -671,13 +663,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ],
           ),
         ),
+        // Last, as on WhatsApp.
         const PopupMenuItem(
-          value: 'logout',
+          value: 'settings',
           child: Row(
             children: [
-              Icon(Icons.logout_rounded, color: Colors.redAccent),
+              Icon(Icons.settings_outlined),
               SizedBox(width: 12),
-              Text('Logout', style: TextStyle(color: Colors.redAccent)),
+              Text('Settings'),
             ],
           ),
         ),

@@ -727,6 +727,33 @@ Future<void> _signIn(WidgetTester tester) async {
   await _enterCode(tester, FakeAuthRepository.validCode);
 }
 
+/// In Settings, further down.
+Future<void> _tapLogOut(WidgetTester tester) async {
+  final logOut = find.text('Log out');
+  await tester.scrollUntilVisible(
+    logOut,
+    200,
+    scrollable: find
+        .descendant(
+          of: find.byType(SettingsScreen),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await tester.ensureVisible(logOut);
+  await tester.pumpAndSettle();
+  await tester.tap(logOut);
+  await tester.pumpAndSettle();
+}
+
+/// From the chats: the last item of the three-dot menu.
+Future<void> _openSettings(WidgetTester tester) async {
+  await tester.tap(find.byIcon(Icons.more_vert_rounded));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Settings'));
+  await tester.pumpAndSettle();
+}
+
 /// Verifies the number by SMS, enters the one-time PIN, then chooses a PIN.
 Future<void> _login(WidgetTester tester) async {
   await _signIn(tester);
@@ -1659,10 +1686,8 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.text('Messages')),
     );
-    await tester.tap(find.byIcon(Icons.more_vert_rounded));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Logout'));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
+    await _tapLogOut(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back 👋'), findsOneWidget);
@@ -2283,8 +2308,7 @@ void main() {
   ) async {
     final auth = await _pumpApp(tester);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     expect(find.text('Theme'), findsOneWidget);
 
     await _leaveAndComeBack(tester);
@@ -2791,8 +2815,7 @@ void main() {
     );
     await _pumpApp(tester, api: api);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     await tester.tap(find.text('Linked devices'));
     await tester.pumpAndSettle();
 
@@ -3461,11 +3484,9 @@ void main() {
     expect(find.text('Hello'), findsOneWidget);
     expect(find.text('5'), findsNothing); // marked as read
 
-    await tester.tap(find.byIcon(Icons.more_vert_rounded));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     expect(find.text('Demo User'), findsOneWidget);
-    await tester.tap(find.text('Logout'));
-    await tester.pumpAndSettle();
+    await _tapLogOut(tester);
     expect(find.textContaining('come back when you log in'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
     await tester.pumpAndSettle();
@@ -3518,10 +3539,8 @@ void main() {
     final e2ee = FakeE2eeRepository();
     await _pumpApp(tester, api: api, e2ee: e2ee);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.more_vert_rounded));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Logout'));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
+    await _tapLogOut(tester);
 
     // Only the iPad is still signed in.
     expect(find.textContaining('Sign out iPad too'), findsOneWidget);
@@ -3537,8 +3556,7 @@ void main() {
     final source = FakeRealtimeSource();
     await _pumpApp(tester, api: _realtimeApi(), realtime: source);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     await tester.tap(find.text('Blocked users'));
     await tester.pumpAndSettle();
     expect(source.signedInAs, '+94771234567');
@@ -3554,8 +3572,7 @@ void main() {
     final e2ee = FakeE2eeRepository();
     await _pumpApp(tester, e2ee: e2ee);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     final erase = find.text('Log out and erase this phone');
     await tester.tap(find.text('Privacy'));
     await tester.pumpAndSettle();
@@ -5326,8 +5343,7 @@ void main() {
     expect(tile('Kasun Silva'), findsNothing);
 
     // Settings lists them; unblocking brings the chat back.
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     await tester.tap(find.text('Blocked users'));
     await settle();
     expect(find.byKey(const ValueKey('blocked-1')), findsOneWidget);
@@ -5341,7 +5357,7 @@ void main() {
     expect(find.text('No blocked users'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.chat_bubble_outline_rounded));
+    await tester.pageBack();
     await settle();
     expect(tile('Nimali Perera'), findsOneWidget);
     expect(tile('Kasun Silva'), findsNothing);
@@ -6310,8 +6326,7 @@ void main() {
     );
     await _pumpApp(tester);
     await _login(tester);
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     final version = find.text('Version 1.3.2 (23)');
     await tester.scrollUntilVisible(
       version,
@@ -7843,8 +7858,7 @@ void main() {
       );
       await _pumpApp(tester, api: api);
       await _login(tester);
-      await tester.tap(find.byIcon(Icons.settings_outlined));
-      await tester.pumpAndSettle();
+      await _openSettings(tester);
       await tester.tap(find.text('Privacy'));
       await tester.pumpAndSettle();
       bool shared(PrivacySwitch which) => tester
@@ -7884,8 +7898,7 @@ void main() {
       // Locked: nothing the private screens said stays.
       expect(find.text('Try again later'), findsNothing);
       await _enterCode(tester, '4821');
-      await tester.tap(find.byIcon(Icons.settings_outlined));
-      await tester.pumpAndSettle();
+      await _openSettings(tester);
       await tester.tap(find.text('Privacy'));
       await tester.pumpAndSettle();
       expect(shared(PrivacySwitch.lastSeen), isFalse);
@@ -11327,14 +11340,39 @@ void main() {
     expect(tester.widget<TextField>(searchField).controller?.text, isEmpty);
   });
 
+  testWidgets('Settings is last in the menu, not in the bottom bar', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _login(tester);
+    expect(find.byType(NavigationDestination), findsNWidgets(4));
+    expect(find.text('Settings'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Settings')).dy,
+      greaterThan(tester.getTopLeft(find.text('Starred messages')).dy),
+    );
+    // Logging out is in Settings.
+    expect(find.text('Logout'), findsNothing);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsNothing);
+    expect(find.text('Messages'), findsOneWidget);
+  });
+
   testWidgets('settings can switch dark mode and follow device theme', (
     tester,
   ) async {
     await _pumpApp(tester);
     await _login(tester);
 
-    await tester.tap(find.byIcon(Icons.settings_outlined));
-    await tester.pumpAndSettle();
+    await _openSettings(tester);
     await tester.tap(find.text('Theme'));
     await tester.pumpAndSettle();
     expect(find.text('Chat Theme'), findsOneWidget);
