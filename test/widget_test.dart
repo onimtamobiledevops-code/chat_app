@@ -11345,7 +11345,12 @@ void main() {
   ) async {
     await _pumpApp(tester);
     await _login(tester);
-    expect(find.byType(NavigationDestination), findsNWidgets(4));
+    expect(
+      tester
+          .widgetList<NavigationDestination>(find.byType(NavigationDestination))
+          .map((tab) => tab.label),
+      ['Chats', 'Status', 'Contacts', 'Calls'],
+    );
     expect(find.text('Settings'), findsNothing);
 
     await tester.tap(find.byIcon(Icons.more_vert_rounded));

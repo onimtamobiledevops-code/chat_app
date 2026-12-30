@@ -376,9 +376,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     return Scaffold(
       body: _tab == 3
-          ? const ContactsScreen()
-          : _tab == 2
           ? const CallsScreen()
+          : _tab == 2
+          ? const ContactsScreen()
           : _tab == _statusTab
           ? const StatusScreen()
           : SafeArea(
@@ -546,14 +546,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             label: 'Status',
           ),
           const NavigationDestination(
-            icon: Icon(Icons.call_outlined),
-            selectedIcon: Icon(Icons.call_rounded),
-            label: 'Calls',
-          ),
-          const NavigationDestination(
             icon: Icon(Icons.people_outline_rounded),
             selectedIcon: Icon(Icons.people_rounded),
             label: 'Contacts',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.call_outlined),
+            selectedIcon: Icon(Icons.call_rounded),
+            label: 'Calls',
           ),
         ],
       ),
