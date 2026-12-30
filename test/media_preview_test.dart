@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:chat_app/features/conversation/view/photo_editor_screen.dart';
+import 'package:image/image.dart' as img;
+
 import 'package:chat_app/core/network/api_client.dart';
 import 'package:chat_app/data/models/models.dart';
 import 'package:chat_app/features/conversation/view/media_preview_screen.dart';
@@ -218,5 +221,125 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Files can be up to 25 MB.'), findsOneWidget);
     expect(find.text('Photo'), findsOneWidget);
+  });
+
+  group('photos are edited first, as on WhatsApp', () {
+    /// A real 40 × 20 PNG, which the editor can open.
+    PickedAttachment real(String name) {
+      final image = img.Image(width: 40, height: 20);
+      img.fill(image, color: img.ColorRgb8(255, 0, 0));
+      final bytes = Uint8List.fromList(img.encodePng(image));
+      return PickedAttachment(
+        name: name,
+        kind: AttachmentKind.image,
+        size: bytes.length,
+        bytes: bytes,
+        width: 40,
+        height: 20,
+      );
+    }
+
+    Future<void> until(WidgetTester tester, Finder what) async {
+      for (var i = 0; i < 150 && what.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(what, findsWidgets);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> editorDone(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('photo-done')));
+      await until(tester, find.byType(MediaPreviewScreen));
+      for (var i = 0; i < 50; i++) {
+        if (find.byType(PhotoEditorScreen).evaluate().isEmpty) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(PhotoEditorScreen), findsNothing);
+    }
+
+    testWidgets('an edited photo is sent as edited; edited again, it opens '
+        'as it was left, and undone, it is the photo as it came', (
+      tester,
+    ) async {
+      final photo = real('beach.png');
+      final opened = await _open(tester, [photo, real('two.png')]);
+      for (final tool in ['crop', 'sticker', 'text', 'draw', 'filter']) {
+        expect(find.byKey(ValueKey('edit-$tool')), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('edit-crop')));
+      await until(tester, find.byKey(const ValueKey('photo-rotate')));
+      await tester.tap(find.byKey(const ValueKey('photo-rotate')));
+      await tester.pumpAndSettle();
+      await editorDone(tester);
+
+      // Edited again: from the photo as it came, turned once.
+      await tester.tap(find.byKey(const ValueKey('edit-filter')));
+      await until(tester, find.byKey(const ValueKey('filter-mono')));
+      await tester.tap(find.byKey(const ValueKey('filter-mono')));
+      await tester.pumpAndSettle();
+      await editorDone(tester);
+
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      final sent = opened.sent!;
+      final edited = sent.first.media;
+      expect(edited.name, 'beach.jpg');
+      expect((edited.width, edited.height), (20, 40));
+      expect(img.decodeJpg(edited.bytes!)!.width, 20);
+      // The other one as it came.
+      expect(sent.last.media.name, 'two.png');
+
+      // Undone: as it came.
+      final again = await _open(tester, [photo]);
+      await tester.tap(find.byKey(const ValueKey('edit-crop')));
+      await until(tester, find.byKey(const ValueKey('photo-rotate')));
+      await tester.tap(find.byKey(const ValueKey('photo-rotate')));
+      await tester.pumpAndSettle();
+      await editorDone(tester);
+      await tester.tap(find.byKey(const ValueKey('edit-crop')));
+      await until(tester, find.byKey(const ValueKey('photo-reset')));
+      await tester.tap(find.byKey(const ValueKey('photo-reset')));
+      await tester.pumpAndSettle();
+      await editorDone(tester);
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(again.sent!.single.media, same(photo));
+    });
+
+    testWidgets('videos and GIFs are not edited, nor any photo where it '
+        "isn't offered", (tester) async {
+      final gif = PickedAttachment(
+        name: 'moving.gif',
+        kind: AttachmentKind.image,
+        size: 6,
+        bytes: Uint8List.fromList('GIF89a'.codeUnits),
+      );
+      const video = PickedAttachment(
+        name: 'clip.mp4',
+        kind: AttachmentKind.video,
+        size: 10,
+        path: '/videos/clip.mp4',
+      );
+      await _open(tester, [gif, video]);
+      expect(find.byKey(const ValueKey('edit-crop')), findsNothing);
+      expect(find.byKey(const ValueKey('edit-filter')), findsNothing);
+      await tester.tap(_thumb(1));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edit-draw')), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaPreviewScreen(items: [real('a.png')], canEdit: false),
+        ),
+      );
+      expect(find.byKey(const ValueKey('edit-crop')), findsNothing);
+    });
   });
 }

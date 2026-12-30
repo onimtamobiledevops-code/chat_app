@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 import '../../../core/utils/format.dart';
 import '../../../data/models/models.dart';
 import '../widgets/view_once.dart';
+import 'photo_editor_screen.dart';
 import 'video_player_screen.dart';
 
 /// A file picked to send, before it's kept on this device and sent.
@@ -77,6 +78,10 @@ class MediaPreviewScreen extends StatefulWidget {
   /// Offers "view once" while there's just one, as WhatsApp does.
   final bool canViewOnce;
 
+  /// Photos can be cropped, drawn and written on, and given a filter first
+  /// (PhotoEditorScreen), as on WhatsApp.
+  final bool canEdit;
+
   const MediaPreviewScreen({
     super.key,
     required this.items,
@@ -85,6 +90,7 @@ class MediaPreviewScreen extends StatefulWidget {
     this.captionLimit,
     this.notice,
     this.canViewOnce = false,
+    this.canEdit = true,
   });
 
   @override
@@ -94,6 +100,12 @@ class MediaPreviewScreen extends StatefulWidget {
 class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
   late final _items = [...widget.items];
   late final _captions = [for (final _ in widget.items) ''];
+
+  /// Each one's photo as it came and how it was edited, to edit it again
+  /// from there; `null` for one not edited.
+  late final _edits = <({PickedAttachment original, PhotoEdits edits})?>[
+    for (final _ in widget.items) null,
+  ];
   final _caption = TextEditingController();
   final _pages = PageController();
   var _index = 0;
@@ -125,6 +137,7 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
     setState(() {
       _items.removeAt(at);
       _captions.removeAt(at);
+      _edits.removeAt(at);
       _index = at < _items.length ? at : _items.length - 1;
       _caption.text = _captions[_index];
     });
@@ -147,6 +160,7 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
       setState(() {
         _items.addAll(more);
         _captions.addAll([for (final _ in more) '']);
+        _edits.addAll([for (final _ in more) null]);
         _index = first;
         _caption.text = '';
       });
@@ -164,6 +178,65 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
     }
   }
 
+  /// A photo that can be edited: not a video, nor a GIF, which would stop
+  /// moving.
+  bool _canEdit(int at) {
+    if (!widget.canEdit) return false;
+    final photo = _edits[at]?.original ?? _items[at];
+    final bytes = photo.bytes;
+    return photo.kind == AttachmentKind.image &&
+        bytes != null &&
+        !_isGif(bytes);
+  }
+
+  static bool _isGif(Uint8List bytes) =>
+      bytes.length > 3 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46;
+
+  /// Edits the photo shown with [tool], from the photo as it came, so its
+  /// words and lines can still be moved. Done with no edits, it's the
+  /// photo as it came again.
+  Future<void> _edit(PhotoTool tool) async {
+    final at = _index;
+    if (!_canEdit(at)) return;
+    final shown = _items[at];
+    final before = _edits[at];
+    final original = before?.original ?? shown;
+    final edited = await PhotoEditorScreen.open(
+      context,
+      bytes: original.bytes!,
+      edits: before?.edits ?? PhotoEdits.none,
+      tool: tool,
+    );
+    // Gone meanwhile? Then it's not this one's.
+    if (edited == null || !mounted || at >= _items.length) return;
+    if (!identical(_items[at], shown)) return;
+    setState(() {
+      if (edited.edits.isEmpty) {
+        _items[at] = original;
+        _edits[at] = null;
+      } else {
+        _items[at] = PickedAttachment(
+          name: _asJpeg(original.name),
+          kind: AttachmentKind.image,
+          size: edited.bytes.length,
+          bytes: edited.bytes,
+          width: edited.width,
+          height: edited.height,
+        );
+        _edits[at] = (original: original, edits: edited.edits);
+      }
+    });
+  }
+
+  /// [name] for an edited photo, which is a JPEG now.
+  static String _asJpeg(String name) {
+    final dot = name.lastIndexOf('.');
+    return '${dot > 0 ? name.substring(0, dot) : name}.jpg';
+  }
+
   void _send() => Navigator.of(context).pop<List<MediaToSend>>([
     for (var i = 0; i < _items.length; i++)
       (
@@ -176,6 +249,14 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final current = _items[_index];
+    final editable = _canEdit(_index);
+    Widget tool(PhotoTool tool, IconData icon, String tip) => IconButton(
+      key: ValueKey('edit-${tool.name}'),
+      tooltip: tip,
+      visualDensity: VisualDensity.compact,
+      onPressed: () => _edit(tool),
+      icon: Icon(icon),
+    );
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -186,7 +267,14 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
               ? '${_index + 1} of ${_items.length}'
               : current.kind.label,
         ),
+        titleSpacing: 0,
         actions: [
+          if (editable) ...[
+            tool(PhotoTool.crop, Icons.crop_rotate_rounded, 'Crop and rotate'),
+            tool(PhotoTool.sticker, Icons.emoji_emotions_outlined, 'Stickers'),
+            tool(PhotoTool.text, Icons.title_rounded, 'Text'),
+            tool(PhotoTool.draw, Icons.edit_outlined, 'Draw'),
+          ],
           IconButton(
             tooltip: 'Remove',
             icon: const Icon(Icons.delete_outline_rounded),
@@ -201,13 +289,32 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
               controller: _pages,
               itemCount: _items.length,
               onPageChanged: _showPage,
-              itemBuilder: (_, i) => _Page(
-                key: ObjectKey(_items[i]),
-                media: _items[i],
-                showing: i == _index,
+              itemBuilder: (_, i) => GestureDetector(
+                // Swiped up: the filters, as on WhatsApp.
+                onVerticalDragEnd: (details) {
+                  if ((details.primaryVelocity ?? 0) < -250) {
+                    _edit(PhotoTool.filter);
+                  }
+                },
+                child: _Page(
+                  key: ObjectKey(_items[i]),
+                  media: _items[i],
+                  showing: i == _index,
+                ),
               ),
             ),
           ),
+          if (editable)
+            TextButton.icon(
+              key: const ValueKey('edit-filter'),
+              onPressed: () => _edit(PhotoTool.filter),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white70,
+                visualDensity: VisualDensity.compact,
+              ),
+              icon: const Icon(Icons.keyboard_arrow_up_rounded),
+              label: const Text('Filters'),
+            ),
           if (_items.length > 1)
             _Strip(
               items: _items,
