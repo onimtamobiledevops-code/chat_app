@@ -24,7 +24,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="ChatWBee"
-        android:name="${applicationName}"
+        android:name=".ChatApplication"
         android:icon="@mipmap/launcher_icon"
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"

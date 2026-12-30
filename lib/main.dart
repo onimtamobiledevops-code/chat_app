@@ -13,7 +13,7 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/theme_mode_provider.dart';
 import 'data/repositories/attachment_repository.dart';
 import 'features/auth/view/auth_gate.dart';
-import 'features/calls/services/call_alerts.dart';
+import 'features/calls/services/background_ringing.dart';
 import 'features/calls/view/call_overlay.dart';
 import 'features/push/message_push.dart';
 import 'features/push/push_relay.dart';
