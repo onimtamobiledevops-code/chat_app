@@ -3,6 +3,8 @@ package com.ballys.chat_app
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.hiennv.flutter_callkit_incoming.CallkitConstants
 import com.hiennv.flutter_callkit_incoming.CallkitEventCallback
 import com.hiennv.flutter_callkit_incoming.CallkitIncomingActivity
@@ -19,6 +21,9 @@ class ChatApplication : Application() {
 }
 
 /**
+ * Works around two bugs of flutter_callkit_incoming 3.1.6 as calls end; for
+ * the other, see [forgetMissedCallPhoto].
+ *
  * Closes the full screen incoming call (over the lock screen) once its call
  * is declined, over or answered elsewhere. flutter_callkit_incoming 3.1.6
  * means to, but addresses its "ended" broadcast to the activity's class, so
@@ -34,12 +39,28 @@ private object IncomingCallScreens : CallkitEventCallback, Application.ActivityL
     override fun onCallEvent(event: CallkitEventCallback.CallEvent, callData: Bundle) {
         // The screen closes itself when the user answers on it.
         if (event == CallkitEventCallback.CallEvent.ACCEPT) return
+        forgetMissedCallPhoto()
+        // Again once this call's own missed call notification has its photo.
+        Handler(Looper.getMainLooper()).postDelayed(::forgetMissedCallPhoto, 10_000)
         val callId = callData.getString(CallkitConstants.EXTRA_CALLKIT_ID) ?: return
         val now = System.currentTimeMillis()
         overAt.values.removeAll { now - it > 60_000 }
         overAt[callId] = now
         open.filter { callOf(it)?.getString(CallkitConstants.EXTRA_CALLKIT_ID) == callId }
             .forEach { it.finishAndRemoveTask() }
+    }
+
+    /**
+     * The plugin keeps the first missed call's photo loader, with that
+     * notification's id, for every later one: a second missed call then
+     * showed twice, once in place of the first. Clearing a missed call
+     * notification drops the loader; this one never exists.
+     */
+    private fun forgetMissedCallPhoto() {
+        FlutterCallkitIncomingPlugin.getInstance()?.getCallkitNotificationManager()
+            ?.clearMissCallNotification(
+                Bundle().apply { putString(CallkitConstants.EXTRA_CALLKIT_ID, "none") },
+            )
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

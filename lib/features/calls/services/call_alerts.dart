@@ -280,9 +280,19 @@ class CallKitAlerts implements CallAlerts {
     await FlutterCallkitIncoming.endCall(callId);
     final call = shown?.call;
     if (call != null && !(shown?.accepted ?? true)) {
+      await _untilGone(callId);
       await FlutterCallkitIncoming.showMissCallNotification(params(call));
     }
   });
+
+  /// Ending a call only asks the plugin to: this waits until it has, as
+  /// ChatApplication.kt then readies the next missed call notification.
+  Future<void> _untilGone(String callId) async {
+    for (var i = 0; i < 20; i++) {
+      if (!(await active()).any((call) => call.callId == callId)) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
 
   @override
   Future<List<SystemCall>> active() async {
