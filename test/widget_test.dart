@@ -10574,6 +10574,62 @@ void main() {
       expect(find.text('Chats'), findsWidgets);
     });
 
+    testWidgets('dragging a status down closes it; a short drag only pauses '
+        'it', (tester) async {
+      final server = FakeStatusServer(
+        people: [
+          FakeStatusServer.person('2', 'Kasun Silva', [
+            FakeStatusServer.text('k1', 'Morning run', userId: '2'),
+            FakeStatusServer.text('k2', 'Back home', userId: '2'),
+          ]),
+        ],
+      );
+      await login(tester, server);
+      await openTab(tester);
+      await tester.tap(find.text('Kasun Silva'));
+      await wait(tester, opened);
+      await wait(tester, opened); // Faded in: only it is drawn now.
+      final top = tester.getTopLeft(find.text('Morning run')).dy;
+      expect(find.text('My status'), findsNothing);
+
+      var finger = await tester.startGesture(const Offset(300, 200));
+      await finger.moveBy(const Offset(0, 30));
+      await finger.moveBy(const Offset(0, 60));
+      await wait(tester, shown * 2);
+      // It follows the finger, with the screen under it showing.
+      expect(find.text('My status'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Morning run')).dy,
+        greaterThan(top + 30),
+      );
+      await finger.up();
+      await tester.pump();
+      await wait(tester, opened);
+      expect(tester.getTopLeft(find.text('Morning run')).dy, top);
+      expect(find.text('My status'), findsNothing);
+      // And on it goes.
+      await wait(tester, shown);
+      expect(find.text('Back home'), findsOneWidget);
+
+      // With the keyboard up, a drag only puts that away.
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.dragFrom(const Offset(300, 200), const Offset(0, 250));
+      await wait(tester, opened);
+      expect(find.text('Back home'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+
+      finger = await tester.startGesture(const Offset(300, 200));
+      await finger.moveBy(const Offset(0, 30));
+      await finger.moveBy(const Offset(0, 250));
+      await tester.pump(const Duration(seconds: 1));
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(StatusViewerScreen), findsNothing);
+      expect(find.text('My status'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets("answering a status pauses it and goes to its poster's chat, "
         'which quotes it', (tester) async {
       final server = FakeStatusServer(

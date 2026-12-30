@@ -1,8 +1,9 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
@@ -20,7 +21,8 @@ import 'status_style.dart';
 
 /// Plays statuses full screen, as on WhatsApp: each for a few seconds,
 /// then the next, then the next person's. Tap the right of the screen for
-/// the next one, the left for the one before; hold to pause.
+/// the next one, the left for the one before; hold to pause; drag down to
+/// close.
 ///
 /// Someone else's are marked seen as they show, and can be answered: the
 /// reply goes to the chat with them. The user's own ([mine]) show who has
@@ -49,17 +51,33 @@ class StatusViewerScreen extends ConsumerStatefulWidget {
   /// How long each one shows.
   static const showFor = Duration(seconds: 5);
 
+  /// Opens [viewer], fading in. Unlike a [MaterialPageRoute], this leaves
+  /// the screen under it where it is, to be seen as the status is dragged
+  /// away.
+  static Route<void> route(StatusViewerScreen viewer) => PageRouteBuilder(
+    transitionDuration: const Duration(milliseconds: 220),
+    reverseTransitionDuration: const Duration(milliseconds: 220),
+    pageBuilder: (_, _, _) => viewer,
+    transitionsBuilder: (_, animation, _, child) =>
+        FadeTransition(opacity: animation, child: child),
+  );
+
   @override
   ConsumerState<StatusViewerScreen> createState() => _StatusViewerState();
 }
 
 class _StatusViewerState extends ConsumerState<StatusViewerScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final _progress =
       AnimationController(vsync: this, duration: StatusViewerScreen.showFor)
         ..addStatusListener((status) {
           if (status == AnimationStatus.completed) _next();
         });
+
+  /// How far down it's dragged, in pixels.
+  late final _drag = AnimationController.unbounded(vsync: this, value: 0)
+    ..addListener(_onDragged);
+  var _dragging = false;
 
   late var _person = widget.start;
   late var _index = _first();
@@ -129,6 +147,7 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
   void dispose() {
     _lifecycle.dispose();
     _progress.dispose();
+    _drag.dispose();
     _reply.dispose();
     _replyFocus.dispose();
     super.dispose();
@@ -291,6 +310,75 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
     navigator.pop();
   }
 
+  /// The screen under this one is only drawn while some of it shows.
+  void _onDragged() {
+    if (!mounted || _closing) return;
+    ModalRoute.of(context)?.overlayEntries.firstOrNull?.opaque =
+        _drag.value <= 0;
+  }
+
+  void _dragStart(DragStartDetails _) {
+    if (_closing) return;
+    // The first drag only puts the keyboard away.
+    if (_replyFocus.hasFocus) return _replyFocus.unfocus();
+    _dragging = true;
+    _held = true;
+    _progress.stop();
+    _drag.stop();
+  }
+
+  void _dragUpdate(DragUpdateDetails drag) {
+    if (!_dragging || _closing) return;
+    _drag.value = math.max(0, _drag.value + drag.delta.dy);
+  }
+
+  /// Closes it if it was dragged far enough or flicked down; if not, it
+  /// goes back up and plays on.
+  void _dragEnd([DragEndDetails? drag]) {
+    if (!_dragging) return;
+    _dragging = false;
+    _held = false;
+    if (_closing) return;
+    final speed = drag?.primaryVelocity ?? 0;
+    final close =
+        drag != null &&
+        _drag.value > 0 &&
+        (speed > 700 || _drag.value > 120 && speed > -300);
+    if (close) _close();
+    _drag.animateTo(
+      close ? MediaQuery.sizeOf(context).height : 0,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+    if (!close) _play();
+  }
+
+  /// [page] where it's dragged to, getting smaller, over the screen under
+  /// it.
+  Widget _dragged(Widget page) {
+    final height = MediaQuery.sizeOf(context).height;
+    return AnimatedBuilder(
+      animation: _drag,
+      child: page,
+      builder: (_, page) {
+        final down = (_drag.value / height).clamp(0.0, 1.0);
+        return ColoredBox(
+          color: Colors.black.withValues(alpha: 0.7 * (1 - down)),
+          child: Transform.translate(
+            offset: Offset(0, _drag.value),
+            child: Transform.scale(
+              scale: 1 - 0.3 * down,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(math.min(_drag.value, 20)),
+                child: page,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   /// Not timed while [action] runs, e.g. a sheet is open.
   Future<T> _pausedWhile<T>(Future<T> Function() action) async {
     _pauses++;
@@ -361,7 +449,7 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
     final caption = update.isPhoto ? update.text : null;
     final typing = _replyFocus.hasFocus;
 
-    return Scaffold(
+    final page = Scaffold(
       backgroundColor: Colors.black,
       // The status stays as it is under the keyboard; only the reply moves.
       resizeToAvoidBottomInset: false,
@@ -380,6 +468,10 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
           _held = false;
           _play();
         },
+        onVerticalDragStart: _dragStart,
+        onVerticalDragUpdate: _dragUpdate,
+        onVerticalDragEnd: _dragEnd,
+        onVerticalDragCancel: _dragEnd,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -442,6 +534,10 @@ class _StatusViewerState extends ConsumerState<StatusViewerScreen>
           ],
         ),
       ),
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: _dragged(page),
     );
   }
 

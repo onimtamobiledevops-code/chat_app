@@ -196,9 +196,7 @@ void watchStatuses(
   List<PersonStatus> people,
   int start,
 ) => Navigator.of(context).push(
-  MaterialPageRoute<void>(
-    builder: (_) => StatusViewerScreen(people: people, start: start),
-  ),
+  StatusViewerScreen.route(StatusViewerScreen(people: people, start: start)),
 );
 
 /// Plays the status that a reply in a chat quotes, then the rest of that
@@ -238,9 +236,8 @@ Future<void> watchRepliedStatus(
     return tell('This status is no longer available.');
   }
   await Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) =>
-          StatusViewerScreen(people: [person], startAt: statusId, mine: mine),
+    StatusViewerScreen.route(
+      StatusViewerScreen(people: [person], startAt: statusId, mine: mine),
     ),
   );
 }
@@ -255,8 +252,8 @@ void openMyStatus(BuildContext context, WidgetRef ref) {
     return;
   }
   Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => StatusViewerScreen(
+    StatusViewerScreen.route(
+      StatusViewerScreen(
         people: [PersonStatus(user: me, updates: mine)],
         mine: true,
       ),
