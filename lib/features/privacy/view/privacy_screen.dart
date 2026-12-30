@@ -3,11 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../data/models/models.dart';
 import '../../../data/repositories/privacy_repository.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../auth/widgets/auth_layout.dart';
 import '../providers/privacy_provider.dart';
 
 /// Settings > Privacy (MOBILE_INTEGRATION §7 "Privacy settings"): what the
-/// user shares, and so sees of others, like WhatsApp. On means shared.
+/// user shares, and so sees of others, like WhatsApp. On means shared. Also erases the phone.
 class PrivacyScreen extends ConsumerWidget {
   const PrivacyScreen({super.key});
 
@@ -37,6 +40,8 @@ class PrivacyScreen extends ConsumerWidget {
     final privacy = ref.watch(privacyProvider);
     final settings = privacy.value;
     final colors = Theme.of(context).colorScheme;
+    final isPrimary =
+        ref.watch(authProvider).value?.device.role == DeviceRole.primary;
 
     Future<void> change(PrivacySwitch which, bool share) async {
       final messenger = ScaffoldMessenger.of(context);
@@ -95,6 +100,30 @@ class PrivacyScreen extends ConsumerWidget {
                   "If you turn one off, you won't see it from others either. "
                   'These apply on all your devices.',
                   style: TextStyle(color: context.subtext, fontSize: 13),
+                ),
+              ),
+            ],
+            // The primary keeps the key to its message history through a
+            // logout: this keeps nothing, e.g. before selling the phone.
+            if (isPrimary) ...[
+              const SizedBox(height: 24),
+              Material(
+                color: context.surface,
+                borderRadius: BorderRadius.circular(20),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  leading: const Icon(
+                    Icons.phonelink_erase_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  title: const Text(
+                    'Log out and erase this phone',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                  subtitle: const Text(
+                    'Before you sell this phone or give it away',
+                  ),
+                  onTap: () => confirmLogOut(context, ref, erase: true),
                 ),
               ),
             ],

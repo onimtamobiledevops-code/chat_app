@@ -3557,12 +3557,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
     final erase = find.text('Log out and erase this phone');
-    // Far down Settings: built once it's scrolled to.
-    await tester.scrollUntilVisible(
-      erase,
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
+    await tester.tap(find.text('Privacy'));
     await tester.pumpAndSettle();
     await tester.tap(erase);
     await tester.pumpAndSettle();

@@ -176,23 +176,6 @@ class SettingsScreen extends ConsumerWidget {
                   subtitle: const Text('Sign out of this device'),
                   onTap: () => confirmLogOut(context, ref),
                 ),
-                // The primary keeps the key to its message history through
-                // a logout: this keeps nothing, e.g. before selling it.
-                if (isPrimary)
-                  ListTile(
-                    leading: const Icon(
-                      Icons.phonelink_erase_rounded,
-                      color: Colors.redAccent,
-                    ),
-                    title: const Text(
-                      'Log out and erase this phone',
-                      style: TextStyle(color: Colors.redAccent),
-                    ),
-                    subtitle: const Text(
-                      'Before you sell this phone or give it away',
-                    ),
-                    onTap: () => confirmLogOut(context, ref, erase: true),
-                  ),
               ],
             ),
           ),
