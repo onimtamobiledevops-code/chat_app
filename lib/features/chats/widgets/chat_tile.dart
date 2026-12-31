@@ -136,17 +136,15 @@ class ChatTile extends ConsumerWidget {
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         child: Row(
           children: [
-            Hero(
-              tag: 'avatar-${chat.user.id}',
-              child: chat.isGroup
-                  ? Avatar(
-                      user: chat.user,
-                      showOnline: false,
-                      previewOnTap: true,
-                      group: true,
-                    )
-                  : PresenceAvatar(user: chat.user, previewOnTap: true),
-            ),
+            // No Hero: the photo is simply in the chat's header when it opens.
+            chat.isGroup
+                ? Avatar(
+                    user: chat.user,
+                    showOnline: false,
+                    previewOnTap: true,
+                    group: true,
+                  )
+                : PresenceAvatar(user: chat.user, previewOnTap: true),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
