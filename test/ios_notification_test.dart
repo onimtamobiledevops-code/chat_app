@@ -284,6 +284,10 @@ void main() {
           'payload': jsonEncode(CallKey.create('call-1').toPayload()),
           'type': 'text',
         },
+        {
+          'payload': jsonEncode({'text': CallKey.text}),
+          'type': 'text',
+        },
       ],
     );
     final plain = answer['texts'] as List;
@@ -295,9 +299,15 @@ void main() {
         ChatWBeeChatRepository.previewOf(payload, type),
       null,
       CallKey.text,
+      CallKey.text,
     ]);
     // A call's key comes without a sound.
-    expect(answer['callKeys'], [for (final _ in payloads) false, false, true]);
+    expect(answer['callKeys'], [
+      for (final _ in payloads) false,
+      false,
+      true,
+      true,
+    ]);
     // View once says only what it is, as on Android.
     expect(answer['viewOnce'], [
       for (final type in types) ViewOnce.ofType(type).preview,

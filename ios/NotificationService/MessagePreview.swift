@@ -21,9 +21,10 @@ enum MessagePreview {
     return "\(icon) \(text)"
   }
 
-  /// It brings a call's media key (CallKey in the app's Dart code).
+  /// It brings a call's media key (CallKey.isIn in the app's Dart code).
   static func isCallKey(payload: Data) -> Bool {
     let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+    if json?["text"] as? String == "🔒 Encrypted call", json?["attachment"] == nil { return true }
     guard let key = json?["callKey"] as? [String: Any] else { return false }
     return key["callId"] is String && key["key"] is String
   }

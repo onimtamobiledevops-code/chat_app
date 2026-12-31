@@ -1244,7 +1244,11 @@ void main() {
         },
       ]) {
         expect(CallKey.fromPayload(other), isNull, reason: '$other');
+        expect(CallKey.isIn(other), isFalse, reason: '$other');
       }
+      // Its text alone is enough to hide it, but only exactly that.
+      expect(CallKey.isIn({'text': CallKey.text}), isTrue);
+      expect(CallKey.isIn({'text': '${CallKey.text}!'}), isFalse);
       // The same on every phone, and a UUID like any message's.
       final id = CallKey.messageIdFor('call-1', 'chat-1');
       expect(id, CallKey.messageIdFor('call-1', 'chat-1'));

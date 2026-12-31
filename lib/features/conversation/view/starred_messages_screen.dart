@@ -51,7 +51,10 @@ final starredMessagesProvider = FutureProvider.autoDispose
         await Future.wait([for (var i = 0; i < _atOnce; i++) fetchNext()]);
         return [
           for (final (i, message) in found.indexed)
-            if (message != null && message.kind != MessageKind.deleted)
+            if (message != null &&
+                message.kind != MessageKind.deleted &&
+                // The app's own, e.g. starred on an older version.
+                message.kind != MessageKind.callKey)
               (chatId: wanted[i].chatId, message: message),
         ];
       },

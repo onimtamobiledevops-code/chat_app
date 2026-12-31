@@ -797,7 +797,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final found = [for (final id in marks.pinned.reversed) ?state.find(id)];
     return [
       for (final message in found)
-        if (message.kind != MessageKind.deleted) message,
+        if (message.kind != MessageKind.deleted &&
+            message.kind != MessageKind.callKey)
+          message,
     ];
   }
 

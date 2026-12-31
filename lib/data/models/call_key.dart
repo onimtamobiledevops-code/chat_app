@@ -27,6 +27,9 @@ class CallKey {
   /// older versions of the app.
   static const text = '🔒 Encrypted call';
 
+  /// What the chat list says while it's the last message.
+  static const preview = '📞 Call';
+
   static const _field = 'callKey';
 
   /// The message's payload: `{"text": …, "callKey": {"callId", "key"}}`.
@@ -35,8 +38,11 @@ class CallKey {
     _field: {'callId': callId, 'key': secret},
   };
 
+  /// Also without a key the app can read, by its text alone, as ChatWBee
+  /// Web tells: it isn't for the user either way.
   static bool isIn(Map<String, dynamic>? payload) =>
-      fromPayload(payload) != null;
+      fromPayload(payload) != null ||
+      payload?['text'] == text && payload?['attachment'] == null;
 
   /// `null` for any other message.
   static CallKey? fromPayload(Map<String, dynamic>? payload) =>

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:chat_app/features/chats/view/home_screen.dart';
 import 'package:chat_app/features/settings/view/theme_screen.dart';
 import 'package:chat_app/core/crypto/vault.dart';
 import 'package:chat_app/core/media/sharer.dart';
@@ -728,6 +729,17 @@ Future<void> _signIn(WidgetTester tester) async {
   await _enterCode(tester, FakeAuthRepository.validCode);
 }
 
+/// The chat list's title: a chat can be called ChatWBee too.
+final _homeTitle = find.descendant(
+  of: find.byType(HomeScreen),
+  matching: find.byWidgetPredicate(
+    (widget) =>
+        widget is Text &&
+        widget.data == 'ChatWBee' &&
+        widget.style?.fontSize == 28,
+  ),
+);
+
 /// In Settings, further down.
 Future<void> _tapLogOut(WidgetTester tester) async {
   final logOut = find.text('Log out');
@@ -1382,7 +1394,7 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).controller?.text,
       isEmpty,
     );
-    expect(find.text('Messages'), findsNothing);
+    expect(_homeTitle, findsNothing);
 
     await _enterCode(tester, FakeAuthRepository.validCode);
     expect(find.text('Enter the code'), findsNothing);
@@ -1396,7 +1408,7 @@ void main() {
 
     await _createPin(tester, '4821');
     expect(auth.pin, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets("the server's own SMS codes wait a minute before a resend", (
@@ -1507,7 +1519,7 @@ void main() {
 
     await _createPin(tester, '4821');
     expect(auth.pin, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('opening the app again unlocks with the PIN', (tester) async {
@@ -1521,7 +1533,7 @@ void main() {
     expect(find.text('Mobile number'), findsNothing);
 
     await _enterCode(tester, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
     expect(auth.emptyMode, isFalse);
   });
 
@@ -1534,7 +1546,7 @@ void main() {
     // The server opens an empty app instead of saying the PIN was wrong.
     expect(find.textContaining('ncorrect'), findsNothing);
     expect(find.textContaining('wrong'), findsNothing);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
     expect(auth.emptyMode, isTrue);
   });
 
@@ -1575,7 +1587,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(auth.emptyMode, isTrue);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
     await expectNobody();
     late.complete();
     await tester.pump(const Duration(milliseconds: 500));
@@ -1684,9 +1696,7 @@ void main() {
     expect(said, ['offline, 0 locks', 'online']);
 
     // Logged out: no more beats.
-    final container = ProviderScope.containerOf(
-      tester.element(find.text('Messages')),
-    );
+    final container = ProviderScope.containerOf(tester.element(_homeTitle));
     await _openSettings(tester);
     await _tapLogOut(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Log out'));
@@ -1712,7 +1722,7 @@ void main() {
     final auth = await _pumpApp(tester, api: api);
     await _login(tester);
     final notifier = ProviderScope.containerOf(
-      tester.element(find.text('Messages')),
+      tester.element(_homeTitle),
     ).read(authProvider.notifier);
 
     final picking = Completer<void>();
@@ -1770,14 +1780,14 @@ void main() {
     final auth = await _pumpApp(tester);
     await _login(tester);
     final notifier = ProviderScope.containerOf(
-      tester.element(find.text('Messages')),
+      tester.element(_homeTitle),
     ).read(authProvider.notifier);
 
     // A PDF opens in another app; the user reads it and comes back.
     await notifier.keepUnlockedWhileAway(() async => true);
     await _leaveAndComeBack(tester, away: const Duration(minutes: 3));
     expect(auth.locks, 0);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
 
     // Only that one trip: leaving again locks as usual.
     await _leaveAndComeBack(tester);
@@ -2318,7 +2328,7 @@ void main() {
     expect(find.text('Theme'), findsNothing);
 
     await _enterCode(tester, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('change number goes back to the number step', (tester) async {
@@ -2368,7 +2378,7 @@ void main() {
     expect(find.text('Enter your one-time PIN'), findsNothing);
     await _createPin(tester, '4821');
     expect(auth.pin, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets("the account's community shows on the PIN screen, not the "
@@ -2380,7 +2390,7 @@ void main() {
         displayName: 'Colombo Club',
       );
     await _login(tester);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
     expect(find.text('Colombo Club'), findsNothing);
 
     // Every time the app opens.
@@ -2553,7 +2563,7 @@ void main() {
     await _signIn(tester);
     expect(find.text('Waiting for approval'), findsOneWidget);
     expect(find.text('+94771234567'), findsOneWidget);
-    expect(find.text('Messages'), findsNothing);
+    expect(_homeTitle, findsNothing);
 
     await tester.tap(find.text('Check again'));
     await tester.pumpAndSettle();
@@ -2565,7 +2575,7 @@ void main() {
     expect(find.text('Enter your one-time PIN'), findsOneWidget);
     await _enterCode(tester, FakeAuthRepository.oneTimePin);
     await _createPin(tester, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('a pending account can log out', (tester) async {
@@ -2596,7 +2606,7 @@ void main() {
     await tester.pumpAndSettle();
     // Linking replaces the one-time PIN.
     await _createPin(tester, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('a declined link offers a new QR code', (tester) async {
@@ -2639,7 +2649,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Start over').last);
     await tester.pumpAndSettle();
     expect(auth.startedOver, isTrue);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('a new primary writes down its recovery code first', (
@@ -2662,7 +2672,7 @@ void main() {
     await tester.tap(find.text("I've written it down"));
     await tester.pumpAndSettle();
     expect(e2ee.setUpWith, groups.join());
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('a primary that lost its history asks for the recovery code', (
@@ -2688,7 +2698,7 @@ void main() {
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     expect(e2ee.restoredWith, FakeE2eeRepository.recoveryCode);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('too many wrong codes count down until it can be tried again', (
@@ -2758,7 +2768,7 @@ void main() {
     await tester.tap(find.text('Restore'));
     await tester.pumpAndSettle();
     expect(e2ee.restoredWith, FakeE2eeRepository.recoveryCode);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('a logged-out device stays listed until the primary removes '
@@ -3025,7 +3035,7 @@ void main() {
       expect(find.byType(ChatScreen), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.text('Messages'), findsOneWidget);
+      expect(_homeTitle, findsOneWidget);
     });
 
     testWidgets("a contact's number, however it is written, finds the "
@@ -3465,7 +3475,7 @@ void main() {
     final e2ee = FakeE2eeRepository();
     await _pumpApp(tester, e2ee: e2ee);
     await _login(tester);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
     expect(find.text('5'), findsOneWidget); // Kasun's unread badge
 
     await tester.tap(find.text('Kasun Silva').last);
@@ -3566,7 +3576,7 @@ void main() {
     await _leaveAndComeBack(tester);
     expect(find.text('Enter your 4-digit PIN to log in'), findsOneWidget);
     await _enterCode(tester, '4821');
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('"Log out and erase this phone" keeps nothing', (tester) async {
@@ -4359,7 +4369,7 @@ void main() {
     await tester.tap(find.text('Exit'));
     await tester.pumpAndSettle();
     expect(groups.calls.last, 'leave');
-    expect(find.text('Messages'), findsOneWidget); // back home
+    expect(_homeTitle, findsOneWidget); // back home
     expect(find.text('Team Ballys'), findsNothing);
   });
 
@@ -6929,9 +6939,41 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: tile(), matching: find.text(CallKey.text)),
+        find.descendant(of: tile(), matching: find.text(CallKey.preview)),
         findsOneWidget,
       );
+    });
+
+    testWidgets("isn't pinned over the chat or listed as starred", (
+      tester,
+    ) async {
+      final chats = DummyChatRepository(DummyChatSource());
+      final key = chats.callKeyCame('c2', 'call-9');
+      chats
+        ..pinned['c2'] = [key.id]
+        ..starred['c2'] = [key.id];
+      await _pumpApp(tester, chats: chats);
+      await _login(tester);
+      await tester.tap(tile());
+      await tester.pumpAndSettle();
+      expect(find.byType(PinnedBar), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Starred messages'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StarredMessagesScreen), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(StarredMessagesScreen),
+          matching: find.text(CallKey.preview),
+        ),
+        findsNothing,
+      );
+      expect(find.text(CallKey.text), findsNothing);
+      expect(find.byType(MessageBubble), findsNothing);
     });
 
     testWidgets('makes no notification, and no unread message', (tester) async {
@@ -10145,8 +10187,9 @@ void main() {
 
         // Scrolling the chats up and back, or a little pull, isn't asking
         // for them.
-        double title() =>
-            tester.getTopLeft(find.text('Messages', skipOffstage: false)).dy;
+        double title() => tester
+            .getTopLeft(find.text('ChatWBee', skipOffstage: false).first)
+            .dy;
         final top = title();
         await pullDown(tester, by: -100);
         expect(title(), lessThan(top));
@@ -10357,7 +10400,7 @@ void main() {
       expect(find.text('Old news'), findsOneWidget); // then the next one's
       await wait(tester, shown);
       await tester.pumpAndSettle();
-      expect(find.text('Messages'), findsOneWidget);
+      expect(_homeTitle, findsOneWidget);
       expect(server.requests, contains('POST /statuses/k1/view'));
       expect(find.text('STATUS'), findsOneWidget); // back where they were
 
@@ -10979,7 +11022,7 @@ void main() {
       );
       await _login(tester);
       final icon = find.byTooltip('Scheduled maintenance');
-      expect(find.text('Messages'), findsOneWidget);
+      expect(_homeTitle, findsOneWidget);
       expect(icon, findsNothing);
 
       notices = [
@@ -10998,7 +11041,7 @@ void main() {
       expect(icon, findsOneWidget);
       expect(tester.hasRunningAnimations, isTrue);
       // Right beside the menu, on its left; only the icon until it's tapped.
-      final title = tester.getRect(find.text('Messages'));
+      final title = tester.getRect(_homeTitle);
       final at = tester.getRect(icon);
       final menu = tester.getRect(find.byIcon(Icons.more_vert_rounded));
       expect(at.center.dy, moreOrLessEquals(menu.center.dy, epsilon: 1));
@@ -11025,7 +11068,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.text('Messages'), findsOneWidget);
+      expect(_homeTitle, findsOneWidget);
       expect(icon, findsNothing);
       // Lets the chat list reload.
       await tester.pump(const Duration(seconds: 1));
@@ -11369,7 +11412,7 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScreen), findsNothing);
-    expect(find.text('Messages'), findsOneWidget);
+    expect(_homeTitle, findsOneWidget);
   });
 
   testWidgets('settings can switch dark mode and follow device theme', (
@@ -11423,9 +11466,7 @@ void main() {
       'wallpaper change, not the app\'s', (tester) async {
     await _pumpApp(tester);
     await _login(tester);
-    final container = ProviderScope.containerOf(
-      tester.element(find.text('Messages')),
-    );
+    final container = ProviderScope.containerOf(tester.element(_homeTitle));
     await _openSettings(tester);
     await tester.tap(find.text('Theme'));
     await tester.pumpAndSettle();

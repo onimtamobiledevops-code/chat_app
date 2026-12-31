@@ -1177,6 +1177,7 @@ class Message {
   /// [preview] as typed, with its formatting's markers, for the chat list.
   String get markedPreview {
     if (isViewOnce) return viewOnce!.preview;
+    if (kind == MessageKind.callKey) return CallKey.preview;
     final attachment = this.attachment;
     if (attachment == null || kind != MessageKind.text) return text;
     return '${attachment.kind.emoji} '

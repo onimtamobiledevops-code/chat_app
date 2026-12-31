@@ -885,7 +885,7 @@ void main() {
       expect(message?.kind, MessageKind.callKey);
       expect(message?.callKey?.callId, 'call-1');
       expect(message?.callKey?.secret, key.secret);
-      expect(message?.preview, CallKey.text);
+      expect(message?.preview, CallKey.preview);
       expect(message?.isReadable, isFalse);
       expect(message?.hasTicks, isFalse);
       expect(ConversationState(messages: [message!]).shown, isEmpty);

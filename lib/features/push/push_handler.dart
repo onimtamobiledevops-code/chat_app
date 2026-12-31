@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/notifications/message_notifications.dart';
 import '../../core/notifications/push_notification_service.dart';
 import '../../core/utils/foreground.dart';
+import '../../data/models/models.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/devices_repository.dart';
 import '../../data/repositories/e2ee_repository.dart';
@@ -273,7 +274,7 @@ Future<void> _notify(Ref ref, PushEvent event) async {
           .read(chatRepositoryProvider)
           .fetchMessage(push.chatId, push.messageId);
       if (message != null && message.isReadable) text = message.preview;
-      isCallKey = message?.callKey != null;
+      isCallKey = message?.kind == MessageKind.callKey;
     }
     final notice = isCallKey
         ? null
