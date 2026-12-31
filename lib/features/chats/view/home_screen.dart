@@ -576,7 +576,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'Messages',
+                      'ChatWBee',
                       style: Theme.of(context).textTheme.headlineMedium,
                     ),
                   ),
