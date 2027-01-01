@@ -9,8 +9,8 @@ import '../../../core/theme/app_theme.dart';
 import '../providers/face_check.dart';
 
 /// Face verification for the sign-up photo: the user fits their face in
-/// the circle, blinks, then turns their head left. They review the photo it
-/// took, then apply it (the screen pops with the JPEG bytes) or retake it.
+/// the circle, blinks, then turns their head left. The photo it took opens by
+/// itself for review; they apply it (the screen pops with the JPEG bytes) or retake it.
 class SelfieVerificationScreen extends ConsumerStatefulWidget {
   const SelfieVerificationScreen({super.key});
 
@@ -37,7 +37,9 @@ class _SelfieVerificationScreenState
     _check = ref.read(faceCheckFactoryProvider)(
       actions: SelfieVerificationScreen.actions,
       onPhoto: (photo) {
-        if (mounted) setState(() => _photo = photo);
+        if (!mounted) return;
+        setState(() => _photo = photo);
+        _review();
       },
       onFailed: (reason) {
         if (!mounted) return;
@@ -64,9 +66,13 @@ class _SelfieVerificationScreenState
     await _check.restart();
   }
 
+  /// Opens by itself once the photo is taken; the button opens it again if
+  /// it was closed without a choice.
   Future<void> _review() async {
     final photo = _photo;
     if (photo == null) return;
+    // Not over the tips (they open it once closed), nor after Cancel.
+    if (ModalRoute.of(context)?.isCurrent != true) return;
     final choice = await showModalBottomSheet<_Review>(
       context: context,
       isScrollControlled: true,
@@ -87,8 +93,9 @@ class _SelfieVerificationScreenState
     }
   }
 
-  void _showTips() {
-    showModalBottomSheet<void>(
+  Future<void> _showTips() async {
+    final hadPhoto = _photo != null;
+    await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(
@@ -96,6 +103,8 @@ class _SelfieVerificationScreenState
       ),
       builder: (_) => const _TipsSheet(),
     );
+    // The photo was taken while the tips were open.
+    if (mounted && !hadPhoto) await _review();
   }
 
   @override

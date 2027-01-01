@@ -2480,6 +2480,11 @@ void main() {
     check.pass(first);
     await tester.pumpAndSettle();
     expect(find.text('Photo captured!'), findsOneWidget);
+    // The review opens by itself, and again from the button once closed.
+    expect(find.text('Liveness verified'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Liveness verified'), findsNothing);
 
     // Not good enough: take it again.
     await tester.tap(find.text('Review photo'));
@@ -2504,8 +2509,6 @@ void main() {
       ..faceIn()
       ..pass(second)
       ..pass(second);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Review photo'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Apply photo'));
     await tester.pumpAndSettle();
@@ -2537,6 +2540,28 @@ void main() {
     await tester.pumpAndSettle();
     await _enterCode(tester, FakeAuthRepository.validCode);
     expect(auth.signUp?.photoBytes, same(second));
+  });
+
+  testWidgets('a photo taken while the tips are open is reviewed once they '
+      'close', (tester) async {
+    final checks = <FakeFaceCheck>[];
+    await _pumpApp(tester, faceChecks: checks);
+    await tester.tap(find.text('Sign up'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start face verification'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('How it works'));
+    await tester.pumpAndSettle();
+    final photo = base64Decode(_tinyPng);
+    checks.single
+      ..faceIn()
+      ..pass(photo)
+      ..pass(photo);
+    await tester.pumpAndSettle();
+    expect(find.text('Liveness verified'), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Liveness verified'), findsOneWidget);
   });
 
   testWidgets('cancelling face verification leaves sign-up without a photo', (
